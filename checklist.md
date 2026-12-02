@@ -1,5 +1,8 @@
 # Consus — Implementation Checklist
 
+[Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
+
+
 ## Stable release checklist
 
 Basis `832899c5dbef`, representative manifest `consus-hdf5 0.6.0`. Target 1.0.0. [Backlog item](backlog.md#consus-stable-qualification).
