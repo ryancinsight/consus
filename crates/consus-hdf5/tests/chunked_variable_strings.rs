@@ -26,11 +26,11 @@ fn check_strings(path: &str) {
     assert_eq!(raw.len(), 4 * width);
     let strings = resolve_vl_references(file.source(), &raw, file.context())
         .expect("resolve the actual global-heap records");
-    let expected: Vec<Vec<u8>> = ["α", "", "longer with spaces", "終"]
+    let expected: Vec<&[u8]> = ["α", "", "longer with spaces", "終"]
         .iter()
-        .map(|s| s.as_bytes().to_vec())
+        .map(|s| s.as_bytes())
         .collect();
-    assert_eq!(strings, expected);
+    assert_eq!(strings.iter().collect::<Vec<_>>(), expected);
 
     // A caller omitting the unknown width still receives the existing error.
     assert!(matches!(

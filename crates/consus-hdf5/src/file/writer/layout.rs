@@ -49,6 +49,12 @@ pub fn encode_layout(
     encode_layout_with_chunk_index(data_address, props, ctx, None, None)
 }
 
+/// Encode a dataset layout message, supplying an optional chunk-index address
+/// and chunk element size for chunked layouts.
+///
+/// # Errors
+///
+/// Returns an error when layout fields overflow their on-disk widths.
 #[cfg(feature = "alloc")]
 pub fn encode_layout_with_chunk_index(
     data_address: u64,

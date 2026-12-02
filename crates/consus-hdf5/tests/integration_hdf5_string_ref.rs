@@ -178,11 +178,15 @@ fn string_ref_scalar_vlen() {
         .expect("resolve VLen reference for /vlen_str_scalar");
 
     assert_eq!(
-        resolved.len(),
+        resolved.iter().count(),
         1,
         "scalar VLen dataset must resolve to exactly 1 element"
     );
-    let s = std::str::from_utf8(&resolved[0])
+    let first = resolved
+        .iter()
+        .next()
+        .expect("scalar VLen dataset must resolve to exactly 1 element");
+    let s = std::str::from_utf8(first)
         .expect("VLen string bytes must be valid UTF-8")
         .trim_end_matches('\0');
     assert_eq!(s, "world", "VLen scalar string value must equal \"world\"");
@@ -273,25 +277,43 @@ fn string_ref_1d_vlen() {
     let resolved = resolve_vl_references(file.source(), &raw, file.context())
         .expect("resolve VLen references for /vlen_str_1d");
 
-    assert_eq!(resolved.len(), 3, "must resolve exactly 3 VLen elements");
+    assert_eq!(
+        resolved.iter().count(),
+        3,
+        "must resolve exactly 3 VLen elements"
+    );
+
+    let elements = resolved.iter().collect::<Vec<_>>();
 
     // Byte-length assertions for ["abc", "de", "fghij"].
     assert_eq!(
-        resolved[0].len(),
+        elements[0].len(),
         3,
         "element[0] length must be 3 (\"abc\")"
     );
-    assert_eq!(resolved[1].len(), 2, "element[1] length must be 2 (\"de\")");
+    assert_eq!(elements[1].len(), 2, "element[1] length must be 2 (\"de\")");
     assert_eq!(
-        resolved[2].len(),
+        elements[2].len(),
         5,
         "element[2] length must be 5 (\"fghij\")"
     );
 
     // Value assertions.
-    assert_eq!(&resolved[0], b"abc", "element[0] must equal b\"abc\"");
-    assert_eq!(&resolved[1], b"de", "element[1] must equal b\"de\"");
-    assert_eq!(&resolved[2], b"fghij", "element[2] must equal b\"fghij\"");
+    assert_eq!(
+        elements[0],
+        b"abc".as_slice(),
+        "element[0] must equal b\"abc\""
+    );
+    assert_eq!(
+        elements[1],
+        b"de".as_slice(),
+        "element[1] must equal b\"de\""
+    );
+    assert_eq!(
+        elements[2],
+        b"fghij".as_slice(),
+        "element[2] must equal b\"fghij\""
+    );
 }
 
 /// Test: read variable-length string attribute from a group.
@@ -324,11 +346,15 @@ fn string_ref_group_str_attribute() {
         .expect("resolve VLen reference for label attribute");
 
     assert_eq!(
-        resolved.len(),
+        resolved.iter().count(),
         1,
         "scalar attribute must resolve to exactly 1 element"
     );
-    let s = std::str::from_utf8(&resolved[0])
+    let first = resolved
+        .iter()
+        .next()
+        .expect("scalar attribute must resolve to exactly 1 element");
+    let s = std::str::from_utf8(first)
         .expect("label attribute bytes must be valid UTF-8")
         .trim_end_matches('\0');
     assert_eq!(

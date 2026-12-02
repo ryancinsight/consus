@@ -25,15 +25,25 @@ use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 pub struct LinkInfo {
+    /// Link-info flags bit field.
     pub flags: u8,
+    /// Maximum creation order index, present when flag bit 0 is set.
     pub max_creation_index: Option<u64>,
+    /// Fractal-heap address, or `UNDEFINED_ADDRESS` for compact links.
     pub fractal_heap_address: u64,
+    /// Name-index v2 B-tree address.
     pub name_btree_address: u64,
+    /// Creation-order-index v2 B-tree address, present when flag bit 1 is set.
     pub creation_order_btree_address: Option<u64>,
 }
 
 #[cfg(feature = "alloc")]
 impl LinkInfo {
+    /// Parse a link-info message payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the payload is truncated or malformed.
     pub fn parse(data: &[u8], ctx: &ParseContext) -> Result<Self> {
         if data.len() < 2 {
             return Err(Error::InvalidFormat {

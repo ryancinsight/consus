@@ -41,6 +41,16 @@ fn resolve_repeated_global_heap_references(c: &mut Criterion) {
             black_box(values);
         });
     });
+    group.bench_function("resolve_64_references_from_one_collection_scattered", |b| {
+        b.iter(|| {
+            let spans = resolve_vl_references(black_box(&source), black_box(&references), &context)
+                .expect("global heap references must resolve");
+            // Scattered form for comparison: one payload allocation per element
+            // on top of the contiguous result; contiguous arm allocates once.
+            let scattered: Vec<Box<[u8]>> = spans.iter().map(Box::from).collect();
+            black_box(scattered);
+        });
+    });
     group.finish();
 }
 

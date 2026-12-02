@@ -13,6 +13,6 @@ pub use fractal::FractalHeapHeader;
 #[cfg(feature = "alloc")]
 pub use fractal::FractalHeapId;
 #[cfg(feature = "alloc")]
-pub use global::resolve_vl_references;
+pub use global::{ByteSpans, resolve_vl_references};
 pub use global::{GLOBAL_HEAP_SIGNATURE, GlobalHeapObject};
 pub use local::{LOCAL_HEAP_SIGNATURE, LocalHeap};

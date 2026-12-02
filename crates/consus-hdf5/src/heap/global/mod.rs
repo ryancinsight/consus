@@ -45,4 +45,4 @@ pub use collection::GLOBAL_HEAP_SIGNATURE;
 pub use collection::GlobalHeapCollection;
 pub use collection::GlobalHeapObject;
 #[cfg(feature = "alloc")]
-pub use reference::resolve_vl_references;
+pub use reference::{ByteSpans, resolve_vl_references};

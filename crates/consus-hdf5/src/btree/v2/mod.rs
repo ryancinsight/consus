@@ -81,6 +81,7 @@ mod header;
 mod huge;
 mod internal;
 mod leaf;
+/// B-tree v2 record-type identifiers.
 pub mod record_type;
 #[cfg(test)]
 mod tests;

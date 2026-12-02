@@ -49,6 +49,8 @@
 //! - Version 3: adds file space management
 
 #![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
 // HDF5 is a binary format whose readers/writers take many layout parameters
 // (dimensions, strides, offsets, element sizes, …); wide signatures, complex
 // nested return types, and explicit `for i in 0..rank` loops over parallel

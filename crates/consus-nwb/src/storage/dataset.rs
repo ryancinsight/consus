@@ -142,7 +142,7 @@ pub fn read_string_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> R
             // Each element is an HDF5 VL reference:
             // { sequence_length(4 LE) | heap_address(offset_size) | object_index(4 LE) }
             // resolve_vl_references resolves all references against the global heap
-            // and returns one Vec<u8> per element. Chunked VL strings are rejected.
+            // and returns contiguous byte spans. Chunked VL strings are rejected.
             let n_elements = ds.shape.num_elements();
             if n_elements == 0 {
                 return Ok(alloc::vec![]);
@@ -158,10 +158,10 @@ pub fn read_string_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> R
             let ctx = file.context();
             let ref_size = 4 + ctx.offset_bytes() + 4;
             let raw = file.read_dataset_raw(&ds, Some(ref_size))?;
-            let byte_vecs = consus_hdf5::heap::resolve_vl_references(file.source(), &raw, ctx)?;
-            let mut strings = Vec::with_capacity(byte_vecs.len());
-            for bytes in byte_vecs {
-                let s = core::str::from_utf8(&bytes)
+            let spans = consus_hdf5::heap::resolve_vl_references(file.source(), &raw, ctx)?;
+            let mut strings = Vec::with_capacity(spans.offsets.len().saturating_sub(1));
+            for bytes in spans.iter() {
+                let s = core::str::from_utf8(bytes)
                     .map_err(|e| Error::InvalidFormat {
                         message: format!(
                             "NWB: variable-length string dataset contains invalid UTF-8: {}",

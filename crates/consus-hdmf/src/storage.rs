@@ -120,10 +120,10 @@ fn decode_as_str<R: ReadAt + Sync>(
                 return Ok(vec![]);
             }
             let ctx = file.context();
-            let byte_vecs = consus_hdf5::heap::resolve_vl_references(file.source(), raw, ctx)?;
-            let mut out = Vec::with_capacity(byte_vecs.len());
-            for bytes in byte_vecs {
-                let s = core::str::from_utf8(&bytes)
+            let spans = consus_hdf5::heap::resolve_vl_references(file.source(), raw, ctx)?;
+            let mut out = Vec::with_capacity(spans.offsets.len().saturating_sub(1));
+            for bytes in spans.iter() {
+                let s = core::str::from_utf8(bytes)
                     .map_err(|e| Error::InvalidFormat {
                         message: format!("HDMF: variable-length string UTF-8 error: {}", e),
                     })
@@ -182,13 +182,16 @@ pub fn read_string_attr_any<R: ReadAt + Sync>(
                 Ok(AttributeValue::Bytes(_))
                     if matches!(attr.datatype, Datatype::VariableString { .. }) =>
                 {
-                    let byte_vecs = consus_hdf5::heap::resolve_vl_references(
+                    let spans = consus_hdf5::heap::resolve_vl_references(
                         file.source(),
                         &attr.raw_data,
                         file.context(),
                     )?;
-                    let raw = byte_vecs.into_iter().next().unwrap_or_default();
-                    return core::str::from_utf8(&raw).map(String::from).map_err(|e| {
+                    let raw = match spans.iter().next() {
+                        Some(bytes) => bytes,
+                        None => &[],
+                    };
+                    return core::str::from_utf8(raw).map(String::from).map_err(|e| {
                         Error::InvalidFormat {
                             message: format!(
                                 "HDMF: VL string attribute '{}' contains invalid UTF-8: {}",
@@ -256,14 +259,14 @@ pub fn read_string_array_attr_any<R: ReadAt + Sync>(
                     if attr.raw_data.is_empty() {
                         return Ok(vec![]);
                     }
-                    let byte_vecs = consus_hdf5::heap::resolve_vl_references(
+                    let spans = consus_hdf5::heap::resolve_vl_references(
                         file.source(),
                         &attr.raw_data,
                         file.context(),
                     )?;
-                    let mut out = Vec::with_capacity(byte_vecs.len());
-                    for bytes in byte_vecs {
-                        let s = core::str::from_utf8(&bytes)
+                    let mut out = Vec::with_capacity(spans.offsets.len().saturating_sub(1));
+                    for bytes in spans.iter() {
+                        let s = core::str::from_utf8(bytes)
                             .map(String::from)
                             .map_err(|e| Error::InvalidFormat {
                                 message: format!(

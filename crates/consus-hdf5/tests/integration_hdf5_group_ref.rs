@@ -322,11 +322,15 @@ fn group_ref_grp_a_tag_attribute() {
         .expect("resolve VLen reference for tag attribute");
 
     assert_eq!(
-        resolved.len(),
+        resolved.iter().count(),
         1,
         "scalar attribute must resolve to exactly 1 element"
     );
-    let s = std::str::from_utf8(&resolved[0])
+    let first = resolved
+        .iter()
+        .next()
+        .expect("scalar attribute must resolve to exactly 1 element");
+    let s = std::str::from_utf8(first)
         .expect("tag attribute bytes must be valid UTF-8")
         .trim_end_matches('\0');
     assert_eq!(s, "grp_a", "tag attribute value must equal \"grp_a\"");

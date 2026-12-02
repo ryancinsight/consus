@@ -239,10 +239,11 @@ fn resolve_vl_single_ref_8byte() {
     raw_data[12..16].copy_from_slice(&1u32.to_le_bytes());
 
     let cursor = MemCursor::from_bytes(collection_buf);
-    let result = resolve_vl_references(&cursor, &raw_data, &ctx).unwrap();
+    let result = resolve_vl_references(&cursor, &raw_data, &ctx).expect("references must resolve");
 
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0], payload.as_slice());
+    assert_eq!(result.iter().count(), 1);
+    assert_eq!(result.iter().next(), Some(payload.as_slice()));
+    assert_eq!(result.offsets, vec![0, payload.len()]);
 }
 
 /// One valid VL reference (4-byte offsets) resolves to the expected payload.
@@ -265,10 +266,11 @@ fn resolve_vl_single_ref_4byte() {
     raw_data[8..12].copy_from_slice(&1u32.to_le_bytes());
 
     let cursor = MemCursor::from_bytes(collection_buf);
-    let result = resolve_vl_references(&cursor, &raw_data, &ctx).unwrap();
+    let result = resolve_vl_references(&cursor, &raw_data, &ctx).expect("references must resolve");
 
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0], payload.as_slice());
+    assert_eq!(result.iter().count(), 1);
+    assert_eq!(result.iter().next(), Some(payload.as_slice()));
+    assert_eq!(result.offsets, vec![0, payload.len()]);
 }
 
 /// sequence_length == 0 must yield an empty inner vec without reading the heap.
@@ -283,10 +285,11 @@ fn resolve_vl_zero_sequence_length_yields_empty() {
 
     // Empty source: parse must not be attempted; if it were, it would I/O error.
     let cursor = MemCursor::from_bytes(vec![]);
-    let result = resolve_vl_references(&cursor, &raw_data, &ctx).unwrap();
+    let result = resolve_vl_references(&cursor, &raw_data, &ctx).expect("references must resolve");
 
-    assert_eq!(result.len(), 1);
-    assert!(result[0].is_empty());
+    assert_eq!(result.iter().count(), 1);
+    assert!(result.iter().next().is_some_and(<[u8]>::is_empty));
+    assert_eq!(result.offsets, vec![0, 0]);
 }
 
 /// UNDEFINED_ADDRESS (8-byte) with non-zero sequence_length yields empty.
@@ -300,10 +303,11 @@ fn resolve_vl_undefined_address_yields_empty() {
     raw_data[12..16].copy_from_slice(&1u32.to_le_bytes());
 
     let cursor = MemCursor::from_bytes(vec![]);
-    let result = resolve_vl_references(&cursor, &raw_data, &ctx).unwrap();
+    let result = resolve_vl_references(&cursor, &raw_data, &ctx).expect("references must resolve");
 
-    assert_eq!(result.len(), 1);
-    assert!(result[0].is_empty());
+    assert_eq!(result.iter().count(), 1);
+    assert!(result.iter().next().is_some_and(<[u8]>::is_empty));
+    assert_eq!(result.offsets, vec![0, 0]);
 }
 
 /// 4-byte offset UNDEFINED_ADDRESS (0xFFFF_FFFF) yields empty inner vec.
@@ -317,10 +321,11 @@ fn resolve_vl_undefined_address_4byte_yields_empty() {
     raw_data[8..12].copy_from_slice(&1u32.to_le_bytes());
 
     let cursor = MemCursor::from_bytes(vec![]);
-    let result = resolve_vl_references(&cursor, &raw_data, &ctx).unwrap();
+    let result = resolve_vl_references(&cursor, &raw_data, &ctx).expect("references must resolve");
 
-    assert_eq!(result.len(), 1);
-    assert!(result[0].is_empty());
+    assert_eq!(result.iter().count(), 1);
+    assert!(result.iter().next().is_some_and(<[u8]>::is_empty));
+    assert_eq!(result.offsets, vec![0, 0]);
 }
 
 /// raw_data length not a multiple of ref_size returns InvalidFormat.
@@ -329,7 +334,8 @@ fn resolve_vl_bad_length_returns_error() {
     let ctx = ctx8(); // ref_size = 16
     let raw_data = vec![0u8; 7]; // 7 % 16 != 0
     let cursor = MemCursor::from_bytes(vec![]);
-    let err = resolve_vl_references(&cursor, &raw_data, &ctx).unwrap_err();
+    let err =
+        resolve_vl_references(&cursor, &raw_data, &ctx).expect_err("invalid reference must fail");
     match err {
         Error::InvalidFormat { message } => {
             assert!(message.contains("multiple"), "message was: {message}");
@@ -364,11 +370,14 @@ fn resolve_vl_multiple_refs_mixed() {
     raw_data[28..32].copy_from_slice(&1u32.to_le_bytes());
 
     let cursor = MemCursor::from_bytes(collection_buf);
-    let result = resolve_vl_references(&cursor, &raw_data, &ctx).unwrap();
+    let result = resolve_vl_references(&cursor, &raw_data, &ctx).expect("references must resolve");
 
-    assert_eq!(result.len(), 2);
-    assert_eq!(result[0], payload.as_slice());
-    assert!(result[1].is_empty());
+    assert_eq!(result.iter().count(), 2);
+    assert_eq!(
+        result.iter().collect::<Vec<_>>(),
+        vec![payload.as_slice(), &[][..]]
+    );
+    assert_eq!(result.offsets, vec![0, payload.len(), payload.len()]);
 }
 
 /// Empty raw_data returns an empty outer vec (zero VL elements).
@@ -376,8 +385,10 @@ fn resolve_vl_multiple_refs_mixed() {
 fn resolve_vl_empty_raw_data() {
     let ctx = ctx8();
     let cursor = MemCursor::from_bytes(vec![]);
-    let result = resolve_vl_references(&cursor, &[], &ctx).unwrap();
-    assert!(result.is_empty());
+    let result = resolve_vl_references(&cursor, &[], &ctx).expect("references must resolve");
+    assert_eq!(result.iter().count(), 0);
+    assert_eq!(result.offsets, vec![0]);
+    assert!(result.data.is_empty());
 }
 
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -462,8 +473,8 @@ fn repeated_references_read_one_collection_once() {
 
     let values = resolve_vl_references(&reader, &raw_data, &ctx).expect("references must resolve");
 
-    assert_eq!(values.len(), 32);
-    assert!(values.iter().all(|value| value.as_slice() == payload));
+    assert_eq!(values.iter().count(), 32);
+    assert!(values.iter().all(|value| value == payload.as_slice()));
     assert_eq!(reader.collection_read_count(0), 1);
     assert_eq!(reader.read_count(), 2);
 }
@@ -486,8 +497,8 @@ fn distinct_collections_are_each_read_once() {
     let values = resolve_vl_references(&reader, &raw_data, &ctx).expect("references must resolve");
 
     assert_eq!(
-        values,
-        vec![first_payload.to_vec(), second_payload.to_vec()]
+        values.iter().collect::<Vec<_>>(),
+        vec![first_payload.as_slice(), second_payload.as_slice()]
     );
     assert_eq!(reader.collection_read_count(0), 1);
     assert_eq!(reader.collection_read_count(second_address), 1);
