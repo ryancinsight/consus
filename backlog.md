@@ -2,7 +2,6 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
-
 <a id="consus-stable-qualification"></a>
 ## CONSUS-STABLE-QUALIFICATION — consus stable-release qualification [patch] — todo
 - priority: verification; milestone: M-interop-contracts; basis: `832899c5dbef`.
