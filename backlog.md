@@ -480,10 +480,11 @@ Risks that no item fixes are recorded in `gap_audit.md`.
   for N = 67108865 (chunks `[N]` after `write_chunk`, or that many cells, chunks `[4096]`) and for chunks `[usize::MAX]`.
 - acceptance: `n = ParseBudget::DEFAULT.max_alloc_bytes + 1`: shape `[1]`, chunks `[n]`, after `write_chunk` of `n` bytes
   `read_array` returns the first byte and `write_array_selection` of one cell succeeds; shape `[n]`, chunks `[4096]`:
-  `write_array` then `read_array` returns the input inside the 60 s test termination (a budget-lifted run exceeded it once,
-  cause unclassified; a slow test is a production defect, never a raised bound). A clause no declared-size ceiling below
-  `usize::MAX` passes: (64-bit) shape `[10]`, chunks `[usize::MAX]`, 10 stored bytes at chunk `[0]`: `read_array` returns
-  them. A cap on stored or allocated bytes passes every clause; only review of the diff excludes it.
+  `write_array` then `read_array` returns the input inside the 60 s test termination (with the ceiling lifted it ran past
+  that in 2 of 2 runs under peer load, cause unclassified; a slow test is a production defect, never a raised bound). A
+  clause no declared-size ceiling below `usize::MAX` passes: (64-bit) shape `[10]`, chunks `[usize::MAX]`, 10 stored bytes
+  at chunk `[0]`: `read_array` returns them. A cap on stored or allocated bytes passes every clause; only review of the
+  diff excludes it.
 - priority: correctness; needs: CONSUS-ZARR-EDGE-CHUNK-PADDING; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
 - scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/src/chunk/ops/fill.rs, crates/consus-zarr/src/chunk/ops/tests
 - next step: size buffers from the stored chunk length and the selection, allocating fallibly, as `write_array` does.
