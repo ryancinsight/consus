@@ -15,7 +15,9 @@ pub use chunk_io::{read_chunk, write_chunk};
 pub(crate) use coords::{
     chunk_key_for_array, compute_strides, stored_shape_for_chunk, validate_chunk_coords,
 };
-pub(crate) use fill::{checked_chunk_bytes, fill_element_bytes, fill_in_place, try_filled_buffer};
+pub(crate) use fill::{
+    checked_chunk_bytes, fill_element_bytes, fill_in_place, try_filled_buffer, try_read_buffer,
+};
 pub use fill::{expand_fill_value, try_expand_fill_value};
 pub(crate) use selection::{
     SelectionIndices, chunk_intersects_selection, copy_chunk_selection_to_output,
