@@ -22,28 +22,15 @@ pub fn expand_fill_value(fill_value: &FillValue, dtype: &str, num_elements: u64)
         .expect("fill-value expansion must fit the parser byte ceiling")
 }
 
-/// Bounded variant of [`expand_fill_value`].
+/// Bytes of one fill element, little-endian.
 ///
-/// `num_elements` comes from an attacker-chosen `.zarray`/`zarr.json` chunk
-/// shape, so `num_elements × element_size` is checked against the
-/// [`consus_core::ParseBudget`] byte ceiling before the allocation, and the allocation
-/// itself is fallible — a hostile shape is a typed error, not an
-/// allocation abort or a multiply overflow panic.
+/// An integer fill value is spread little-endian over the element and is
+/// defined only for elements of at most eight bytes: a wider element, a
+/// complex dtype included, panics when overflow checks are on. A v2 `>` dtype
+/// stores big-endian elements, which this template does not honor.
 #[cfg(feature = "alloc")]
-pub fn try_expand_fill_value(
-    fill_value: &FillValue,
-    dtype: &str,
-    num_elements: u64,
-) -> Result<Vec<u8>, ChunkError> {
-    let element_size = crate::metadata::dtype_to_element_size(dtype).unwrap_or(8);
-    let total_size = consus_core::ParseBudget::DEFAULT
-        .checked_bytes(
-            num_elements.saturating_mul(element_size as u64),
-            "zarr fill-value expansion",
-        )
-        .map_err(|e| ChunkError::StoreError(e.to_string()))?;
-
-    let fill_bytes: Vec<u8> = match fill_value {
+pub(crate) fn fill_element_bytes(fill_value: &FillValue, element_size: usize) -> Vec<u8> {
+    match fill_value {
         FillValue::Default => vec![0u8; element_size],
         FillValue::Null => vec![0u8; element_size],
         FillValue::Bool(b) => {
@@ -89,7 +76,64 @@ pub fn try_expand_fill_value(
             bytes.resize(element_size, 0);
             bytes
         }
-    };
+    }
+}
+
+/// Fills `buffer` with repeated copies of `element` by doubling.
+///
+/// `buffer.len()` must be a multiple of `element.len()`.
+#[cfg(feature = "alloc")]
+pub(crate) fn fill_in_place(buffer: &mut [u8], element: &[u8]) {
+    if element.is_empty() || buffer.is_empty() {
+        return;
+    }
+    buffer[..element.len()].copy_from_slice(element);
+    let mut filled = element.len();
+    while filled < buffer.len() {
+        let copied = filled.min(buffer.len() - filled);
+        buffer.copy_within(..copied, filled);
+        filled += copied;
+    }
+}
+
+/// Allocates `bytes` bytes of repeated `element` copies for a chunk the caller
+/// writes.
+///
+/// The byte count is the writer's own chunk, not an untrusted declaration, so
+/// it carries no [`consus_core::ParseBudget`] ceiling; an allocator refusal is
+/// [`ChunkError::AllocationFailed`].
+#[cfg(feature = "alloc")]
+pub(crate) fn try_filled_buffer(element: &[u8], bytes: usize) -> Result<Vec<u8>, ChunkError> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(bytes)
+        .map_err(|_| ChunkError::AllocationFailed)?;
+    buffer.resize(bytes, 0);
+    fill_in_place(&mut buffer, element);
+    Ok(buffer)
+}
+
+/// Bounded variant of [`expand_fill_value`].
+///
+/// `num_elements` comes from an attacker-chosen `.zarray`/`zarr.json` chunk
+/// shape, so `num_elements × element_size` is checked against the
+/// [`consus_core::ParseBudget`] byte ceiling before the allocation, and the allocation
+/// itself is fallible — a hostile shape is a typed error, not an
+/// allocation abort or a multiply overflow panic.
+#[cfg(feature = "alloc")]
+pub fn try_expand_fill_value(
+    fill_value: &FillValue,
+    dtype: &str,
+    num_elements: u64,
+) -> Result<Vec<u8>, ChunkError> {
+    let element_size = crate::metadata::dtype_to_element_size(dtype).unwrap_or(8);
+    let total_size = consus_core::ParseBudget::DEFAULT
+        .checked_bytes(
+            num_elements.saturating_mul(u64::try_from(element_size).unwrap_or(u64::MAX)),
+            "zarr fill-value expansion",
+        )
+        .map_err(|e| ChunkError::StoreError(e.to_string()))?;
+    let fill_bytes = fill_element_bytes(fill_value, element_size);
 
     let mut result = consus_core::ParseBudget::DEFAULT
         .zeroed(total_size as u64, "zarr fill-value buffer")

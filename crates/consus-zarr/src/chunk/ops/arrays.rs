@@ -4,8 +4,8 @@
 use super::{
     SelectionIndices, checked_chunk_bytes, chunk_intersects_selection, chunk_key_for_array,
     compute_strides, copy_chunk_selection_to_output, copy_selection_input_to_chunk,
-    read_array_sharded, read_chunk, stored_shape_for_chunk, try_expand_fill_value,
-    write_array_sharded, write_chunk,
+    fill_element_bytes, fill_in_place, read_array_sharded, read_chunk, stored_shape_for_chunk,
+    try_expand_fill_value, try_filled_buffer, write_array_sharded, write_chunk,
 };
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
@@ -16,7 +16,7 @@ use crate::metadata::{ArrayMetadata, dtype_to_element_size};
 #[cfg(feature = "alloc")]
 use crate::store::Store;
 #[cfg(feature = "alloc")]
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 /// Reads data from an array using a selection.
 #[cfg(feature = "alloc")]
@@ -334,8 +334,21 @@ pub fn write_array_selection<S: Store>(
 
 /// Writes data to an entire array.
 ///
-/// Every chunk is stored at the full `chunks` shape; cells of an edge chunk past
-/// the array shape hold the array's fill value, the layout `zarr-python` reads.
+/// For an unsharded array every chunk is stored at the full `chunks` shape, and
+/// the cells of an edge chunk past the array shape hold the fill value, which
+/// the Zarr v3 regular chunk grid recommends and v2 leaves undefined. The inner
+/// chunks of a sharded array are still stored at their clipped extent.
+///
+/// The fill element of a v2 big-endian dtype is little-endian, which is not its
+/// stored byte order, and an integer fill value on an element wider than eight
+/// bytes (a complex dtype included) is unsupported: it panics when overflow
+/// checks are on.
+///
+/// # Errors
+///
+/// [`ChunkError::ChunkOutOfBounds`] for a zero chunk extent,
+/// [`ChunkError::ChunkSizeOverflow`] when the chunk shape overflows `usize`, and
+/// [`ChunkError::AllocationFailed`] when the allocator refuses the chunk buffer.
 #[cfg(feature = "alloc")]
 pub fn write_array<S: Store>(
     store: &mut S,
@@ -357,6 +370,25 @@ pub fn write_array<S: Store>(
         return Err(ChunkError::UnexpectedLength);
     }
 
+    // Every stored chunk spans the full chunk shape, so the buffer is sized by it.
+    // A zero extent has no chunk grid; with all extents non-zero the element
+    // count bounds every trailing partial product that `compute_strides` takes.
+    if meta.chunks.contains(&0) {
+        return Err(ChunkError::ChunkOutOfBounds);
+    }
+    let padded_elements = meta
+        .chunks
+        .iter()
+        .try_fold(1usize, |elements, &extent| elements.checked_mul(extent))
+        .ok_or(ChunkError::ChunkSizeOverflow)?;
+    let padded_bytes = padded_elements
+        .checked_mul(element_size)
+        .ok_or(ChunkError::ChunkSizeOverflow)?;
+    let chunk_strides = compute_strides(&meta.chunks);
+    let fill_element = fill_element_bytes(&meta.fill_value, element_size);
+    // The writer's own chunk is no untrusted declaration: no parse ceiling applies.
+    let mut chunk_data = try_filled_buffer(&fill_element, padded_bytes)?;
+
     let chunk_grid: Vec<u64> = meta
         .shape
         .iter()
@@ -364,17 +396,6 @@ pub fn write_array<S: Store>(
         .map(|(&shape, &chunk)| shape.div_ceil(chunk) as u64)
         .collect();
     let array_strides = compute_strides(&meta.shape);
-    // Every stored chunk spans the full chunk shape; cells past the array
-    // edge keep the fill value, as zarr-python expects.
-    let chunk_strides = compute_strides(&meta.chunks);
-    let padded_elements = meta
-        .chunks
-        .iter()
-        .try_fold(1usize, |elements, &extent| elements.checked_mul(extent))
-        .and_then(|elements| u64::try_from(elements).ok())
-        .ok_or_else(|| ChunkError::StoreError(String::from("zarr chunk element count overflow")))?;
-    let padded_fill = try_expand_fill_value(&meta.fill_value, &meta.dtype, padded_elements)?;
-    let mut chunk_data = padded_fill.clone();
 
     let mut chunk_indices: Vec<u64> = vec![0; meta.shape.len()];
 
@@ -391,7 +412,9 @@ pub fn write_array<S: Store>(
             chunk_extent[dim] = remaining.min(meta.chunks[dim]);
         }
 
-        chunk_data.copy_from_slice(&padded_fill);
+        if chunk_extent != meta.chunks {
+            fill_in_place(&mut chunk_data, &fill_element);
+        }
 
         if chunk_extent.is_empty() {
             chunk_data.copy_from_slice(&data[..element_size]);

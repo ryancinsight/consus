@@ -1,9 +1,9 @@
-//! `write_array` stores every chunk, edge chunks included, at the full chunk shape.
+//! `write_array` stores every chunk of an unsharded array at the full chunk shape.
 
 use super::super::*;
 use crate::chunk::error::ChunkError;
 use crate::chunk::selection::Selection;
-use crate::metadata::{ArrayMetadata, ChunkKeyEncoding, FillValue, ZarrVersion};
+use crate::metadata::{ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, ZarrVersion};
 use crate::store::InMemoryStore;
 
 fn meta(shape: &[usize], chunks: &[usize], dtype: &str, fill_value: FillValue) -> ArrayMetadata {
@@ -20,25 +20,35 @@ fn meta(shape: &[usize], chunks: &[usize], dtype: &str, fill_value: FillValue) -
     }
 }
 
+fn codec(name: &str, configuration: &[(&str, &str)]) -> Codec {
+    Codec {
+        name: name.to_string(),
+        configuration: configuration
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
+    }
+}
+
 /// Cell `(row, col)` of the 5 x 5 input, offset so no input cell equals the fill value.
 fn input_cell(row: u64, col: u64) -> u8 {
     u8::try_from(10 + 5 * row + col).expect("invariant: at most 34")
 }
 
-#[test]
-fn write_array_pads_two_dimensional_edge_chunks_with_the_fill_value() {
-    const FILL: u8 = 7;
-    let meta = meta(&[5, 5], &[4, 4], "|u1", FillValue::Uint(u64::from(FILL)));
+const FILL: u8 = 7;
+
+/// Writes the 5 x 5 input under `meta` and checks all four 4 x 4 chunks.
+fn assert_padded_two_dimensional_chunks(meta: &ArrayMetadata) {
     let data: Vec<u8> = (0..5)
         .flat_map(|row| (0..5).map(move |col| input_cell(row, col)))
         .collect();
     let mut store = InMemoryStore::new();
 
-    write_array(&mut store, "a", &meta, &data).unwrap();
+    write_array(&mut store, "a", meta, &data).unwrap();
 
     for chunk_row in 0..2u64 {
         for chunk_col in 0..2u64 {
-            let chunk = read_chunk(&store, "a", &[chunk_row, chunk_col], &meta).unwrap();
+            let chunk = read_chunk(&store, "a", &[chunk_row, chunk_col], meta).unwrap();
             let expected: Vec<u8> = (0..4)
                 .flat_map(|row| {
                     (0..4).map(move |col| {
@@ -54,6 +64,28 @@ fn write_array_pads_two_dimensional_edge_chunks_with_the_fill_value() {
             assert_eq!(chunk, expected, "chunk ({chunk_row}, {chunk_col})");
         }
     }
+    let read = read_array(&store, "a", &Selection::full(2), meta).unwrap();
+    assert_eq!(read, data);
+}
+
+#[test]
+fn write_array_pads_two_dimensional_edge_chunks_with_the_fill_value() {
+    assert_padded_two_dimensional_chunks(&meta(
+        &[5, 5],
+        &[4, 4],
+        "|u1",
+        FillValue::Uint(u64::from(FILL)),
+    ));
+}
+
+#[test]
+fn write_array_pads_edge_chunks_through_a_codec_pipeline() {
+    let mut pipeline = meta(&[5, 5], &[4, 4], "|u1", FillValue::Uint(u64::from(FILL)));
+    pipeline.codecs = vec![
+        codec("bytes", &[("endian", "little")]),
+        codec("zstd", &[("level", "3")]),
+    ];
+    assert_padded_two_dimensional_chunks(&pipeline);
 }
 
 #[test]
@@ -96,14 +128,82 @@ fn read_array_still_accepts_an_edge_chunk_stored_at_its_clipped_extent() {
 }
 
 #[test]
-fn write_array_rejects_a_chunk_shape_whose_element_count_overflows() {
-    let meta = meta(&[5, 5], &[usize::MAX, 2], "|u1", FillValue::Uint(7));
+fn write_array_stores_a_chunk_above_the_parse_budget() {
+    const CHUNK: usize = 64 * 1024 * 1024 + 1;
+    let meta = meta(&[1], &[CHUNK], "|u1", FillValue::Uint(u64::from(FILL)));
     let mut store = InMemoryStore::new();
 
-    let error = write_array(&mut store, "a", &meta, &[0; 25]).unwrap_err();
+    write_array(&mut store, "a", &meta, &[42]).unwrap();
 
-    assert!(
-        matches!(&error, ChunkError::StoreError(message) if message == "zarr chunk element count overflow"),
-        "{error:?}"
+    let chunk = read_chunk(&store, "a", &[0], &meta).unwrap();
+    assert_eq!(chunk.len(), CHUNK);
+    assert_eq!(chunk[0], 42);
+    assert!(chunk[1..].iter().all(|&byte| byte == FILL));
+}
+
+#[test]
+fn write_array_stores_a_two_dimensional_chunk_larger_than_its_array() {
+    let meta = meta(
+        &[1000, 1000],
+        &[4096, 4096],
+        "<f8",
+        FillValue::Float("2.5".to_string()),
     );
+    let data: Vec<u8> = (0..1000u32 * 1000)
+        .flat_map(|cell| f64::from(cell).to_le_bytes())
+        .collect();
+    let mut store = InMemoryStore::new();
+
+    write_array(&mut store, "a", &meta, &data).unwrap();
+
+    let chunk = read_chunk(&store, "a", &[0, 0], &meta).unwrap();
+    assert_eq!(chunk.len(), 4096 * 4096 * 8);
+    let cell = |row: usize, col: usize| &chunk[(row * 4096 + col) * 8..][..8];
+    assert_eq!(cell(0, 0), 0.0f64.to_le_bytes());
+    assert_eq!(cell(1, 0), 1000.0f64.to_le_bytes());
+    assert_eq!(cell(999, 999), 999_999.0f64.to_le_bytes());
+    assert_eq!(cell(0, 1000), 2.5f64.to_le_bytes());
+    assert_eq!(cell(4095, 4095), 2.5f64.to_le_bytes());
+}
+
+fn assert_size_overflow(chunks: &[usize]) {
+    let shape = vec![5; chunks.len()];
+    let meta = meta(&shape, chunks, "|u1", FillValue::Uint(7));
+    let mut store = InMemoryStore::new();
+    let cells = vec![0; 5usize.pow(u32::try_from(chunks.len()).unwrap())];
+
+    let error = write_array(&mut store, "a", &meta, &cells).unwrap_err();
+
+    assert_eq!(error, ChunkError::ChunkSizeOverflow, "{chunks:?}");
+}
+
+#[test]
+fn write_array_rejects_a_chunk_shape_whose_leading_extent_overflows() {
+    assert_size_overflow(&[usize::MAX, 2]);
+}
+
+#[test]
+fn write_array_rejects_a_chunk_shape_whose_trailing_extents_overflow() {
+    let half = 1usize << (usize::BITS / 2);
+    assert_size_overflow(&[1, half, half]);
+}
+
+#[test]
+fn write_array_rejects_a_zero_chunk_extent() {
+    let meta = meta(&[5], &[0], "|u1", FillValue::Uint(7));
+    let mut store = InMemoryStore::new();
+
+    let error = write_array(&mut store, "a", &meta, &[0; 5]).unwrap_err();
+
+    assert_eq!(error, ChunkError::ChunkOutOfBounds);
+}
+
+#[test]
+fn write_array_reports_an_allocator_refusal_as_a_typed_error() {
+    let meta = meta(&[1], &[usize::MAX / 2], "|u1", FillValue::Uint(7));
+    let mut store = InMemoryStore::new();
+
+    let error = write_array(&mut store, "a", &meta, &[0]).unwrap_err();
+
+    assert_eq!(error, ChunkError::AllocationFailed);
 }
