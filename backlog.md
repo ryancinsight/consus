@@ -42,19 +42,6 @@ Risks that no item fixes are recorded in `gap_audit.md`.
 - held act: release authority gates any change that could publish (a cohort version absent from the index, a new crate, a bump).
 - next step: set the raster entry at `rust-release.yml:79` to `0.5.1`, run the command, then read the next `main` push run.
 
-<a id="consus-zarr-edge-chunk-padding"></a>
-## CONSUS-ZARR-EDGE-CHUNK-PADDING — Write edge chunks at the full chunk shape [patch] — todo
-- outcome: `write_array` stores every chunk, edge chunks included, at the full `chunks` shape padded with the
-  fill value, as `write_array_selection` and zarr-python do (`consus-zarr/src/chunk/ops/coords.rs:93-95`).
-- evidence: `write_array` sizes each buffer by the clipped extent (`chunk/ops/arrays.rs:374-389`);
-  `write_array_selection` pads (`arrays.rs:290-294`). The consus#219 judge reported zarr-python failing on
-  such a store ("cannot reshape array of size 8 into shape (4,4)"); recovered from the verdict, not re-run.
-- acceptance: `write_array` of shape `[5, 5]`, chunks `[4, 4]`, `|u1`, `fill_value` 7 stores chunks (0,1),
-  (1,0) and (1,1) of 16 bytes each (4, 4 and 1 today); in-bounds cells equal the input and padded cells are 7.
-- priority: correctness; milestone: M-core-formats; basis: 216bde10c66f0f85b7d084aef8b1f19296fb1ae2
-- scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/tests, docs/book/formats.md
-- next step: pad in `write_array` to the full chunk shape, as `write_array_selection` does.
-
 <a id="consus-py-zarr-compressor-name"></a>
 ## CONSUS-PY-ZARR-COMPRESSOR-NAME — Reject compressor names the binding cannot honor [patch] — todo
 - outcome: `consus.ZarrArray(.., compressor=name)` raises `ValueError` for any name but `none`, `None` and
@@ -212,7 +199,7 @@ Risks that no item fixes are recorded in `gap_audit.md`.
   `consus-zarr::<binary> <test>` is read as `consus-zarr::zarr <binary>::<test>`; `git ls-files
   crates/consus-zarr/tests/proptest-regressions/property_zarr.txt` lists the replay file (none today).
 - priority: tightening; milestone: M-core-formats; basis: 216bde10c66f0f85b7d084aef8b1f19296fb1ae2
-- needs: CONSUS-ZARR-EDGE-CHUNK-PADDING, CONSUS-ZLIB-VECTOR-DEDUP, CONSUS-ZARR-LEVEL-INTEROP
+- needs: CONSUS-ZLIB-VECTOR-DEDUP, CONSUS-ZARR-LEVEL-INTEROP
 - scope: crates/consus-zarr/tests
 - next step: `git mv` the files under `tests/zarr/`, the regression file to
   `tests/proptest-regressions/property_zarr.txt`, and add `main.rs` with one `mod` per file.

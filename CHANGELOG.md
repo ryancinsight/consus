@@ -33,8 +33,12 @@
   array at the full `chunks` shape and sets the cells of an edge chunk past the
   array shape to the fill value, the layout `zarr-python` reads (it refuses a
   chunk at its clipped extent). It applies no byte ceiling to the chunk it
-  writes. Sharded inner chunks stay clipped, and the fill element of a v2
-  big-endian dtype stays little-endian.
+  writes. Sharded inner chunks stay clipped.
+- [patch] The fill element of a v2 big-endian dtype is big-endian, in the cells
+  `write_array` pads and in the fill `read_array` returns for an unwritten
+  chunk; both were little-endian. An integer fill value on a complex dtype is the
+  real part with a zero imaginary part; `<c16` with an integer fill panicked
+  when overflow checks were on.
 - [minor] `ChunkError::ChunkSizeOverflow` and `ChunkError::AllocationFailed`:
   `write_array` returns them for a chunk shape that overflows `usize` and for a
   chunk buffer the allocator refuses; a zero chunk extent is

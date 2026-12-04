@@ -100,14 +100,11 @@ decode-only; every chunk Consus writes under `zlib` is RFC 1950, which numcodecs
 reads. A gzip-framed store is rewritten to be readable by numcodecs.
 
 Edge chunks: for an unsharded array `write_array` stores every chunk at the full
-`chunks` shape and sets the cells past the array shape to the array's fill value.
-The Zarr v3 regular chunk grid recommends that padding and v2 leaves it
-undefined; `zarr-python` requires the full chunk shape when it reads. Three
-limits remain: the inner chunks of a sharded array are still stored at their
-clipped extent; the fill element of a big-endian v2 dtype is little-endian, not
-its stored byte order; and an integer fill value on an element wider than eight
-bytes (a complex dtype included) is unsupported and panics when overflow checks
-are on. A store that earlier Consus versions wrote with
+`chunks` shape and sets the cells past the array shape to the array's fill value
+(a big-endian v2 dtype gets a big-endian fill). The Zarr v3 regular chunk grid
+recommends that padding and v2 leaves it undefined; `zarr-python` requires the
+full chunk shape when it reads. The inner chunks of a sharded array are still
+stored at their clipped extent. A store that earlier Consus versions wrote with
 clipped edge chunks stays readable by Consus. A whole-array `write_array` rewrite
 pads such a chunk; `write_array_selection` leaves an existing clipped chunk
 clipped, and `zarr-python` cannot read it.

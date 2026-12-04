@@ -20,6 +20,13 @@ fn meta(shape: &[usize], chunks: &[usize], dtype: &str, fill_value: FillValue) -
     }
 }
 
+fn v2_meta(shape: &[usize], chunks: &[usize], dtype: &str, fill_value: FillValue) -> ArrayMetadata {
+    ArrayMetadata {
+        version: ZarrVersion::V2,
+        ..meta(shape, chunks, dtype, fill_value)
+    }
+}
+
 fn codec(name: &str, configuration: &[(&str, &str)]) -> Codec {
     Codec {
         name: name.to_string(),
@@ -102,6 +109,38 @@ fn write_array_pads_multi_byte_elements_and_reads_back_the_input() {
     assert_eq!(last, expected);
     let read = read_array(&store, "a", &Selection::full(1), &meta).unwrap();
     assert_eq!(read, data);
+}
+
+#[test]
+fn write_array_pads_a_v2_big_endian_dtype_with_a_big_endian_fill() {
+    let ints: Vec<u8> = [1i32, 2, 3].iter().flat_map(|v| v.to_be_bytes()).collect();
+    let floats: Vec<u8> = [1.0f32, 2.0, 3.0]
+        .iter()
+        .flat_map(|v| v.to_be_bytes())
+        .collect();
+    let cases = [
+        (
+            v2_meta(&[3], &[2], ">i4", FillValue::Int(7)),
+            ints,
+            [3i32.to_be_bytes(), 7i32.to_be_bytes()].concat(),
+        ),
+        (
+            v2_meta(&[3], &[2], ">f4", FillValue::Float("-1.5".to_string())),
+            floats,
+            [3.0f32.to_be_bytes(), (-1.5f32).to_be_bytes()].concat(),
+        ),
+    ];
+    for (meta, data, expected_last) in cases {
+        let mut store = InMemoryStore::new();
+
+        write_array(&mut store, "a", &meta, &data).unwrap();
+
+        let last = read_chunk(&store, "a", &[1], &meta).unwrap();
+        assert_eq!(last, expected_last, "{}", meta.dtype);
+        let fill = &expected_last[4..];
+        let unwritten = read_array(&InMemoryStore::new(), "a", &Selection::full(1), &meta).unwrap();
+        assert_eq!(unwritten, [fill, fill, fill].concat(), "{}", meta.dtype);
+    }
 }
 
 #[test]
@@ -206,4 +245,34 @@ fn write_array_reports_an_allocator_refusal_as_a_typed_error() {
     let error = write_array(&mut store, "a", &meta, &[0]).unwrap_err();
 
     assert_eq!(error, ChunkError::AllocationFailed);
+}
+
+#[test]
+fn integer_fill_of_a_complex_dtype_is_the_real_part() {
+    let wide = v2_meta(&[3], &[2], "<c16", FillValue::Int(-3));
+    let narrow = v2_meta(&[3], &[2], "<c8", FillValue::Uint(5));
+    let wide_fill = [(-3.0f64).to_le_bytes(), 0.0f64.to_le_bytes()].concat();
+    let narrow_fill = [5.0f32.to_le_bytes(), 0.0f32.to_le_bytes()].concat();
+    for (meta, fill) in [(wide, wide_fill), (narrow, narrow_fill)] {
+        let size = fill.len();
+        let data: Vec<u8> = (1..=3 * u8::try_from(size).unwrap()).collect();
+        let mut store = InMemoryStore::new();
+
+        write_array(&mut store, "a", &meta, &data).unwrap();
+
+        let last = read_chunk(&store, "a", &[1], &meta).unwrap();
+        assert_eq!(
+            last,
+            [&data[2 * size..], &fill[..]].concat(),
+            "{}",
+            meta.dtype
+        );
+        let unwritten = read_array(&InMemoryStore::new(), "a", &Selection::full(1), &meta).unwrap();
+        assert_eq!(
+            unwritten,
+            [&fill[..], &fill[..], &fill[..]].concat(),
+            "{}",
+            meta.dtype
+        );
+    }
 }

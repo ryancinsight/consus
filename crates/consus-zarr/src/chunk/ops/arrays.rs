@@ -339,11 +339,6 @@ pub fn write_array_selection<S: Store>(
 /// the Zarr v3 regular chunk grid recommends and v2 leaves undefined. The inner
 /// chunks of a sharded array are still stored at their clipped extent.
 ///
-/// The fill element of a v2 big-endian dtype is little-endian, which is not its
-/// stored byte order, and an integer fill value on an element wider than eight
-/// bytes (a complex dtype included) is unsupported: it panics when overflow
-/// checks are on.
-///
 /// # Errors
 ///
 /// [`ChunkError::ChunkOutOfBounds`] for a zero chunk extent,
@@ -385,7 +380,7 @@ pub fn write_array<S: Store>(
         .checked_mul(element_size)
         .ok_or(ChunkError::ChunkSizeOverflow)?;
     let chunk_strides = compute_strides(&meta.chunks);
-    let fill_element = fill_element_bytes(&meta.fill_value, element_size);
+    let fill_element = fill_element_bytes(&meta.fill_value, &meta.dtype, element_size);
     // The writer's own chunk is no untrusted declaration: no parse ceiling applies.
     let mut chunk_data = try_filled_buffer(&fill_element, padded_bytes)?;
 

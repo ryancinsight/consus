@@ -22,15 +22,20 @@ pub fn expand_fill_value(fill_value: &FillValue, dtype: &str, num_elements: u64)
         .expect("fill-value expansion must fit the parser byte ceiling")
 }
 
-/// Bytes of one fill element, little-endian.
+/// Bytes of one fill element for `dtype`, in the byte order of the stored chunk.
 ///
-/// An integer fill value is spread little-endian over the element and is
-/// defined only for elements of at most eight bytes: a wider element, a
-/// complex dtype included, panics when overflow checks are on. A v2 `>` dtype
-/// stores big-endian elements, which this template does not honor.
+/// A v2 `>` dtype stores big-endian elements and has no `bytes` codec to swap
+/// them, so its template is big-endian; every other dtype yields little-endian
+/// bytes. An integer fill value on a complex dtype is the real part with a zero
+/// imaginary part; on any other element wider than eight bytes it is sign- or
+/// zero-extended.
 #[cfg(feature = "alloc")]
-pub(crate) fn fill_element_bytes(fill_value: &FillValue, element_size: usize) -> Vec<u8> {
-    match fill_value {
+pub(crate) fn fill_element_bytes(
+    fill_value: &FillValue,
+    dtype: &str,
+    element_size: usize,
+) -> Vec<u8> {
+    let fill_bytes: Vec<u8> = match fill_value {
         FillValue::Default => vec![0u8; element_size],
         FillValue::Null => vec![0u8; element_size],
         FillValue::Bool(b) => {
@@ -41,20 +46,10 @@ pub(crate) fn fill_element_bytes(fill_value: &FillValue, element_size: usize) ->
             bytes
         }
         FillValue::Int(i) => {
-            let mut bytes = vec![0u8; element_size];
-            let val = *i;
-            for (idx, byte) in bytes.iter_mut().enumerate() {
-                *byte = (val >> (idx * 8)) as u8;
-            }
-            bytes
+            integer_fill_bytes(&i.to_string(), i.to_le_bytes(), *i < 0, dtype, element_size)
         }
         FillValue::Uint(u) => {
-            let mut bytes = vec![0u8; element_size];
-            let val = *u;
-            for (idx, byte) in bytes.iter_mut().enumerate() {
-                *byte = (val >> (idx * 8)) as u8;
-            }
-            bytes
+            integer_fill_bytes(&u.to_string(), u.to_le_bytes(), false, dtype, element_size)
         }
         FillValue::Float(s) => {
             let val: f64 = s.parse().unwrap_or(f64::NAN);
@@ -76,7 +71,70 @@ pub(crate) fn fill_element_bytes(fill_value: &FillValue, element_size: usize) ->
             bytes.resize(element_size, 0);
             bytes
         }
+    };
+
+    let mut fill_bytes = fill_bytes;
+    if dtype.trim().starts_with('>') {
+        match dtype_kind(dtype) {
+            Some(b'i' | b'u' | b'f') => fill_bytes.reverse(),
+            Some(b'c') => {
+                let (real, imaginary) = fill_bytes.split_at_mut(element_size / 2);
+                real.reverse();
+                imaginary.reverse();
+            }
+            _ => {}
+        }
     }
+    fill_bytes
+}
+
+/// Little-endian bytes of an integer fill value spread over one element.
+#[cfg(feature = "alloc")]
+fn integer_fill_bytes(
+    decimal: &str,
+    little_endian: [u8; 8],
+    negative: bool,
+    dtype: &str,
+    element_size: usize,
+) -> Vec<u8> {
+    let mut bytes = vec![0u8; element_size];
+    if dtype_kind(dtype) == Some(b'c') {
+        match element_size / 2 {
+            4 => bytes[..4].copy_from_slice(
+                &decimal
+                    .parse::<f32>()
+                    .expect("invariant: a decimal integer parses as a float")
+                    .to_le_bytes(),
+            ),
+            8 => bytes[..8].copy_from_slice(
+                &decimal
+                    .parse::<f64>()
+                    .expect("invariant: a decimal integer parses as a float")
+                    .to_le_bytes(),
+            ),
+            _ => {}
+        }
+        return bytes;
+    }
+    if negative {
+        bytes.fill(0xFF);
+    }
+    let copied = element_size.min(little_endian.len());
+    bytes[..copied].copy_from_slice(&little_endian[..copied]);
+    bytes
+}
+
+/// Dtype kind letter: `i`, `u`, `f`, `c`, ... of a v2 or v3 dtype string.
+#[cfg(feature = "alloc")]
+fn dtype_kind(dtype: &str) -> Option<u8> {
+    let dtype = dtype.trim();
+    if dtype.starts_with("complex") {
+        return Some(b'c');
+    }
+    dtype
+        .trim_start_matches(['<', '>', '=', '|'])
+        .bytes()
+        .next()
 }
 
 /// Fills `buffer` with repeated copies of `element` by doubling.
@@ -133,7 +191,7 @@ pub fn try_expand_fill_value(
             "zarr fill-value expansion",
         )
         .map_err(|e| ChunkError::StoreError(e.to_string()))?;
-    let fill_bytes = fill_element_bytes(fill_value, element_size);
+    let fill_bytes = fill_element_bytes(fill_value, dtype, element_size);
 
     let mut result = consus_core::ParseBudget::DEFAULT
         .zeroed(total_size as u64, "zarr fill-value buffer")
