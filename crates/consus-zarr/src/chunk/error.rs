@@ -33,6 +33,8 @@ pub enum ChunkError {
     ChunkSizeOverflow,
     /// The allocator refused the buffer for one chunk.
     AllocationFailed,
+    /// The fill value has no encoding in the array's element type.
+    UnsupportedFillValue,
 }
 
 impl fmt::Display for ChunkError {
@@ -49,6 +51,9 @@ impl fmt::Display for ChunkError {
             ChunkError::StoreError(msg) => write!(f, "store error: {}", msg),
             ChunkError::ChunkSizeOverflow => write!(f, "chunk size overflows the address space"),
             ChunkError::AllocationFailed => write!(f, "chunk buffer allocation failed"),
+            ChunkError::UnsupportedFillValue => {
+                write!(f, "fill value has no encoding in the element type")
+            }
         }
     }
 }

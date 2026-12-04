@@ -34,15 +34,20 @@
   array shape to the fill value, the layout `zarr-python` reads (it refuses a
   chunk at its clipped extent). It applies no byte ceiling to the chunk it
   writes. Sharded inner chunks stay clipped.
-- [patch] The fill element of a v2 big-endian dtype is big-endian, in the cells
-  `write_array` pads and in the fill `read_array` returns for an unwritten
-  chunk; both were little-endian. An integer fill value on a complex dtype is the
-  real part with a zero imaginary part; `<c16` with an integer fill panicked
-  when overflow checks were on.
+- [patch] The fill element of a v2 big-endian integer, float, complex, datetime
+  or timedelta dtype is big-endian, in the cells `write_array` pads and in the
+  fill `read_array` returns for an unwritten chunk; both were little-endian. An
+  integer fill value on a complex dtype is the real part with a zero imaginary
+  part.
 - [minor] `ChunkError::ChunkSizeOverflow` and `ChunkError::AllocationFailed`:
   `write_array` returns them for a chunk shape that overflows `usize` and for a
   chunk buffer the allocator refuses; a zero chunk extent is
   `ChunkError::ChunkOutOfBounds`.
+- [minor] `ChunkError::UnsupportedFillValue`: an integer fill value on a complex
+  dtype whose parts are neither 4 nor 8 bytes wide has no encoding, and
+  `write_array` and `read_array` return it for such an array.
+- [minor] `consus_core::numeric::FromSignMagnitude`: `f32` and `f64` from a sign
+  and a `u64` magnitude, rounded to nearest with ties to even.
 
 ## [consus-raster 0.5.1]
 

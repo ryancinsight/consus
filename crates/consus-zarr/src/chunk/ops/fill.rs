@@ -10,16 +10,23 @@ use alloc::{
     vec,
     vec::Vec,
 };
+#[cfg(feature = "alloc")]
+use consus_core::numeric::FromSignMagnitude;
 
 /// Expands a fill value to a byte vector of the specified length.
 ///
 /// The caller must have already bounded `num_elements`; this helper trusts it.
 /// Production chunk-read paths use `try_expand_fill_value` instead, which
 /// bounds the resulting byte size before allocating.
+///
+/// # Panics
+///
+/// When the expansion exceeds the parser byte ceiling, or the fill value is an
+/// integer on a complex `dtype` whose parts are not four or eight bytes wide.
 #[cfg(feature = "alloc")]
 pub fn expand_fill_value(fill_value: &FillValue, dtype: &str, num_elements: u64) -> Vec<u8> {
     try_expand_fill_value(fill_value, dtype, num_elements)
-        .expect("fill-value expansion must fit the parser byte ceiling")
+        .expect("fill-value expansion must fit the parser byte ceiling and encode for the dtype")
 }
 
 /// Bytes of one fill element for `dtype`, in the byte order of the stored chunk.
@@ -29,12 +36,18 @@ pub fn expand_fill_value(fill_value: &FillValue, dtype: &str, num_elements: u64)
 /// bytes. An integer fill value on a complex dtype is the real part with a zero
 /// imaginary part; on any other element wider than eight bytes it is sign- or
 /// zero-extended.
+///
+/// # Errors
+///
+/// [`ChunkError::UnsupportedFillValue`] for an integer fill value on a complex
+/// dtype whose parts are not four or eight bytes wide: no IEEE 754 encoding of
+/// the real part is defined for them.
 #[cfg(feature = "alloc")]
 pub(crate) fn fill_element_bytes(
     fill_value: &FillValue,
     dtype: &str,
     element_size: usize,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, ChunkError> {
     let fill_bytes: Vec<u8> = match fill_value {
         FillValue::Default => vec![0u8; element_size],
         FillValue::Null => vec![0u8; element_size],
@@ -45,12 +58,8 @@ pub(crate) fn fill_element_bytes(
             }
             bytes
         }
-        FillValue::Int(i) => {
-            integer_fill_bytes(&i.to_string(), i.to_le_bytes(), *i < 0, dtype, element_size)
-        }
-        FillValue::Uint(u) => {
-            integer_fill_bytes(&u.to_string(), u.to_le_bytes(), false, dtype, element_size)
-        }
+        FillValue::Int(i) => integer_fill_bytes(i128::from(*i), dtype, element_size)?,
+        FillValue::Uint(u) => integer_fill_bytes(i128::from(*u), dtype, element_size)?,
         FillValue::Float(s) => {
             let val: f64 = s.parse().unwrap_or(f64::NAN);
             match element_size {
@@ -76,7 +85,7 @@ pub(crate) fn fill_element_bytes(
     let mut fill_bytes = fill_bytes;
     if dtype.trim().starts_with('>') {
         match dtype_kind(dtype) {
-            Some(b'i' | b'u' | b'f') => fill_bytes.reverse(),
+            Some(b'i' | b'u' | b'f' | b'M' | b'm') => fill_bytes.reverse(),
             Some(b'c') => {
                 let (real, imaginary) = fill_bytes.split_at_mut(element_size / 2);
                 real.reverse();
@@ -85,43 +94,40 @@ pub(crate) fn fill_element_bytes(
             _ => {}
         }
     }
-    fill_bytes
+    Ok(fill_bytes)
 }
 
-/// Little-endian bytes of an integer fill value spread over one element.
+/// Little-endian two's complement of an integer fill value spread over one
+/// element, sign-extended. A complex element takes the value as its real part
+/// and zero as its imaginary part.
 #[cfg(feature = "alloc")]
 fn integer_fill_bytes(
-    decimal: &str,
-    little_endian: [u8; 8],
-    negative: bool,
+    value: i128,
     dtype: &str,
     element_size: usize,
-) -> Vec<u8> {
-    let mut bytes = vec![0u8; element_size];
+) -> Result<Vec<u8>, ChunkError> {
+    let negative = value < 0;
     if dtype_kind(dtype) == Some(b'c') {
-        match element_size / 2 {
-            4 => bytes[..4].copy_from_slice(
-                &decimal
-                    .parse::<f32>()
-                    .expect("invariant: a decimal integer parses as a float")
-                    .to_le_bytes(),
-            ),
-            8 => bytes[..8].copy_from_slice(
-                &decimal
-                    .parse::<f64>()
-                    .expect("invariant: a decimal integer parses as a float")
-                    .to_le_bytes(),
-            ),
-            _ => {}
-        }
-        return bytes;
+        let magnitude = u64::try_from(value.unsigned_abs())
+            .expect("invariant: the value came from an i64 or a u64");
+        let real = match element_size / 2 {
+            4 => f32::from_sign_magnitude(negative, magnitude)
+                .to_le_bytes()
+                .to_vec(),
+            8 => f64::from_sign_magnitude(negative, magnitude)
+                .to_le_bytes()
+                .to_vec(),
+            _ => return Err(ChunkError::UnsupportedFillValue),
+        };
+        let mut bytes = vec![0; element_size];
+        bytes[..real.len()].copy_from_slice(&real);
+        return Ok(bytes);
     }
-    if negative {
-        bytes.fill(0xFF);
-    }
+    let mut bytes = vec![if negative { 0xFF } else { 0 }; element_size];
+    let little_endian = value.to_le_bytes();
     let copied = element_size.min(little_endian.len());
     bytes[..copied].copy_from_slice(&little_endian[..copied]);
-    bytes
+    Ok(bytes)
 }
 
 /// Dtype kind letter: `i`, `u`, `f`, `c`, ... of a v2 or v3 dtype string.
@@ -191,7 +197,7 @@ pub fn try_expand_fill_value(
             "zarr fill-value expansion",
         )
         .map_err(|e| ChunkError::StoreError(e.to_string()))?;
-    let fill_bytes = fill_element_bytes(fill_value, dtype, element_size);
+    let fill_bytes = fill_element_bytes(fill_value, dtype, element_size)?;
 
     let mut result = consus_core::ParseBudget::DEFAULT
         .zeroed(total_size as u64, "zarr fill-value buffer")

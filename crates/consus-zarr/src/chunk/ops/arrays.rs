@@ -342,8 +342,10 @@ pub fn write_array_selection<S: Store>(
 /// # Errors
 ///
 /// [`ChunkError::ChunkOutOfBounds`] for a zero chunk extent,
-/// [`ChunkError::ChunkSizeOverflow`] when the chunk shape overflows `usize`, and
-/// [`ChunkError::AllocationFailed`] when the allocator refuses the chunk buffer.
+/// [`ChunkError::ChunkSizeOverflow`] when the chunk shape overflows `usize`,
+/// [`ChunkError::AllocationFailed`] when the allocator refuses the chunk buffer,
+/// and [`ChunkError::UnsupportedFillValue`] for an integer fill value on a
+/// complex dtype whose parts are not four or eight bytes wide.
 #[cfg(feature = "alloc")]
 pub fn write_array<S: Store>(
     store: &mut S,
@@ -380,7 +382,7 @@ pub fn write_array<S: Store>(
         .checked_mul(element_size)
         .ok_or(ChunkError::ChunkSizeOverflow)?;
     let chunk_strides = compute_strides(&meta.chunks);
-    let fill_element = fill_element_bytes(&meta.fill_value, &meta.dtype, element_size);
+    let fill_element = fill_element_bytes(&meta.fill_value, &meta.dtype, element_size)?;
     // The writer's own chunk is no untrusted declaration: no parse ceiling applies.
     let mut chunk_data = try_filled_buffer(&fill_element, padded_bytes)?;
 

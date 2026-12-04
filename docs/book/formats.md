@@ -101,10 +101,12 @@ reads. A gzip-framed store is rewritten to be readable by numcodecs.
 
 Edge chunks: for an unsharded array `write_array` stores every chunk at the full
 `chunks` shape and sets the cells past the array shape to the array's fill value
-(a big-endian v2 dtype gets a big-endian fill). The Zarr v3 regular chunk grid
-recommends that padding and v2 leaves it undefined; `zarr-python` requires the
-full chunk shape when it reads. The inner chunks of a sharded array are still
-stored at their clipped extent. A store that earlier Consus versions wrote with
-clipped edge chunks stays readable by Consus. A whole-array `write_array` rewrite
-pads such a chunk; `write_array_selection` leaves an existing clipped chunk
+(a big-endian v2 dtype gets a big-endian fill; an integer fill value on a
+complex dtype is its real part with a zero imaginary part, and `write_array`
+returns `ChunkError::UnsupportedFillValue` when the parts are not 4 or 8 bytes
+wide). The Zarr v3 regular chunk grid recommends that padding and v2 leaves it
+undefined; `zarr-python` requires the full chunk shape when it reads. The inner chunks of a sharded array are still stored at
+their clipped extent. A store that earlier Consus versions wrote with clipped
+edge chunks stays readable by Consus. A whole-array `write_array` rewrite pads
+such a chunk; `write_array_selection` leaves an existing clipped chunk
 clipped, and `zarr-python` cannot read it.

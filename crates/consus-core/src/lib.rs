@@ -20,6 +20,7 @@
 //! ├── core/            # Abstract traits and error hierarchy
 //! │   ├── traits       # File, Group, Dataset, Attribute, Link, Selection traits
 //! │   └── error        # Comprehensive error types and Result alias
+//! ├── numeric          # FromSignMagnitude: u64 magnitudes to binary32 and binary64
 //! ├── parse/           # Untrusted-input policy shared by every backend
 //! │   └── budget       # ParseBudget: byte, element, and depth ceilings
 //! └── types/           # Canonical type definitions (SSOT)
@@ -47,6 +48,7 @@ extern crate alloc;
 
 pub mod core;
 pub mod decode;
+pub mod numeric;
 pub mod parse;
 #[cfg(all(feature = "alloc", any(test, feature = "test-util")))]
 pub mod test_support;

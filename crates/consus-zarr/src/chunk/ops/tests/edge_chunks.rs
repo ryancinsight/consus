@@ -305,3 +305,48 @@ fn write_array_stores_an_integer_fill_on_an_element_wider_than_eight_bytes() {
         assert_eq!(read, data, "{dtype} {extent}");
     }
 }
+
+#[test]
+fn write_array_pads_a_big_endian_complex_or_time_dtype_with_a_big_endian_fill() {
+    let cases = [
+        (
+            ">c16",
+            FillValue::Int(-3),
+            [(-3.0f64).to_be_bytes(), 0.0f64.to_be_bytes()].concat(),
+        ),
+        (
+            ">c8",
+            FillValue::Uint(5),
+            [5.0f32.to_be_bytes(), 0.0f32.to_be_bytes()].concat(),
+        ),
+        (">M8[ns]", FillValue::Int(-3), (-3i64).to_be_bytes().into()),
+        (">m8[s]", FillValue::Uint(5), 5u64.to_be_bytes().into()),
+    ];
+    for (dtype, fill_value, fill) in cases {
+        let meta = v2_meta(&[3], &[2], dtype, fill_value);
+        let size = fill.len();
+        let data: Vec<u8> = (1..=3 * u8::try_from(size).unwrap()).collect();
+        let mut store = InMemoryStore::new();
+        write_array(&mut store, "a", &meta, &data).unwrap();
+
+        let last = read_chunk(&store, "a", &[1], &meta).unwrap();
+        assert_eq!(last, [&data[2 * size..], &fill[..]].concat(), "{dtype}");
+        let unwritten = read_array(&InMemoryStore::new(), "a", &Selection::full(1), &meta).unwrap();
+        assert_eq!(unwritten, fill.repeat(3), "{dtype}");
+    }
+}
+
+#[test]
+fn an_integer_fill_on_a_complex_dtype_with_unsupported_parts_is_a_typed_error() {
+    for (dtype, size) in [("<c4", 4), ("<c32", 32)] {
+        let meta = v2_meta(&[3], &[2], dtype, FillValue::Int(5));
+        let mut store = InMemoryStore::new();
+
+        let written = write_array(&mut store, "a", &meta, &vec![0; 3 * size]);
+        assert_eq!(written, Err(ChunkError::UnsupportedFillValue), "{dtype}");
+        let read = read_array(&InMemoryStore::new(), "a", &Selection::full(1), &meta);
+        assert_eq!(read, Err(ChunkError::UnsupportedFillValue), "{dtype}");
+        let zero = v2_meta(&[3], &[2], dtype, FillValue::Default);
+        write_array(&mut store, "a", &zero, &vec![1; 3 * size]).unwrap();
+    }
+}
