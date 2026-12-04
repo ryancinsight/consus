@@ -16,7 +16,7 @@ use crate::metadata::{ArrayMetadata, dtype_to_element_size};
 #[cfg(feature = "alloc")]
 use crate::store::Store;
 #[cfg(feature = "alloc")]
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 
 /// Reads data from an array using a selection.
 #[cfg(feature = "alloc")]
@@ -333,6 +333,9 @@ pub fn write_array_selection<S: Store>(
 }
 
 /// Writes data to an entire array.
+///
+/// Every chunk is stored at the full `chunks` shape; cells of an edge chunk past
+/// the array shape hold the array's fill value, the layout `zarr-python` reads.
 #[cfg(feature = "alloc")]
 pub fn write_array<S: Store>(
     store: &mut S,
@@ -361,6 +364,17 @@ pub fn write_array<S: Store>(
         .map(|(&shape, &chunk)| shape.div_ceil(chunk) as u64)
         .collect();
     let array_strides = compute_strides(&meta.shape);
+    // Every stored chunk spans the full chunk shape; cells past the array
+    // edge keep the fill value, as zarr-python expects.
+    let chunk_strides = compute_strides(&meta.chunks);
+    let padded_elements = meta
+        .chunks
+        .iter()
+        .try_fold(1usize, |elements, &extent| elements.checked_mul(extent))
+        .and_then(|elements| u64::try_from(elements).ok())
+        .ok_or_else(|| ChunkError::StoreError(String::from("zarr chunk element count overflow")))?;
+    let padded_fill = try_expand_fill_value(&meta.fill_value, &meta.dtype, padded_elements)?;
+    let mut chunk_data = padded_fill.clone();
 
     let mut chunk_indices: Vec<u64> = vec![0; meta.shape.len()];
 
@@ -377,16 +391,7 @@ pub fn write_array<S: Store>(
             chunk_extent[dim] = remaining.min(meta.chunks[dim]);
         }
 
-        let chunk_elements = if chunk_extent.is_empty() {
-            1
-        } else {
-            chunk_extent.iter().product()
-        };
-        let chunk_bytes = checked_chunk_bytes(chunk_elements, element_size)?;
-        let chunk_strides = compute_strides(&chunk_extent);
-        let mut chunk_data = consus_core::ParseBudget::DEFAULT
-            .zeroed(chunk_bytes as u64, "zarr shard chunk buffer")
-            .map_err(|e| ChunkError::StoreError(e.to_string()))?;
+        chunk_data.copy_from_slice(&padded_fill);
 
         if chunk_extent.is_empty() {
             chunk_data.copy_from_slice(&data[..element_size]);

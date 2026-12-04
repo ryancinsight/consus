@@ -98,3 +98,9 @@ zlib stream starts with `1f` (its low nibble `15` is the reserved compression
 method of RFC 1950 section 2.2), so the test is unambiguous. The fallback is
 decode-only; every chunk Consus writes under `zlib` is RFC 1950, which numcodecs
 reads. A gzip-framed store is rewritten to be readable by numcodecs.
+
+Edge chunks: `write_array` stores every chunk at the full `chunks` shape, with
+cells past the array shape set to the array's fill value, the layout
+`zarr-python` requires when it reads. A store that earlier Consus versions wrote
+with edge chunks at their clipped extent stays readable by Consus; `zarr-python`
+reads it only after the array is rewritten.
