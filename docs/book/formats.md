@@ -105,9 +105,9 @@ The Zarr v3 regular chunk grid recommends that padding and v2 leaves it
 undefined; `zarr-python` requires the full chunk shape when it reads. Three
 limits remain: the inner chunks of a sharded array are still stored at their
 clipped extent; the fill element of a big-endian v2 dtype is little-endian, not
-its stored byte order; and an integer fill value on an element wider than eight
-bytes (a complex dtype included) is unsupported and panics when overflow checks
-are on. A store that earlier Consus versions wrote with
-clipped edge chunks stays readable by Consus. A whole-array `write_array` rewrite
-pads such a chunk; `write_array_selection` leaves an existing clipped chunk
-clipped, and `zarr-python` cannot read it.
+its stored byte order; and an integer fill value on a complex dtype fills the
+element with the integer's bytes, not with the real part and a zero imaginary
+part. A store that earlier Consus versions wrote with clipped edge chunks stays
+readable by Consus. A whole-array `write_array` rewrite pads such a chunk;
+`write_array_selection` leaves an existing clipped chunk clipped, and
+`zarr-python` cannot read it.

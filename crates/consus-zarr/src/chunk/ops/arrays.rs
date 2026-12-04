@@ -337,12 +337,10 @@ pub fn write_array_selection<S: Store>(
 /// For an unsharded array every chunk is stored at the full `chunks` shape, and
 /// the cells of an edge chunk past the array shape hold the fill value, which
 /// the Zarr v3 regular chunk grid recommends and v2 leaves undefined. The inner
-/// chunks of a sharded array are still stored at their clipped extent.
-///
-/// The fill element of a v2 big-endian dtype is little-endian, which is not its
-/// stored byte order, and an integer fill value on an element wider than eight
-/// bytes (a complex dtype included) is unsupported: it panics when overflow
-/// checks are on.
+/// chunks of a sharded array are still stored at their clipped extent. The fill
+/// element of a v2 big-endian dtype is little-endian, and an integer fill value
+/// on a complex dtype fills the element with the integer's bytes, not with the
+/// real part and a zero imaginary part.
 ///
 /// # Errors
 ///

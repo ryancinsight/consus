@@ -24,10 +24,10 @@ pub fn expand_fill_value(fill_value: &FillValue, dtype: &str, num_elements: u64)
 
 /// Bytes of one fill element, little-endian.
 ///
-/// An integer fill value is spread little-endian over the element and is
-/// defined only for elements of at most eight bytes: a wider element, a
-/// complex dtype included, panics when overflow checks are on. A v2 `>` dtype
-/// stores big-endian elements, which this template does not honor.
+/// An integer fill value is its little-endian two's complement, sign-extended
+/// past eight bytes. A complex dtype takes those bytes, not the real part with
+/// a zero imaginary part. A v2 `>` dtype is stored big-endian, which this
+/// template does not honor.
 #[cfg(feature = "alloc")]
 pub(crate) fn fill_element_bytes(fill_value: &FillValue, element_size: usize) -> Vec<u8> {
     match fill_value {
@@ -40,22 +40,8 @@ pub(crate) fn fill_element_bytes(fill_value: &FillValue, element_size: usize) ->
             }
             bytes
         }
-        FillValue::Int(i) => {
-            let mut bytes = vec![0u8; element_size];
-            let val = *i;
-            for (idx, byte) in bytes.iter_mut().enumerate() {
-                *byte = (val >> (idx * 8)) as u8;
-            }
-            bytes
-        }
-        FillValue::Uint(u) => {
-            let mut bytes = vec![0u8; element_size];
-            let val = *u;
-            for (idx, byte) in bytes.iter_mut().enumerate() {
-                *byte = (val >> (idx * 8)) as u8;
-            }
-            bytes
-        }
+        FillValue::Int(i) => integer_fill_bytes(i.to_le_bytes(), *i < 0, element_size),
+        FillValue::Uint(u) => integer_fill_bytes(u.to_le_bytes(), false, element_size),
         FillValue::Float(s) => {
             let val: f64 = s.parse().unwrap_or(f64::NAN);
             match element_size {
@@ -77,6 +63,16 @@ pub(crate) fn fill_element_bytes(fill_value: &FillValue, element_size: usize) ->
             bytes
         }
     }
+}
+
+/// `little_endian` extended with `0xFF` when `negative`, else zero, to
+/// `element_size` bytes, or truncated when the element is narrower.
+#[cfg(feature = "alloc")]
+fn integer_fill_bytes(little_endian: [u8; 8], negative: bool, element_size: usize) -> Vec<u8> {
+    let mut bytes = vec![if negative { 0xFF } else { 0 }; element_size];
+    let copied = element_size.min(little_endian.len());
+    bytes[..copied].copy_from_slice(&little_endian[..copied]);
+    bytes
 }
 
 /// Fills `buffer` with repeated copies of `element` by doubling.
