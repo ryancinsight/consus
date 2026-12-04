@@ -482,3 +482,80 @@ Risks that no item fixes are recorded in `gap_audit.md`.
 - priority: correctness; milestone: M-core-formats; basis: 858ef0154d862d44dec739a4a016b69f054d0f1e
 - scope: crates/consus-hdf5/src/dataset/chunk.rs, crates/consus-hdf5/tests
 - next step: size the read from the file length, not the shared budget.
+
+<a id="consus-zarr-sharded-edge-padding"></a>
+## CONSUS-ZARR-SHARDED-EDGE-PADDING — Write sharded inner edge chunks at the inner chunk shape [patch] — todo
+- outcome: `write_array` of a sharded array stores each inner chunk at `inner_chunk_shape`, padded with the fill
+  value, as Sharding_indexed 1.0 encodes it; an empty inner chunk reads as the fill value.
+- evidence: `write_array_sharded` sizes each inner chunk by its clipped extent (`chunk/ops/sharded.rs:240-251`),
+  where unsharded `write_array` pads to the chunk shape. Judge probe: shape `[5]`, shard `[4]`, inner `[2]`, `|u1`,
+  fill 7 stores inner chunk 0 of shard 1 as one element (run at the head of the edge-chunk change).
+- acceptance: that array's shard 1 holds inner chunk 0 as `[5, 7]` and inner chunk 1 empty or `[7, 7]`; `read_array`
+  returns the input (inner chunk 0 holds one element today).
+- priority: correctness; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/sharded.rs, crates/consus-zarr/src/chunk/ops/tests, docs/book/formats.md
+- next step: size and fill each inner chunk buffer from `inner_chunk_shape`, then drop the sharded limit from the book.
+
+<a id="consus-zarr-chunk-shape-checks"></a>
+## CONSUS-ZARR-CHUNK-SHAPE-CHECKS — Check chunk-shape arithmetic on the read and selection paths [patch] — blocked
+- outcome: `read_array`, `write_array_selection` and the sharded paths return `ChunkError::ChunkSizeOverflow` for a
+  chunk shape whose element count overflows `usize`, where they multiply unchecked.
+- evidence: `meta.chunks.iter().product()` and `compute_strides` (`chunk/ops/coords.rs:86`) multiply unchecked in
+  `arrays.rs` `read_array` and `write_array_selection`, and in `sharded.rs` (derived, not run). `write_array`
+  checks it.
+- acceptance: shape `[1, 5, 5]`, chunks `[1, 2^32, 2^32]` (64-bit) makes each of those calls return the typed
+  error with no panic; today each panics in the dev profile (derived).
+- priority: correctness; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/src/chunk/ops/coords.rs, crates/consus-zarr/src/chunk/ops/sharded.rs
+- next step: make `compute_strides` fallible and share one checked element-count helper with `write_array`.
+- blocked: `ChunkError::ChunkSizeOverflow` is not on `main`; re-open when `git grep ChunkSizeOverflow origin/main` finds it.
+
+<a id="consus-zarr-chunk-ceiling"></a>
+## CONSUS-ZARR-CHUNK-CEILING — Read and selection-write chunks above 64 MiB [patch] — todo
+- outcome: `read_array` and `write_array_selection` handle a stored chunk above 64 MiB that the store holds, bounding
+  the declared chunk by what the input can produce, not by the parse budget.
+- evidence: both size the full chunk through `checked_chunk_bytes` and `try_expand_fill_value`, which refuse above
+  `ParseBudget::DEFAULT` (64 MiB; `chunk/ops/fill.rs`, `arrays.rs`). A `write_chunk` of 64 MiB + 1 bytes is
+  therefore unreadable through `read_array` (judge probe p15b at the head of the edge-chunk change).
+- acceptance: shape `[1]`, chunks `[67108865]`, `|u1`: after `write_chunk` of 67108865 bytes, `read_array` returns
+  the first byte, and `write_array_selection` of one cell succeeds (`StoreError` today).
+- priority: correctness; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/src/chunk/ops/fill.rs, crates/consus-zarr/src/chunk/ops/tests
+- next step: size read and selection buffers from the stored chunk length and a budget-free fill, as `write_array` does.
+
+<a id="consus-zarr-zero-length-dimension"></a>
+## CONSUS-ZARR-ZERO-LENGTH-DIMENSION — Write an array with a zero-length dimension [patch] — todo
+- outcome: `write_array` of an array with a zero-length dimension succeeds and stores no chunk; `read_array` returns
+  an empty buffer.
+- evidence: the chunk loop visits chunk `[0, 0]` although the grid holds none (`chunk/ops/arrays.rs` `write_array`);
+  judge probe p05 (shape `[0, 5]`, chunks `[4, 4]`) returns `Err(UnexpectedLength)` at base and head.
+- acceptance: that call returns `Ok(())` with an empty store, and `read_array` returns zero bytes (error today).
+- priority: correctness; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/src/chunk/ops/tests
+- next step: skip the chunk loop when any shape extent is zero.
+
+<a id="consus-zarr-fortran-order"></a>
+## CONSUS-ZARR-FORTRAN-ORDER — Honor or reject a Fortran-order Zarr v2 array [patch] — todo
+- outcome: a v2 array with `order: "F"` is written and read in column-major chunk layout, or refused with a typed
+  error; it is never stored in C layout under an F label.
+- evidence: chunk operations never read `ArrayMetadata::order`; `git grep -n '\.order\b' crates/consus-zarr/src` finds
+  only the metadata conversions (`metadata/v2.rs:322`, `metadata/v3.rs:384`). Judge probe p11 stores chunk
+  `[0, 0]` as `[1, 2, 4, 5]` where F layout is `[1, 4, 2, 5]`.
+- acceptance: `write_array` of `[[1,2,3],[4,5,6]]` (`|u1`, chunks `[2, 2]`, `order: "F"`) stores chunk `[0, 0]` as
+  `[1, 4, 2, 5]` and `read_array` returns the input (C layout today).
+- priority: correctness; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops, docs/book/formats.md
+- next step: pass the chunk layout order through the chunk copy loops.
+
+<a id="consus-zarr-complex-fill-json"></a>
+## CONSUS-ZARR-COMPLEX-FILL-JSON — Parse the `[real, imag]` fill value of complex dtypes [patch] — todo
+- outcome: v2 and v3 metadata whose complex `fill_value` is a two-element JSON array parses, as zarr-python 3.2.1
+  writes it.
+- evidence: zarr-python writes `[0.0, 0.0]` for `<c16` (judge run `zpy.out` cases `z2_lec16`, `z3_lec16`);
+  `FillValueJson` has no array variant (`metadata/v2.rs:124-142`, `metadata/v3.rs`) (derived, not run).
+- acceptance: parsing a v2 `.zarray` with dtype `<c16` and `"fill_value": [1.5, -2.0]` returns a fill whose expanded
+  element is `1.5` then `-2.0` as little-endian `f64` (a parse error today).
+- priority: correctness; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/metadata, crates/consus-zarr/src/chunk/ops/fill.rs
+- next step: convert the pair to `FillValue::Bytes` of the element's two components when the dtype is known;
+  a new `FillValue` variant would be [major] (the enum is not `#[non_exhaustive]`).
