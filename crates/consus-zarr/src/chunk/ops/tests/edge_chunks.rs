@@ -276,3 +276,32 @@ fn integer_fill_of_a_complex_dtype_is_the_real_part() {
         );
     }
 }
+
+#[test]
+fn write_array_reports_a_chunk_byte_count_that_overflows_as_a_typed_error() {
+    let meta = meta(&[1], &[usize::MAX / 2 + 1], "<u2", FillValue::Uint(0));
+    let mut store = InMemoryStore::new();
+    let error = write_array(&mut store, "a", &meta, &[0, 0]).unwrap_err();
+    assert_eq!(error, ChunkError::ChunkSizeOverflow);
+}
+
+#[test]
+fn write_array_stores_an_integer_fill_on_an_element_wider_than_eight_bytes() {
+    for (dtype, fill, extent) in [
+        ("|V16", FillValue::Uint(0), 3),
+        ("|S16", FillValue::Uint(0), 3),
+        ("<c16", FillValue::Uint(0), 3),
+        ("<c16", FillValue::Int(0), 4),
+    ] {
+        let meta = meta(&[extent], &[2], dtype, fill);
+        let data: Vec<u8> = (0..16 * u8::try_from(extent).unwrap()).collect();
+        let mut store = InMemoryStore::new();
+        write_array(&mut store, "a", &meta, &data).unwrap();
+        let last = read_chunk(&store, "a", &[1], &meta).unwrap();
+        let mut expected = data[32..].to_vec();
+        expected.resize(32, 0);
+        assert_eq!(last, expected, "{dtype} {extent}");
+        let read = read_array(&store, "a", &Selection::full(1), &meta).unwrap();
+        assert_eq!(read, data, "{dtype} {extent}");
+    }
+}
