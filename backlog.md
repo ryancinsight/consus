@@ -472,6 +472,22 @@ Risks that no item fixes are recorded in `gap_audit.md`.
 - scope: crates/consus-core/src/core/error.rs, crates/consus-core/src/parse/budget.rs, crates/consus-compression/tests
 - next step: add the variant and return it from the growth path of `read_bounded`.
 
+<a id="consus-zarr-chunk-ceiling"></a>
+## CONSUS-ZARR-CHUNK-CEILING — Read and selection-write chunks of any size the input holds [patch] — todo
+- outcome: `read_array` and `write_array_selection` handle a chunk, and `read_array` an output, of any size the input holds.
+- evidence: the stored chunk and the output are sized under the 64 MiB `ParseBudget::DEFAULT.max_alloc_bytes`
+  (`arrays.rs:43`, `:129-134`, `:278-282`; `fill.rs:39-44`). At a5d91f2 `read_array` refuses ("declared N, limit 67108864")
+  for N = 67108865 (chunks `[N]` after `write_chunk`, or that many cells, chunks `[4096]`) and for chunks `[usize::MAX]`.
+- acceptance: `n = ParseBudget::DEFAULT.max_alloc_bytes + 1`: shape `[1]`, chunks `[n]`, after `write_chunk` of `n` bytes
+  `read_array` returns the first byte and `write_array_selection` of one cell succeeds; shape `[n]`, chunks `[4096]`:
+  `write_array` then `read_array` returns the input inside the 60 s test termination (lifted ceiling: past 60 s in 2 of 2
+  runs under peer load, cause unclassified; a slow test is a production defect, never a raised bound). A clause no
+  declared-size ceiling below `usize::MAX` passes: (64-bit) shape `[10]`, chunks `[usize::MAX]`, 10 stored bytes at chunk
+  `[0]`: `read_array` returns them. A cap on stored or allocated bytes passes every clause; only diff review excludes it.
+- priority: correctness; needs: CONSUS-ZARR-EDGE-CHUNK-PADDING; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/src/chunk/ops/fill.rs, crates/consus-zarr/src/chunk/ops/tests
+- next step: size buffers from the stored chunk length and the selection, allocating fallibly, as `write_array` does.
+
 <a id="consus-hdf5-chunk-read-cap"></a>
 ## CONSUS-HDF5-CHUNK-READ-CAP — Read a stored chunk above 64 MiB [patch] — todo
 - outcome: `read_chunk_raw` returns a chunk above 64 MiB that the chunk record and file length support, not
