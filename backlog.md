@@ -500,16 +500,16 @@ Risks that no item fixes are recorded in `gap_audit.md`.
 
 <a id="consus-zarr-chunk-shape-checks"></a>
 ## CONSUS-ZARR-CHUNK-SHAPE-CHECKS — Check chunk-shape arithmetic on the read and selection paths [patch] — todo
-- outcome: `read_array`, `write_array_selection` and the sharded paths return `ChunkError::ChunkSizeOverflow` for a chunk
-  shape whose element count overflows `usize`, and `ChunkError::ChunkOutOfBounds` for a zero chunk extent.
+- outcome: read, selection-write and sharded paths return `ChunkSizeOverflow` or `ChunkOutOfBounds`, never panic or `Ok`.
 - evidence: at a5d91f2 `meta.chunks.iter().product()` (`arrays.rs:132`, `:278`), `compute_strides` (`coords.rs:86`),
   `stored_shape_for_chunk` and `ShardingConfig::total_inner_chunks` (`shard/config.rs:51`) multiply unchecked;
   `shape.div_ceil(chunk)` divides by a zero extent (`arrays.rs:49`, `:250`; `sharded.rs:46`, `:218`).
 - acceptance: (64-bit, `|u1`) shape `[1, 5, 5]`, chunks `[1, 2^32, 2^32]`: `read_array` over any bytes at chunk `[0, 0, 0]`
   and `write_array_selection` of one cell return `Err(ChunkSizeOverflow)`. With a `sharding_indexed` codec, inner `[1, 1, 1]`
-  or `[1, 2^32, 2^32]`: `write_array` and `read_array` over any bytes at shard `[0, 0, 0]` return it. Shape `[5]`, chunks
-  `[0]`: `read_array` and `write_array_selection` return `Err(ChunkOutOfBounds)`. At a5d91f2 each panics but `write_array`
-  with inner `[1, 2^32, 2^32]`, which returns `Ok(())` (its `read_array` panics).
+  or `[1, 2^32, 2^32]`: `write_array`, and `read_array` over the shard `write_array` stored and over 16 zero bytes at shard
+  `[0, 0, 0]`, return it. Shape `[5]`, chunks `[0]`: `read_array` and `write_array_selection` return `Err(ChunkOutOfBounds)`.
+  At a5d91f2 each panics, except with inner `[1, 2^32, 2^32]`: `write_array` returns `Ok(())`; `read_array` panics over the
+  stored shard, returns `Err(DecompressFailed)` over 25 bytes of 9, and returns 25 zero bytes over 16 zero bytes.
 - priority: correctness; needs: CONSUS-ZARR-EDGE-CHUNK-PADDING; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
 - scope: crates/consus-zarr/src/chunk/ops, crates/consus-zarr/src/shard/config.rs
 - next step: make `compute_strides` fallible and share the checked element-count helper that `write_array` gains.
@@ -558,15 +558,16 @@ Risks that no item fixes are recorded in `gap_audit.md`.
   `FillValue` variant would be [major] (the enum is not `#[non_exhaustive]`).
 
 <a id="consus-zarr-fill-float-width"></a>
-## CONSUS-ZARR-FILL-FLOAT-WIDTH — Expand a float fill value at the component's IEEE width [patch] — todo
-- outcome: a scalar `Float` fill expands to the dtype's own IEEE width: binary16 for `f2`, binary32 components for `c8`.
-- evidence: the `Float` arm converts for element sizes 4 and 8 only (`chunk/ops/fill.rs:72-86`): `c8` takes the 8-byte arm
-  and gets one `f64`, `f2` gets the low bytes of an `f64`. At a5d91f2 `try_expand_fill_value` of `Float("1.5")` returns `[0,
-  0, 0, 0, 0, 0, 248, 63]` for `<c8` and `[0, 0]` for `<f2`.
-- acceptance: `Float("1.5")` on `<c8` returns `[0, 0, 192, 63, 0, 0, 0, 0]` (`f32` real part, zero imaginary part) and on
-  `<f2` `[0, 62]`. Regression guard, true at a5d91f2: `<c16` keeps `[0, 0, 0, 0, 0, 0, 248, 63]` then eight zeros.
+## CONSUS-ZARR-FILL-FLOAT-WIDTH — Expand a fill value in the dtype's own kind and width [patch] — todo
+- outcome: a fill expands in the dtype's own kind and width: `f2`, `c8`, and a fill kind that differs from the dtype kind.
+- evidence: the `Float` arm converts for element sizes 4 and 8 only and ignores the dtype kind (`chunk/ops/fill.rs:72-86`),
+  and the integer arms ignore a float dtype. At a5d91f2 `read_array` of an empty store returns, for `Float("1.5")`: `<c8`
+  `[0, 0, 0, 0, 0, 0, 248, 63]`, `<f2` `[0, 0]`; for `"fill_value": 1.0` (parsed `Float`) `<i4`: `[0, 0, 128, 63]`; `<u4`
+  with 2.5: `[0, 0, 32, 64]`; `<f8` with `"fill_value": 7` (parsed `Int`): `[7, 0, 0, 0, 0, 0, 0, 0]`.
+- acceptance: `Float("1.5")` on `<c8` returns `[0, 0, 192, 63, 0, 0, 0, 0]` (`f32` real part) and on `<f2` `[0, 62]`; `1.0`
+  on `<i4` returns `[1, 0, 0, 0]`; `7` on `<f8` returns `[0, 0, 0, 0, 0, 0, 28, 64]` (numpy 2.5.2 `astype`). Regression
+  guard, true at a5d91f2: `<c16` keeps `[0, 0, 0, 0, 0, 0, 248, 63]` then eight zeros. The item decides and pins whether
+  `<u4` with 2.5 (numpy truncates to `[2, 0, 0, 0]`) truncates or is a typed error.
 - priority: correctness; needs: none; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
 - scope: crates/consus-zarr/src/chunk/ops/fill.rs, crates/consus-zarr/src/chunk/ops/tests
-- next step: convert the value to the component width the dtype names. First run `ArrayMetadataV2::parse` of `"fill_value":
-  1.0` on `<i4`, then `read_array` of an empty store: `[0, 0, 128, 63]` means the arm also ignores the kind, and this item
-  widens.
+- next step: convert the value to the kind and component width the dtype names, in the `Float`, `Int` and `Uint` arms.
