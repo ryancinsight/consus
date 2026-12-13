@@ -157,7 +157,16 @@ fn fill_requires_one_complete_element() {
     let _trace = trace();
     let bad = info_span!("arrange").in_scope(|| vec![1, 2, 3]);
     let output = info_span!("act").in_scope(|| write(3, Compression::None, bad));
-    info_span!("assert").in_scope(|| assert!(output.is_err()));
+    info_span!("assert").in_scope(|| {
+        assert!(
+            matches!(
+                &output,
+                Err(consus_core::Error::ShapeError { message })
+                    if message == "chunk fill must contain one complete element"
+            ),
+            "a 3-byte fill for a 4-byte element is a shape error, got {output:?}"
+        );
+    });
 }
 
 // These two inputs are the original 0.6.1 writer output from tree_write
