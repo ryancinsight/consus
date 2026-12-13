@@ -52,7 +52,10 @@ fn fixed_array_entry_count_beyond_budget_is_rejected() {
 
     let file = Hdf5File::open(MemCursor::from_bytes(data)).unwrap();
     let error = file
-        .read_v4_chunk_farray_entries(128, &[1], &[1])
+        .read_v4_chunk_farray_entries(
+            128,
+            &super::chunk_grid::ChunkGrid::new(file.context(), &[1], &[1], 1).expect("grid"),
+        )
         .expect_err("u64::MAX FAHD element count must not be allocated");
     assert!(matches!(error, consus_core::Error::ResourceLimit { .. }));
 }

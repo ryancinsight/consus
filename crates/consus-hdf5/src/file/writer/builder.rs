@@ -297,6 +297,7 @@ impl Hdf5FileBuilder {
         );
         let root_addr = write_object_header_v2(&mut self.sink, &mut self.state, &msg_refs)?;
 
+        self.state.check_end(self.state.eof)?;
         write_superblock(&mut self.sink, &mut self.state, root_addr)?;
         update_superblock_eof(&mut self.sink, &self.state)?;
 
