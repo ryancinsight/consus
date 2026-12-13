@@ -49,12 +49,7 @@ pub(crate) fn encode_filter_pipeline(
     filter_ids: &[u16],
     compression: &Compression,
 ) -> Result<Vec<u8>> {
-    // Filter pipeline message version 1. The HDF5 C library (1.14.x) does not
-    // correctly extract cd_nelmts from version 2 pipelines: H5Pget_filter2 returns
-    // cd_nelmts=0 regardless of the encoded value, so H5Z__filter_deflate never
-    // receives the compression level and fails during read. Version 1 is what the
-    // HDF5 C library itself writes (via h5py) and reads correctly.
-    //
+    // Retain version 1 for readers predating the compact v2 pipeline.
     // Version 1 layout (HDF5 spec §IV.A.2.j):
     //   Header (8 bytes): version(1)=1, nfilters(1)=N, reserved(6)=0
     //   Per-filter entry (each padded to 8-byte boundary):

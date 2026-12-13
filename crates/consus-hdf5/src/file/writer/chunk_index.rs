@@ -24,12 +24,13 @@ pub(crate) struct ChunkIndexEntry {
     pub(crate) chunk_address: u64,
 }
 #[cfg(feature = "alloc")]
+pub(super) const LEAF_CAPACITY: usize = 64;
+#[cfg(feature = "alloc")]
 pub(crate) fn write_chunk_btree_v1<W: WriteAt>(
     sink: &mut W,
     state: &mut WriteState,
     chunk_dims: &[usize],
     entries: &[ChunkIndexEntry],
-    dataset_dims: &[usize],
     element_size: usize,
 ) -> Result<u64> {
     let s = state.ctx.offset_bytes();
@@ -42,8 +43,7 @@ pub(crate) fn write_chunk_btree_v1<W: WriteAt>(
     // libhdf5 reads exactly (header + (2K+1)*key_size + 2K*s) bytes from the
     // node address, regardless of entries_used.  Writing a smaller buffer
     // causes an addr-overflow EOF error when the library reads the node.
-    const BTREE_IK: usize = 32;
-    let max_entries = 2 * BTREE_IK; // 64
+    let max_entries = LEAF_CAPACITY;
     let node_size = header_size + (max_entries + 1) * key_size + max_entries * s;
 
     let addr = state.allocate_aligned(node_size as u64);
@@ -61,6 +61,11 @@ pub(crate) fn write_chunk_btree_v1<W: WriteAt>(
     // where key[i] describes the chunk at addr[i], and key[N] is the sentinel.
     let mut pos = header_size;
 
+    if entries.len() > max_entries {
+        return Err(Error::UnsupportedFeature {
+            feature: "multi-level v1 chunk B-tree writes".into(),
+        });
+    }
     if entries.is_empty() {
         return Err(Error::InvalidFormat {
             message: String::from("chunked dataset requires at least one chunk index entry"),
@@ -87,12 +92,13 @@ pub(crate) fn write_chunk_btree_v1<W: WriteAt>(
 
     // Write key[N]: sentinel key.
     // chunk_size = 0, filter_mask = 0 (buf already zero-initialised).
-    // offset[i] = dataset_dims[i] (the upper bound of the dataset in each dim).
+    // The last aligned coordinates followed by element_size sort strictly
+    // after the last real key, whose terminal component is zero.
     // extra_dim = element_size (the size in bytes of one element).
     pos += 4; // chunk_size = 0
     pos += 4; // filter_mask = 0
-    for &dim in dataset_dims {
-        LittleEndian::write_u64(&mut buf[pos..pos + 8], dim as u64);
+    for &dim in &entries[entries.len() - 1].chunk_offsets {
+        LittleEndian::write_u64(&mut buf[pos..pos + 8], dim);
         pos += 8;
     }
     LittleEndian::write_u64(&mut buf[pos..pos + 8], element_size as u64);
@@ -244,49 +250,58 @@ pub(crate) fn write_chunk_btree_v2<W: WriteAt>(
 pub(crate) fn write_chunk_farray<W: WriteAt>(
     sink: &mut W,
     state: &mut WriteState,
-    entries: &[ChunkIndexEntry],
+    count: usize,
+    bytes: usize,
 ) -> Result<u64> {
     let s = state.ctx.offset_bytes();
-    let nelmts = entries.len() as u64;
-    let entry_size: usize = s; // one file-address per chunk (no filters)
-
-    // FAHD: sig(4)+ver(1)+cid(1)+entry_size(1)+max_nelmts_bits(1)+
-    //       nelmts(8)+fadb_addr(8)+checksum(4) = 28 bytes.
-    // FADB: sig(4)+ver(1)+cid(1)+hdr_addr(8)+nelmts*entry_size+checksum(4).
-    let fahd_size: usize = 28;
-    let fadb_size: usize = 18 + entries.len() * entry_size;
-    let combined = fahd_size + fadb_size;
-
-    let fahd_addr = state.allocate_aligned(combined as u64);
-    let fadb_addr = fahd_addr + fahd_size as u64;
-
-    let mut buf = vec![0u8; combined];
-
-    // -- FAHD --
-    buf[0..4].copy_from_slice(b"FAHD");
-    // buf[4] = 0; // version = 0
-    // buf[5] = 0; // client ID = 0 (as observed in HDF5-generated files)
-    buf[6] = entry_size as u8; // element/record size (= offset_size for no-filter)
-    buf[7] = 10; // max_nelmts_bits = H5D_FARRAY_MAX_NELMTS_BITS
-    LittleEndian::write_u64(&mut buf[8..16], nelmts);
-    write_offset(&mut buf[16..], s, fadb_addr);
-    let fahd_cksum = consus_compression::Lookup3::compute(&buf[..24]);
-    LittleEndian::write_u32(&mut buf[24..28], fahd_cksum);
-
-    // -- FADB --
-    let fd = fahd_size;
-    buf[fd..fd + 4].copy_from_slice(b"FADB");
-    // buf[fd+4] = 0; // version = 0
-    // buf[fd+5] = 0; // client ID = 0
-    write_offset(&mut buf[fd + 6..], s, fahd_addr);
-    let mut pos = fd + 14;
-    for entry in entries {
-        write_offset(&mut buf[pos..], s, entry.chunk_address);
-        pos += s;
+    let l = state.ctx.length_bytes();
+    if count > 1usize << crate::file::fixed_array::PAGE_BITS {
+        return Err(Error::UnsupportedFeature {
+            feature: "paged fixed array writes".into(),
+        });
     }
-    let fadb_cksum = consus_compression::Lookup3::compute(&buf[fd..pos]);
-    LittleEndian::write_u32(&mut buf[pos..pos + 4], fadb_cksum);
-
-    sink.write_at(fahd_addr, &buf)?;
-    Ok(fahd_addr)
+    // Unfiltered payload lengths are known up front. Emit the index before
+    // the packed chunks, without buffering an entry vector or backpatching.
+    let header_len = 12 + l + s;
+    let block_len = 10 + s + count * s;
+    let total = header_len + block_len;
+    let address = state.allocate_aligned(u64::try_from(total).map_err(|_| Error::Overflow)?);
+    let data = state.eof;
+    let end = data
+        .checked_add(
+            u64::try_from(count.checked_mul(bytes).ok_or(Error::Overflow)?)
+                .map_err(|_| Error::Overflow)?,
+        )
+        .ok_or(Error::Overflow)?;
+    state.check_end(end)?;
+    let mut buf = vec![0u8; total];
+    let (head, block) = buf.split_at_mut(header_len);
+    head[..4].copy_from_slice(b"FAHD");
+    head[6] = state.ctx.offset_size;
+    head[7] = crate::file::fixed_array::PAGE_BITS;
+    write_offset(
+        &mut head[8..],
+        l,
+        u64::try_from(count).map_err(|_| Error::Overflow)?,
+    );
+    write_offset(
+        &mut head[8 + l..],
+        s,
+        address + u64::try_from(header_len).map_err(|_| Error::Overflow)?,
+    );
+    block[..4].copy_from_slice(b"FADB");
+    write_offset(&mut block[6..], s, address);
+    for (i, record) in block[6 + s..block_len - 4].chunks_exact_mut(s).enumerate() {
+        write_offset(
+            record,
+            s,
+            data + u64::try_from(i * bytes).map_err(|_| Error::Overflow)?,
+        );
+    }
+    for record in [head, block] {
+        let (body, checksum) = record.split_at_mut(record.len() - 4);
+        LittleEndian::write_u32(checksum, consus_compression::Lookup3::compute(body));
+    }
+    sink.write_at(address, &buf)?;
+    Ok(address)
 }

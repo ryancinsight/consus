@@ -5,8 +5,12 @@
 <a id="consus-stable-qualification"></a>
 ## CONSUS-STABLE-QUALIFICATION — consus stable-release qualification [patch] — todo
 - priority: verification; milestone: M-interop-contracts; basis: `832899c5dbef`.
-- Outcome: Close the HDF5 handoff to Helios using the published reader. Follow the [release scope](docs/adr/0008-release-scope-1-0.md) and [milestone exits](backlog/milestones.md). Planning targets for `consus-hdf5` are 0.6.1, then 0.7.0 if interop additions are needed, then 1.0.0. Verification alone can advance the current version.
+- Outcome: Close the HDF5 handoff to Helios using the published reader. Follow the [release scope](docs/adr/0008-release-scope-1-0.md) and [milestone exits](backlog/milestones.md). Planning targets for `consus-hdf5` are 0.6.2, then 0.7.0 if interop additions are needed, then 1.0.0. Verification alone can advance the current version.
 - Acceptance and sequence: [stable-release checklist](checklist.md#stable-release-checklist).
+
+<a id="consus-hdf5-edge-chunks"></a>
+## CONSUS-HDF5-EDGE-CHUNKS — Full on-disk chunk strides [patch] — verification
+- [#272](https://github.com/ryancinsight/consus/issues/272) covers HDF5 edge reads and writes. Verify the published 0.6.2 archive through [RITK MINC2](https://github.com/ryancinsight/ritk/issues/1477) after release approval. [Evidence](gap_audit.md#hdf5-edge-chunks).
 
 Risks that no item fixes are recorded in `gap_audit.md`.
 

@@ -13,7 +13,7 @@ use byteorder::{ByteOrder, LittleEndian};
 #[cfg(feature = "alloc")]
 use consus_compression::Checksum;
 #[cfg(feature = "alloc")]
-use consus_core::Result;
+use consus_core::{Error, Result};
 #[cfg(feature = "alloc")]
 use consus_io::WriteAt;
 
@@ -41,6 +41,25 @@ impl WriteState {
             ctx: ParseContext::new(props.offset_size, props.length_size),
             file_props: props,
         }
+    }
+
+    /// EOF bounds every allocated address. All bits set denotes an
+    /// undefined address, so even EOF must be strictly below that value.
+    pub(super) fn check_end(&self, end: u64) -> Result<()> {
+        let undefined = match self.ctx.offset_bytes() {
+            2 => u64::from(u16::MAX),
+            4 => u64::from(u32::MAX),
+            8 => u64::MAX,
+            _ => {
+                return Err(Error::InvalidFormat {
+                    message: "invalid offset width".into(),
+                });
+            }
+        };
+        if end >= undefined {
+            return Err(Error::Overflow);
+        }
+        Ok(())
     }
 
     /// Allocate `size` bytes at the current EOF and advance the pointer.

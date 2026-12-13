@@ -214,25 +214,31 @@ fn parse_filter_desc_v1(data: &[u8], cursor: &mut usize, index: usize) -> Result
 /// Parse a single version 2 filter description starting at `cursor`.
 ///
 /// Version 2 has no name padding and no client data padding.
-/// Predefined filters (ID < 256) omit the name when name_length is 0.
+/// The [v2 pipeline specification](https://support.hdfgroup.org/documentation/hdf5/latest/_f_m_t4.html)
+/// omits both the name and its length for predefined filters (ID < 256).
 fn parse_filter_desc_v2(data: &[u8], cursor: &mut usize, index: usize) -> Result<Hdf5Filter> {
     let pos = *cursor;
 
-    if pos + FILTER_DESC_HEADER_SIZE > data.len() {
-        return Err(Error::InvalidFormat {
-            message: alloc::format!(
-                "filter pipeline v2: filter {index} description header \
-                     truncated at offset {pos}"
-            ),
-        });
-    }
-
-    let filter_id = LittleEndian::read_u16(&data[pos..pos + 2]);
-    let name_length = LittleEndian::read_u16(&data[pos + 2..pos + 4]) as usize;
-    let flags = LittleEndian::read_u16(&data[pos + 4..pos + 6]);
-    let num_client_data = LittleEndian::read_u16(&data[pos + 6..pos + 8]) as usize;
-
-    *cursor = pos + FILTER_DESC_HEADER_SIZE;
+    let truncated = || Error::InvalidFormat {
+        message: alloc::format!(
+            "filter pipeline v2: filter {index} description header truncated at offset {pos}"
+        ),
+    };
+    let filter_id = LittleEndian::read_u16(data.get(pos..pos + 2).ok_or_else(truncated)?);
+    let (name_length, offset) = if filter_id < PREDEFINED_FILTER_ID_LIMIT {
+        (0, pos + 2)
+    } else {
+        (
+            usize::from(LittleEndian::read_u16(
+                data.get(pos + 2..pos + 4).ok_or_else(truncated)?,
+            )),
+            pos + 4,
+        )
+    };
+    let fields = data.get(offset..offset + 4).ok_or_else(truncated)?;
+    let flags = LittleEndian::read_u16(fields);
+    let num_client_data = usize::from(LittleEndian::read_u16(&fields[2..]));
+    *cursor = offset + 4;
 
     // Parse name (no padding in v2).
     let name = if name_length > 0 {

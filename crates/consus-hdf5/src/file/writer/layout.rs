@@ -219,7 +219,7 @@ fn encode_layout_v4_chunked(
         // libhdf5) followed by the address of the Fixed Array header (FAHD).
         buf[pos] = 3; // chunk index type = FARRAY
         pos += 1;
-        buf[pos] = 10; // H5D_FARRAY_MAX_NELMTS_BITS — hardcoded FA creation param
+        buf[pos] = crate::file::fixed_array::PAGE_BITS;
         pos += 1;
         write_offset(&mut buf[pos..], s, index_address); // FAHD address
     }

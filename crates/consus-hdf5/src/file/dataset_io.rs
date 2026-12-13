@@ -1,6 +1,6 @@
 //! Dataset and attribute read paths for `Hdf5File`.
 
-use super::{Hdf5File, checked_dataset_byte_count, linear_index, reader};
+use super::{Hdf5File, checked_dataset_byte_count, reader};
 use crate::attribute::Hdf5Attribute;
 use crate::dataset::{Hdf5Dataset, StorageLayout};
 #[cfg(feature = "alloc")]
@@ -40,7 +40,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// This helper is intended for end-to-end roundtrip verification of the
     /// current writer path. It supports version-3 chunked layout with a
     /// single-leaf raw-data chunk B-tree and version-4 chunked layout with
-    /// a B-tree v2 chunk index leaf.
+    /// a fixed array or a B-tree v2 chunk index leaf.
     #[cfg(feature = "alloc")]
     pub fn read_chunked_dataset_all_bytes(&self, object_header_address: u64) -> Result<Vec<u8>> {
         self.read_chunked_dataset_bytes(object_header_address, None)
@@ -76,7 +76,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         // element-size dimension that must be excluded from spatial operations).
         let chunk_dims: Vec<usize> = chunk_dims_u32
             .iter()
-            .take(dataset_dims.len().max(1))
+            .take(dataset_dims.len())
             .map(|&d| d as usize)
             .collect();
 
@@ -97,155 +97,76 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         let filter_ids = dataset.filters;
         let registry = consus_compression::DefaultCodecRegistry::new();
 
-        match (
+        use crate::dataset::layout::chunk_index_type::{BTREE_V2, FIXED_ARRAY};
+        let grid =
+            super::chunk_grid::ChunkGrid::new(&self.ctx, &dataset_dims, &chunk_dims, element_size)?;
+        let entries = match (
             layout.version,
             layout.chunk_btree_address,
             layout.chunk_index_type,
             layout.chunk_index_address,
         ) {
-            (3, Some(chunk_btree_address), _, _) => {
-                if dataset_dims.is_empty() {
-                    let entries = self.read_v1_chunk_btree_leaf_entries(chunk_btree_address, 0)?;
-                    let entry = entries.first().ok_or_else(|| Error::InvalidFormat {
-                        message: String::from("scalar chunked dataset has no chunk entries"),
-                    })?;
-                    let chunk = crate::dataset::chunk::read_chunk_raw(
-                        &self.source,
-                        &crate::dataset::chunk::ChunkLocation {
-                            address: entry.chunk_address,
-                            size: entry.chunk_size as u64,
-                            filter_mask: entry.filter_mask,
-                        },
-                        element_size,
-                        &filter_ids,
-                        element_size,
-                        &registry,
-                        fill_value.as_deref(),
-                    )?;
-                    out.copy_from_slice(&chunk[..element_size]);
-                    return Ok(out);
-                }
-
-                let grid_dims: Vec<usize> = dataset_dims
-                    .iter()
-                    .zip(chunk_dims.iter())
-                    .map(|(&dataset_dim, &chunk_dim)| dataset_dim.div_ceil(chunk_dim))
-                    .collect();
-
-                let entries =
-                    self.read_v1_chunk_btree_leaf_entries(chunk_btree_address, chunk_dims.len())?;
-
-                #[cfg(feature = "alloc")]
-                {
-                    use crate::dataset::parallel::ChunkTask;
-
-                    let tasks: Vec<ChunkTask> = entries
-                        .iter()
-                        .map(|entry| {
-                            let chunk_coord = self.decode_chunk_coord(
-                                entry.dimension_offsets.as_slice(),
-                                &chunk_dims,
-                                &grid_dims,
-                            )?;
-                            let actual_chunk_dims = crate::dataset::chunk::edge_chunk_dims(
-                                &chunk_coord,
-                                &chunk_dims,
-                                &dataset_dims,
-                            );
-                            let uncompressed_size = actual_chunk_dims
-                                .iter()
-                                .product::<usize>()
-                                .checked_mul(element_size)
-                                .ok_or(Error::Overflow)?;
-
-                            Ok(ChunkTask {
-                                chunk_coord,
-                                location: crate::dataset::chunk::ChunkLocation {
-                                    address: entry.chunk_address,
-                                    size: entry.chunk_size as u64,
-                                    filter_mask: entry.filter_mask,
-                                },
-                                actual_chunk_dims,
-                                uncompressed_size,
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-
-                    #[cfg(feature = "parallel-io")]
-                    let results = crate::dataset::parallel::execute_parallel(
-                        &self.source,
-                        tasks,
-                        &filter_ids,
-                        element_size,
-                        &registry,
-                        fill_value.as_deref(),
-                    )?;
-
-                    #[cfg(not(feature = "parallel-io"))]
-                    let results = crate::dataset::parallel::execute_serial(
-                        &self.source,
-                        tasks,
-                        &filter_ids,
-                        element_size,
-                        &registry,
-                        fill_value.as_deref(),
-                    )?;
-
-                    for result in results {
-                        self.copy_chunk_into_dataset(
-                            &result.data,
-                            &mut out,
-                            &dataset_dims,
-                            &chunk_dims,
-                            &result.chunk_coord,
-                            &result.actual_chunk_dims,
-                            element_size,
-                        )?;
-                    }
-
-                    Ok(out)
-                }
+            (3, Some(address), _, _) => {
+                self.read_v1_chunk_btree_leaf_entries(address, chunk_dims.len())?
             }
-            (4, _, Some(indexing_type), Some(index_address))
-                if indexing_type == crate::dataset::layout::chunk_index_type::FIXED_ARRAY =>
-            {
-                let entries =
-                    self.read_v4_chunk_farray_entries(index_address, &dataset_dims, &chunk_dims)?;
-                self.read_v4_chunk_entries(
-                    &entries,
-                    &dataset_dims,
-                    &chunk_dims,
-                    element_size,
-                    &filter_ids,
-                    fill_value.as_deref(),
-                    &registry,
-                    &mut out,
-                )?;
-                Ok(out)
+            (4, _, Some(FIXED_ARRAY), Some(address)) => {
+                self.read_v4_chunk_farray_entries(address, &grid)?
             }
-            (4, _, Some(indexing_type), Some(index_address))
-                if indexing_type == crate::dataset::layout::chunk_index_type::BTREE_V2 =>
-            {
-                let entries = self.read_v4_chunk_btree_entries(index_address)?;
-                self.read_v4_chunk_entries(
-                    &entries,
-                    &dataset_dims,
-                    &chunk_dims,
-                    element_size,
-                    &filter_ids,
-                    fill_value.as_deref(),
-                    &registry,
-                    &mut out,
-                )?;
-                Ok(out)
+            (4, _, Some(BTREE_V2), Some(address)) => {
+                self.read_v4_chunk_btree_entries(address, chunk_dims.len())?
             }
-            _ => Err(Error::UnsupportedFeature {
-                feature: String::from(
-                    "chunked dataset read requires v3 v1-tree or v4 B-tree v2 index",
-                ),
-            }),
+            _ => {
+                return Err(Error::UnsupportedFeature {
+                    feature: "unsupported chunk index".into(),
+                });
+            }
+        };
+        if dataset_dims.is_empty() && entries.len() != 1 {
+            return Err(Error::InvalidFormat {
+                message: "scalar requires exactly one chunk".into(),
+            });
         }
+        // Serial reads need only one decoded chunk in memory at a time.
+        #[cfg(not(feature = "parallel-io"))]
+        for entry in &entries {
+            let task = grid.task(entry, layout.version)?;
+            let chunk = crate::dataset::chunk::read_chunk_raw(
+                &self.source,
+                &task.location,
+                task.uncompressed_size,
+                &filter_ids,
+                element_size,
+                &registry,
+                fill_value.as_deref(),
+            )?;
+            grid.read(&task.chunk_coord, &task.actual_chunk_dims, &chunk, &mut out)?;
+        }
+        #[cfg(feature = "parallel-io")]
+        {
+            let tasks = entries
+                .iter()
+                .map(|e| grid.task(e, layout.version))
+                .collect::<Result<Vec<_>>>()?;
+            let results = crate::dataset::parallel::execute_parallel(
+                &self.source,
+                tasks,
+                &filter_ids,
+                element_size,
+                &registry,
+                fill_value.as_deref(),
+            )?;
+            for result in results {
+                grid.read(
+                    &result.chunk_coord,
+                    &result.actual_chunk_dims,
+                    &result.data,
+                    &mut out,
+                )?;
+            }
+        }
+        Ok(out)
     }
+
     /// Read the full raw byte payload of a dataset, dispatching on its
     /// storage layout.
     ///
@@ -312,68 +233,5 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// Low-level utility for format parsing code.
     pub fn read_bytes(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         self.source.read_at(offset, buf)
-    }
-    #[cfg(feature = "alloc")]
-    pub(super) fn copy_chunk_into_dataset(
-        &self,
-        chunk: &[u8],
-        out: &mut [u8],
-        dataset_dims: &[usize],
-        chunk_dims: &[usize],
-        chunk_coord: &[usize],
-        actual_chunk_dims: &[usize],
-        element_size: usize,
-    ) -> Result<()> {
-        let rank = dataset_dims.len();
-        let expected_chunk_bytes = actual_chunk_dims
-            .iter()
-            .product::<usize>()
-            .checked_mul(element_size)
-            .ok_or(Error::Overflow)?;
-        if chunk.len() != expected_chunk_bytes {
-            return Err(Error::InvalidFormat {
-                message: String::from("decoded chunk byte length does not match edge chunk shape"),
-            });
-        }
-
-        let mut local_coord = vec![0usize; rank];
-        // Reuse one dataset-coordinate buffer across the traversal instead of
-        // allocating it for every element: an n-element chunk previously did n
-        // heap allocations of `rank` words here, all pure intermediate state.
-        let mut dataset_coord = vec![0usize; rank];
-        let mut done = rank == 0;
-
-        while !done {
-            for d in 0..rank {
-                dataset_coord[d] = chunk_coord[d] * chunk_dims[d] + local_coord[d];
-            }
-
-            let dataset_linear = linear_index(&dataset_coord, dataset_dims);
-            let chunk_linear = linear_index(&local_coord, actual_chunk_dims);
-
-            let src_start = chunk_linear
-                .checked_mul(element_size)
-                .ok_or(Error::Overflow)?;
-            let src_end = src_start.checked_add(element_size).ok_or(Error::Overflow)?;
-            let dst_start = dataset_linear
-                .checked_mul(element_size)
-                .ok_or(Error::Overflow)?;
-            let dst_end = dst_start.checked_add(element_size).ok_or(Error::Overflow)?;
-
-            out[dst_start..dst_end].copy_from_slice(&chunk[src_start..src_end]);
-
-            for dim in (0..rank).rev() {
-                local_coord[dim] += 1;
-                if local_coord[dim] < actual_chunk_dims[dim] {
-                    break;
-                }
-                local_coord[dim] = 0;
-                if dim == 0 {
-                    done = true;
-                }
-            }
-        }
-
-        Ok(())
     }
 }

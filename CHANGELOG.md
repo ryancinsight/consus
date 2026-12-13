@@ -87,6 +87,16 @@
 - The umbrella crate's opt-in `zarr` feature now re-exports `consus-zarr`
   0.6, including the non-exhaustive `ChunkError` contract.
 
+## [consus-hdf5 0.6.2] - Unreleased
+
+### Fixed
+
+- [patch] Preserve full edge-chunk strides on HDF5 reads and writes,
+  pad with the dataset fill value and align v1 tree delimiters. Decode
+  predefined v2 filter messages and respect fixed-array offset widths.
+  Reject ambiguous legacy layouts, unsupported index sizes and file
+  addresses that cannot fit the selected offset width. [#272](https://github.com/ryancinsight/consus/issues/272)
+
 ## [consus-hdf5 0.6.1]
 
 ### Fixed
