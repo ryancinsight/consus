@@ -9,8 +9,9 @@
 - Acceptance and sequence: [stable-release checklist](checklist.md#stable-release-checklist).
 
 <a id="consus-hdf5-edge-chunks"></a>
-## CONSUS-HDF5-EDGE-CHUNKS — Full on-disk chunk strides [patch] — verification
-- [#272](https://github.com/ryancinsight/consus/issues/272) covers HDF5 edge reads and writes. Verify the published 0.6.2 archive through [RITK MINC2](https://github.com/ryancinsight/ritk/issues/1477) after release approval. [Evidence](gap_audit.md#hdf5-edge-chunks).
+## CONSUS-HDF5-EDGE-CHUNKS — Full on-disk chunk strides [patch] — blocked
+- priority: verification; needs: release approval for consus-hdf5 0.6.2; milestone: M-interop-contracts; basis: d4e829375443620260317874cd4d3e24570e2503
+- The reader and writer fix landed in [#375](https://github.com/ryancinsight/consus/pull/375); what remains is the registry check. [#272](https://github.com/ryancinsight/consus/issues/272) covers HDF5 edge reads and writes. Verify the published 0.6.2 archive through [RITK MINC2](https://github.com/ryancinsight/ritk/issues/1477) after release approval. [Evidence](gap_audit.md#hdf5-edge-chunks).
 
 Risks that no item fixes are recorded in `gap_audit.md`.
 
