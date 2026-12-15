@@ -118,11 +118,15 @@ pub(crate) fn checked_v1_chunk_btree_data_size(
 }
 
 mod access;
+#[cfg(feature = "alloc")]
+mod chunk_grid;
 mod chunk_read;
 #[cfg(feature = "std")]
 mod contiguous_reader;
 #[cfg(feature = "alloc")]
 mod exact_float;
+#[cfg(feature = "alloc")]
+mod fixed_array;
 #[cfg(feature = "std")]
 pub use contiguous_reader::ContiguousDatasetReader;
 mod dataset_io;
@@ -132,17 +136,8 @@ mod navigation;
 pub(crate) struct ChunkIndexEntry {
     pub(crate) dimension_offsets: Vec<u64>,
     pub(crate) filter_mask: u32,
-    pub(crate) chunk_size: u32,
+    pub(crate) chunk_size: Option<u32>,
     pub(crate) chunk_address: u64,
-}
-
-#[cfg(feature = "alloc")]
-fn linear_index(coords: &[usize], dims: &[usize]) -> usize {
-    let mut index = 0usize;
-    for (&coord, &dim) in coords.iter().zip(dims.iter()) {
-        index = index * dim + coord;
-    }
-    index
 }
 
 #[cfg(test)]

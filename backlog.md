@@ -1,10 +1,17 @@
 # Consus — Backlog
 
+[Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
+
 <a id="consus-stable-qualification"></a>
 ## CONSUS-STABLE-QUALIFICATION — consus stable-release qualification [patch] — todo
 - priority: verification; milestone: M-interop-contracts; basis: `832899c5dbef`.
-- Outcome: Close the HDF5 handoff to Helios using the published reader. Follow the [release scope](docs/adr/0008-release-scope-1-0.md) and [milestone exits](backlog/milestones.md). Planning targets for `consus-hdf5` are 0.6.1, then 0.7.0 if interop additions are needed, then 1.0.0. Verification alone can advance the current version.
+- Outcome: Close the HDF5 handoff to Helios using the published reader. Follow the [release scope](docs/adr/0008-release-scope-1-0.md) and [milestone exits](backlog/milestones.md). Planning targets for `consus-hdf5` are 0.6.2, then 0.7.0 if interop additions are needed, then 1.0.0. Verification alone can advance the current version.
 - Acceptance and sequence: [stable-release checklist](checklist.md#stable-release-checklist).
+
+<a id="consus-hdf5-edge-chunks"></a>
+## CONSUS-HDF5-EDGE-CHUNKS — Full on-disk chunk strides [patch] — blocked
+- priority: verification; needs: release approval for consus-hdf5 0.6.2; milestone: M-interop-contracts; basis: d4e829375443620260317874cd4d3e24570e2503
+- The reader and writer fix landed in [#375](https://github.com/ryancinsight/consus/pull/375); what remains is the registry check. [#272](https://github.com/ryancinsight/consus/issues/272) covers HDF5 edge reads and writes. Verify the published 0.6.2 archive through [RITK MINC2](https://github.com/ryancinsight/ritk/issues/1477) after release approval. [Evidence](gap_audit.md#hdf5-edge-chunks).
 
 Risks that no item fixes are recorded in `gap_audit.md`.
 
@@ -470,6 +477,22 @@ Risks that no item fixes are recorded in `gap_audit.md`.
 - scope: crates/consus-core/src/core/error.rs, crates/consus-core/src/parse/budget.rs, crates/consus-compression/tests
 - next step: add the variant and return it from the growth path of `read_bounded`.
 
+<a id="consus-zarr-chunk-ceiling"></a>
+## CONSUS-ZARR-CHUNK-CEILING — Read and selection-write chunks of any size the input holds [patch] — todo
+- outcome: `read_array` and `write_array_selection` handle a chunk, and `read_array` an output, of any size the input holds.
+- evidence: the stored chunk and the output are sized under the 64 MiB `ParseBudget::DEFAULT.max_alloc_bytes`
+  (`arrays.rs:43`, `:129-134`, `:278-282`; `fill.rs:39-44`). At a5d91f2 `read_array` refuses ("declared N, limit 67108864")
+  for N = 67108865 (chunks `[N]` after `write_chunk`, or that many cells, chunks `[4096]`) and for chunks `[usize::MAX]`.
+- acceptance: `n = ParseBudget::DEFAULT.max_alloc_bytes + 1`: shape `[1]`, chunks `[n]`, after `write_chunk` of `n` bytes
+  `read_array` returns the first byte and `write_array_selection` of one cell succeeds; shape `[n]`, chunks `[4096]`:
+  `write_array` then `read_array` returns the input inside the 60 s test termination (lifted ceiling: past 60 s in 2 of 2
+  runs under peer load, cause unclassified; a slow test is a production defect, never a raised bound). A clause no
+  declared-size ceiling below `usize::MAX` passes: (64-bit) shape `[10]`, chunks `[usize::MAX]`, 10 stored bytes at chunk
+  `[0]`: `read_array` returns them. A cap on stored or allocated bytes passes every clause; only diff review excludes it.
+- priority: correctness; needs: CONSUS-ZARR-EDGE-CHUNK-PADDING; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/src/chunk/ops/fill.rs, crates/consus-zarr/src/chunk/ops/tests
+- next step: size buffers from the stored chunk length and the selection, allocating fallibly, as `write_array` does.
+
 <a id="consus-hdf5-chunk-read-cap"></a>
 ## CONSUS-HDF5-CHUNK-READ-CAP — Read a stored chunk above 64 MiB [patch] — todo
 - outcome: `read_chunk_raw` returns a chunk above 64 MiB that the chunk record and file length support, not
@@ -480,3 +503,92 @@ Risks that no item fixes are recorded in `gap_audit.md`.
 - priority: correctness; milestone: M-core-formats; basis: 858ef0154d862d44dec739a4a016b69f054d0f1e
 - scope: crates/consus-hdf5/src/dataset/chunk.rs, crates/consus-hdf5/tests
 - next step: size the read from the file length, not the shared budget.
+
+<a id="consus-zarr-sharded-edge-padding"></a>
+## CONSUS-ZARR-SHARDED-EDGE-PADDING — Write sharded inner edge chunks at the inner chunk shape [patch] — todo
+- outcome: `write_array` of a sharded array stores each inner chunk at `inner_chunk_shape`, padded with the fill value, as
+  Sharding_indexed 1.0 encodes it; an empty inner chunk reads as the fill value.
+- evidence: `write_array_sharded` sizes and strides each inner chunk by its clipped extent (`chunk/ops/sharded.rs:240-251`).
+  At a5d91f2, shape `[5, 5]`, shard `[4, 4]`, inner `[2, 2]`, `|u1`, fill 7, input cell `10 + 5r + c` stores inner chunk 0 of
+  shard `[0, 1]` as `[14, 19]` and inner chunk 0 of shard `[1, 1]` as `[34]`.
+- acceptance: for that array inner chunk 0 of shard `[0, 1]` reads `[14, 7, 19, 7]` and inner chunk 0 of shard `[1, 1]` reads
+  `[34, 7, 7, 7]`. Regression guards, true at a5d91f2: inner chunk 1 of shard `[1, 1]` is empty or `[7, 7, 7, 7]`, and
+  `read_array` returns the input.
+- priority: correctness; needs: CONSUS-ZARR-EDGE-CHUNK-PADDING; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/sharded.rs, crates/consus-zarr/src/chunk/ops/tests, docs/book/formats.md
+- next step: size, stride and fill each inner chunk buffer from `inner_chunk_shape`; the unsharded padding item's
+  `docs/book/formats.md` paragraph then loses its sharded exception.
+
+<a id="consus-zarr-chunk-shape-checks"></a>
+## CONSUS-ZARR-CHUNK-SHAPE-CHECKS — Check chunk-shape arithmetic on the read and selection paths [patch] — todo
+- outcome: read, selection-write and sharded paths return `ChunkSizeOverflow` or `ChunkOutOfBounds`, never panic or `Ok`.
+- evidence: at a5d91f2 `meta.chunks.iter().product()` (`arrays.rs:132`, `:278`), `compute_strides` (`coords.rs:86`),
+  `stored_shape_for_chunk` and `ShardingConfig::total_inner_chunks` (`shard/config.rs:51`) multiply unchecked;
+  `shape.div_ceil(chunk)` divides by a zero extent (`arrays.rs:49`, `:250`; `sharded.rs:46`, `:218`).
+- acceptance: (64-bit, `|u1`) shape `[1, 5, 5]`, chunks `[1, 2^32, 2^32]`: `read_array` over any bytes at chunk `[0, 0, 0]`
+  and `write_array_selection` of one cell return `Err(ChunkSizeOverflow)`. With a `sharding_indexed` codec, inner `[1, 1, 1]`
+  or `[1, 2^32, 2^32]`: `write_array`, and `read_array` over the shard `write_array` stored and over 16 zero bytes at shard
+  `[0, 0, 0]`, return it. Shape `[5]`, chunks `[0]`: `read_array` and `write_array_selection` return `Err(ChunkOutOfBounds)`.
+  At a5d91f2 each panics, except with inner `[1, 2^32, 2^32]`: `write_array` returns `Ok(())`; `read_array` panics over the
+  stored shard, returns `Err(DecompressFailed)` over 25 bytes of 9, and returns 25 zero bytes over 16 zero bytes.
+- priority: correctness; needs: CONSUS-ZARR-EDGE-CHUNK-PADDING; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops, crates/consus-zarr/src/shard/config.rs
+- next step: make `compute_strides` fallible and share the checked element-count helper that `write_array` gains.
+
+<a id="consus-zarr-zero-length-dimension"></a>
+## CONSUS-ZARR-ZERO-LENGTH-DIMENSION — Write an array with a zero-length dimension [patch] — todo
+- outcome: `write_array` of an array with a zero-length dimension succeeds and stores no chunk; `read_array` returns an empty
+  buffer.
+- evidence: the chunk loop visits chunk `[0, 0]` although the grid holds none, and its bounds check returns
+  `UnexpectedLength` (`chunk/ops/arrays.rs:411`). At a5d91f2, chunks `[4, 4]`, `|u1`: shapes `[0, 5]` and `[5, 0]` make
+  `write_array` return `Err(UnexpectedLength)` with no key stored; `read_array` already returns `Ok([])`.
+- acceptance: for both shapes `write_array` returns `Ok(())` with an empty store. Regression guard, true at a5d91f2:
+  `read_array` returns zero bytes.
+- priority: correctness; needs: none; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/src/chunk/ops/tests
+- next step: skip the chunk loop when any shape extent is zero.
+
+<a id="consus-zarr-fortran-order"></a>
+## CONSUS-ZARR-FORTRAN-ORDER — Honor the Fortran order of a Zarr v2 array [patch] — todo
+- outcome: a v2 array with `order: "F"` is written and read in column-major chunk layout through `write_array`,
+  `write_array_selection` and `read_array`; it is never stored in C layout under an F label.
+- evidence: chunk operations never read `ArrayMetadata::order` (`git grep -n '\.order\b' a5d91f2 -- crates/consus-zarr/src`
+  finds the metadata conversions and two test assertions). At a5d91f2, `write_array` of `[[1,2,3],[4,5,6]]` (`|u1`, chunks
+  `[2, 2]`, `order: "F"`) stores chunk `[0, 0]` as `[1, 2, 4, 5]`.
+- acceptance: that call stores chunk `[0, 0]` as `[1, 4, 2, 5]`, and so does a full-selection `write_array_selection` into an
+  empty store; shape `[2, 3, 2]`, chunks `[2, 2, 2]`, input `1..=12` through `write_array` stores chunk `[0, 0, 0]` as `[1,
+  7, 3, 9, 2, 8, 4, 10]` (`[1, 2, 3, 4, 7, 8, 9, 10]` today); over a store holding `[1, 4, 2, 5]` at `[0, 0]` and `[3, 6]` at
+  `[0, 1]`, `read_array` returns `[1, 2, 3, 4, 5, 6]`, and of row 1 `[4, 5, 6]`. Guard, true at a5d91f2: after the first call
+  `read_array` returns the input.
+- priority: correctness; needs: none; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops, docs/book/formats.md
+- next step: pass the chunk layout order through `compute_strides` and every chunk copy loop, the selection read included.
+
+<a id="consus-zarr-complex-fill-json"></a>
+## CONSUS-ZARR-COMPLEX-FILL-JSON — Parse the `[real, imag]` fill value of complex dtypes [patch] — todo
+- outcome: v2 and v3 metadata whose complex `fill_value` is a two-element JSON array parses, as zarr-python 3.2.1 writes it.
+- evidence: `zarr.create_array(path, shape=(2,), chunks=(2,), dtype=numpy.complex128, fill_value=1.5-2j, zarr_format=2)` (and
+  `3`, and `numpy.complex64`) writes `"fill_value": [1.5, -2.0]` to `.zarray` (`<c16`, `<c8`) and `zarr.json` (`complex128`,
+  `complex64`). At a5d91f2 `FillValueJson` (`metadata/v2.rs:124`) and `FillValueJsonV3` (`metadata/v3.rs:190`) have no array
+  variant: those documents fail with `data did not match any variant of untagged enum`; a scalar fill parses.
+- acceptance: parsing v2 `<c16` and `<c8`, and v3 `complex128` and `complex64`, documents with `"fill_value": [1.5, -2.0]`
+  succeeds and `try_expand_fill_value` gives `1.5` then `-2.0` as little-endian `f64` (`<c16`, `complex128`) or `f32`.
+- priority: correctness; needs: none; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/metadata, crates/consus-zarr/src/chunk/ops/fill.rs
+- next step: convert the pair to `FillValue::Bytes` of the element's two components when the dtype is known; a new
+  `FillValue` variant would be [major] (the enum is not `#[non_exhaustive]`).
+
+<a id="consus-zarr-fill-float-width"></a>
+## CONSUS-ZARR-FILL-FLOAT-WIDTH — Expand a fill value in the dtype's own kind and width [patch] — todo
+- outcome: a fill expands in the dtype's own kind and width: `f2`, `c8`, and a fill kind that differs from the dtype kind.
+- evidence: the `Float` arm converts for element sizes 4 and 8 only and ignores the dtype kind (`chunk/ops/fill.rs:72-86`),
+  and the integer arms ignore a float dtype. At a5d91f2 `read_array` of an empty store returns, for `Float("1.5")`: `<c8`
+  `[0, 0, 0, 0, 0, 0, 248, 63]`, `<f2` `[0, 0]`; for `"fill_value": 1.0` (parsed `Float`) `<i4`: `[0, 0, 128, 63]`; `<u4`
+  with 2.5: `[0, 0, 32, 64]`; `<f8` with `"fill_value": 7` (parsed `Int`): `[7, 0, 0, 0, 0, 0, 0, 0]`.
+- acceptance: `Float("1.5")` on `<c8` returns `[0, 0, 192, 63, 0, 0, 0, 0]` (`f32` real part) and on `<f2` `[0, 62]`; `1.0`
+  on `<i4` returns `[1, 0, 0, 0]`; `7` on `<f8` returns `[0, 0, 0, 0, 0, 0, 28, 64]` (numpy 2.5.2 `astype`). Regression
+  guard, true at a5d91f2: `<c16` keeps `[0, 0, 0, 0, 0, 0, 248, 63]` then eight zeros. The item decides and pins whether
+  `<u4` with 2.5 (numpy truncates to `[2, 0, 0, 0]`) truncates or is a typed error.
+- priority: correctness; needs: none; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- scope: crates/consus-zarr/src/chunk/ops/fill.rs, crates/consus-zarr/src/chunk/ops/tests
+- next step: convert the value to the kind and component width the dtype names, in the `Float`, `Int` and `Uint` arms.

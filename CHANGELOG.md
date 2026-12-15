@@ -29,6 +29,17 @@
 - [patch] The Parquet GZIP reader reserves the smaller of the declared page
   size and 1032 times the stored bytes, where it reserved the declared size.
   Its errors are unchanged.
+- [patch] `consus_zarr::chunk::write_array` stores every chunk of an unsharded
+  array at the full `chunks` shape and sets the cells of an edge chunk past the
+  array shape to the fill value, the layout `zarr-python` reads (it refuses a
+  chunk at its clipped extent). It applies no byte ceiling to the chunk it
+  writes. Sharded inner chunks stay clipped, the fill element of a v2
+  big-endian dtype stays little-endian, and an integer fill value on a complex
+  dtype fills the element with the integer's bytes.
+- [minor] `ChunkError::ChunkSizeOverflow` and `ChunkError::AllocationFailed`:
+  `write_array` returns them for a chunk shape that overflows `usize` and for a
+  chunk buffer the allocator refuses; a zero chunk extent is
+  `ChunkError::ChunkOutOfBounds`.
 
 ## [consus-raster 0.5.1]
 
@@ -75,6 +86,16 @@
 
 - The umbrella crate's opt-in `zarr` feature now re-exports `consus-zarr`
   0.6, including the non-exhaustive `ChunkError` contract.
+
+## [consus-hdf5 0.6.2] - Unreleased
+
+### Fixed
+
+- [patch] Preserve full edge-chunk strides on HDF5 reads and writes,
+  pad with the dataset fill value and align v1 tree delimiters. Decode
+  predefined v2 filter messages and respect fixed-array offset widths.
+  Reject ambiguous legacy layouts, unsupported index sizes and file
+  addresses that cannot fit the selected offset width. [#272](https://github.com/ryancinsight/consus/issues/272)
 
 ## [consus-hdf5 0.6.1]
 

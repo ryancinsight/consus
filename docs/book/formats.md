@@ -98,3 +98,16 @@ zlib stream starts with `1f` (its low nibble `15` is the reserved compression
 method of RFC 1950 section 2.2), so the test is unambiguous. The fallback is
 decode-only; every chunk Consus writes under `zlib` is RFC 1950, which numcodecs
 reads. A gzip-framed store is rewritten to be readable by numcodecs.
+
+Edge chunks: for an unsharded array `write_array` stores every chunk at the full
+`chunks` shape and sets the cells past the array shape to the array's fill value.
+The Zarr v3 regular chunk grid recommends that padding and v2 leaves it
+undefined; `zarr-python` requires the full chunk shape when it reads. Three
+limits remain: the inner chunks of a sharded array are still stored at their
+clipped extent; the fill element of a big-endian v2 dtype is little-endian, not
+its stored byte order; and an integer fill value on a complex dtype fills the
+element with the integer's bytes, not with the real part and a zero imaginary
+part. A store that earlier Consus versions wrote with clipped edge chunks stays
+readable by Consus. A whole-array `write_array` rewrite pads such a chunk;
+`write_array_selection` leaves an existing clipped chunk clipped, and
+`zarr-python` cannot read it.

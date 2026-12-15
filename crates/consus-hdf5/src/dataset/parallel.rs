@@ -11,7 +11,7 @@
 //! concurrent execution introduces no data races.
 //!
 //! **Phase 2 (always serial)**: `ChunkResult`s are assembled into the caller's
-//! output buffer via `copy_chunk_into_dataset`. Although output regions are
+//! output buffer via `ChunkGrid::read`. Although output regions are
 //! provably disjoint (by the HDF5 chunk grid invariant), the Rust borrow checker
 //! cannot verify non-overlap across arbitrary-rank index expressions at compile
 //! time, so assembly remains serial.
@@ -31,20 +31,22 @@
 //!   `results[i].chunk_coord` and `results[j].chunk_coord` map to disjoint
 //! regions in the output buffer (guaranteed by the chunk grid partition property).
 //!
-//! Therefore `execute_parallel` output is semantically identical to `execute_serial`
+//! Therefore `execute_parallel` output is semantically identical to serial streaming
 //! output regardless of Rayon scheduling order.
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "parallel-io")]
 use consus_core::Result;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "parallel-io")]
 use consus_io::ReadAt;
 
 #[cfg(feature = "alloc")]
-use crate::dataset::chunk::{ChunkLocation, read_chunk_raw};
+use crate::dataset::chunk::ChunkLocation;
+#[cfg(feature = "parallel-io")]
+use crate::dataset::chunk::read_chunk_raw;
 
 /// Fully describes the I/O and decompression work for one chunk.
 ///
@@ -65,52 +67,14 @@ pub struct ChunkTask {
 }
 
 /// Decoded output from processing one [`ChunkTask`].
-#[cfg(feature = "alloc")]
+#[cfg(feature = "parallel-io")]
 pub struct ChunkResult {
     /// N-dimensional chunk coordinate (preserved from the originating `ChunkTask`).
     pub chunk_coord: Vec<usize>,
     /// Actual chunk dimensions (preserved from the originating `ChunkTask`).
     pub actual_chunk_dims: Vec<usize>,
-    /// Decompressed chunk data. Length equals `uncompressed_size` from the task.
+    /// Decompressed chunk data. The grid validates the decoded layout before copying.
     pub data: Vec<u8>,
-}
-
-/// Read and decompress all tasks serially, in input order.
-///
-/// The serial fallback used when the `parallel-io` feature is disabled (the
-/// mutually exclusive `execute_parallel` path is compiled when it is enabled).
-///
-/// # Errors
-///
-/// Propagates the first I/O or decompression error encountered.
-#[cfg(all(feature = "alloc", not(feature = "parallel-io")))]
-pub fn execute_serial<R: ReadAt>(
-    source: &R,
-    tasks: Vec<ChunkTask>,
-    filter_ids: &[u16],
-    element_size: usize,
-    registry: &dyn consus_compression::CompressionRegistry,
-    fill_value: Option<&[u8]>,
-) -> Result<Vec<ChunkResult>> {
-    tasks
-        .into_iter()
-        .map(|task| {
-            let data = read_chunk_raw(
-                source,
-                &task.location,
-                task.uncompressed_size,
-                filter_ids,
-                element_size,
-                registry,
-                fill_value,
-            )?;
-            Ok(ChunkResult {
-                chunk_coord: task.chunk_coord,
-                actual_chunk_dims: task.actual_chunk_dims,
-                data,
-            })
-        })
-        .collect()
 }
 
 /// Read and decompress all tasks concurrently using the Rayon thread pool.

@@ -29,6 +29,10 @@ pub enum ChunkError {
     UnexpectedLength,
     /// Store operation failed.
     StoreError(String),
+    /// The declared chunk shape holds more elements, or bytes, than `usize` counts.
+    ChunkSizeOverflow,
+    /// The allocator refused the buffer for one chunk.
+    AllocationFailed,
 }
 
 impl fmt::Display for ChunkError {
@@ -43,6 +47,8 @@ impl fmt::Display for ChunkError {
             }
             ChunkError::UnexpectedLength => write!(f, "unexpected data length"),
             ChunkError::StoreError(msg) => write!(f, "store error: {}", msg),
+            ChunkError::ChunkSizeOverflow => write!(f, "chunk size overflows the address space"),
+            ChunkError::AllocationFailed => write!(f, "chunk buffer allocation failed"),
         }
     }
 }

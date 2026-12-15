@@ -81,7 +81,7 @@ const V1_PIPELINE_HEADER_SIZE: usize = 8;
 const V2_PIPELINE_HEADER_SIZE: usize = 2;
 
 /// Threshold below which filter IDs are predefined (unnamed in v2).
-#[allow(dead_code)]
+#[cfg(feature = "alloc")]
 const PREDEFINED_FILTER_ID_LIMIT: u16 = 256;
 
 #[cfg(feature = "alloc")]
@@ -203,13 +203,11 @@ mod tests {
             // Filter 0: shuffle (ID=2), no name (predefined, ID < 256),
             // no client data.
             data.extend_from_slice(&2u16.to_le_bytes()); // filter_id
-            data.extend_from_slice(&0u16.to_le_bytes()); // name_length
             data.extend_from_slice(&0u16.to_le_bytes()); // flags
             data.extend_from_slice(&0u16.to_le_bytes()); // num_client_data
 
             // Filter 1: deflate (ID=1), no name, 1 client data (level=4).
             data.extend_from_slice(&1u16.to_le_bytes()); // filter_id
-            data.extend_from_slice(&0u16.to_le_bytes()); // name_length
             data.extend_from_slice(&0u16.to_le_bytes()); // flags
             data.extend_from_slice(&1u16.to_le_bytes()); // num_client_data
             data.extend_from_slice(&4u32.to_le_bytes()); // level=4
@@ -307,7 +305,6 @@ mod tests {
             data.push(1); // num_filters
 
             data.extend_from_slice(&3u16.to_le_bytes()); // filter_id = fletcher32
-            data.extend_from_slice(&0u16.to_le_bytes()); // name_length
             data.extend_from_slice(&0u16.to_le_bytes()); // flags
             data.extend_from_slice(&0u16.to_le_bytes()); // num_client_data
 

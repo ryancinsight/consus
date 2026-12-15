@@ -26,7 +26,12 @@ Write: superblock v2, object header v2, datatype/dataspace/layout encoding,
 contiguous dataset data blocks, hard- and soft-link encoding, attribute
 encoding, and chunked datasets (data layout v3 message, v1 raw-data chunk
 B-tree leaf index, resolved chunk index address, filter pipeline metadata).
-End-to-end value roundtrip is covered by `chunked_dataset_value_roundtrip`.
+Edge chunks occupy the full chunk shape on disk. The writer pads the
+overhang with the fill value. It supports one v1 tree leaf (up to 64 entries)
+and unfiltered v4 fixed arrays without paging (up to 1,024 entries).
+Explicitly sized clipped legacy chunks remain readable. Ambiguous legacy
+fixed arrays can return `InvalidFormat` to avoid silently mixing rows.
+See `tests/edge_chunks.rs` and `tests/data/edge_chunks.py` for interoperability checks.
 
 Compressed chunked writes are tracked under the filter pipeline; full
 compression roundtrip coverage is in progress.

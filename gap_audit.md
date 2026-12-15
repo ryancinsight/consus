@@ -1,5 +1,33 @@
 # Consus - Gap Audit
 
+## HDF5 edge chunks
+
+[Issue #272](https://github.com/ryancinsight/consus/issues/272) reproduces on
+`8aaa0c97`. A 5×5 dataset with 4×4 chunks rejects a full v1 tree edge and
+misreads a fixed-array row. In reverse, libhdf5 rejects the tree delimiter
+and reads 21 at [1,4] where the one-based fixture requires 10.
+
+The last valid local coordinate on axis i is min(chunk[i], extent[i] −
+origin[i]) − 1. Addressing still multiplies by the product of the **full**
+trailing dimensions. Copy each contiguous row once. Reuse a full buffer
+when writing, fill outside the extent and align the tree delimiter.
+A strict full-size reader would lose old tree files. Select the clipped
+stride only with explicit matching byte counts. An address-only index
+cannot establish a clipped length from gaps. Reject overlaps and the
+ambiguous 0.6.1 packed layout when strides differ. A clipped write mode
+would repeat the interoperability defect.
+
+[Public tests](crates/consus-hdf5/tests/edge_chunks.rs) exercise 2,000
+small grids, independent h5py fixtures, malformed lengths, index limits,
+narrow offsets, fill and compressed data. Run with `async,deflate` and
+again with `parallel-io` added. Set `CONSUS_EDGE_OUTPUT` to an existing
+directory and pass it to [the h5py reader](crates/consus-hdf5/tests/data/edge_chunks.py)
+for the reverse check. Both suites pass locally, 493 tests each.
+Writer coverage is one v1 leaf and unpaged, unfiltered fixed arrays.
+Paged arrays and [filtered v2 tree interchange](https://github.com/ryancinsight/consus/issues/277)
+remain outside this qualification. Registry verification for
+[RITK #1477](https://github.com/ryancinsight/ritk/issues/1477) awaits release approval.
+
 ## Incremental release baseline
 
 Reviewed [consus-hdf5 0.6.0](crates/consus-hdf5/Cargo.toml) at [832899c5dbef](https://github.com/ryancinsight/consus/tree/832899c5dbefaddb84cc2e8522c56fe0b110a445). The exact version appears in the [registry](https://crates.io/crates/consus-hdf5/0.6.0).
