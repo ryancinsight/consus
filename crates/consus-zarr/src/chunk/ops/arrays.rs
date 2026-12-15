@@ -5,7 +5,7 @@ use super::{
     SelectionIndices, checked_chunk_bytes, chunk_intersects_selection, chunk_key_for_array,
     compute_strides, copy_chunk_selection_to_output, copy_selection_input_to_chunk,
     fill_element_bytes, fill_in_place, read_array_sharded, read_chunk, stored_shape_for_chunk,
-    try_expand_fill_value, try_filled_buffer, write_array_sharded, write_chunk,
+    try_expand_fill_value, try_filled_buffer, try_read_buffer, write_array_sharded, write_chunk,
 };
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
@@ -40,7 +40,11 @@ pub fn read_array<S: Store>(
     };
 
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
-    let mut output = try_expand_fill_value(&meta.fill_value, &meta.dtype, num_elements as u64)?;
+    let (mut output, fill) = try_read_buffer(
+        &meta.fill_value,
+        &meta.dtype,
+        u64::try_from(num_elements).unwrap_or(u64::MAX),
+    )?;
 
     let chunk_grid: Vec<u64> = meta
         .shape
@@ -210,7 +214,7 @@ pub fn read_array<S: Store>(
                     )?;
                 }
             }
-            Err(ChunkError::Uninitialized) => {}
+            Err(ChunkError::Uninitialized) => fill.clone()?,
             Err(e) => return Err(e),
         }
     }
@@ -337,16 +341,15 @@ pub fn write_array_selection<S: Store>(
 /// For an unsharded array every chunk is stored at the full `chunks` shape, and
 /// the cells of an edge chunk past the array shape hold the fill value, which
 /// the Zarr v3 regular chunk grid recommends and v2 leaves undefined. The inner
-/// chunks of a sharded array are still stored at their clipped extent. The fill
-/// element of a v2 big-endian dtype is little-endian, and an integer fill value
-/// on a complex dtype fills the element with the integer's bytes, not with the
-/// real part and a zero imaginary part.
+/// chunks of a sharded array are still stored at their clipped extent.
 ///
 /// # Errors
 ///
 /// [`ChunkError::ChunkOutOfBounds`] for a zero chunk extent,
-/// [`ChunkError::ChunkSizeOverflow`] when the chunk shape overflows `usize`, and
-/// [`ChunkError::AllocationFailed`] when the allocator refuses the chunk buffer.
+/// [`ChunkError::ChunkSizeOverflow`] when the chunk shape overflows `usize`,
+/// [`ChunkError::AllocationFailed`] when the allocator refuses the chunk buffer,
+/// and [`ChunkError::UnsupportedFillValue`] when a chunk is clipped at the array
+/// edge and the fill value has no encoding in the dtype (see [`ChunkError`]).
 #[cfg(feature = "alloc")]
 pub fn write_array<S: Store>(
     store: &mut S,
@@ -383,7 +386,17 @@ pub fn write_array<S: Store>(
         .checked_mul(element_size)
         .ok_or(ChunkError::ChunkSizeOverflow)?;
     let chunk_strides = compute_strides(&meta.chunks);
-    let fill_element = fill_element_bytes(&meta.fill_value, element_size);
+    // Only a chunk clipped at the array edge holds cells that the input does not.
+    let pads = meta
+        .shape
+        .iter()
+        .zip(&meta.chunks)
+        .any(|(&shape, &chunk)| shape % chunk != 0);
+    let fill_element = if pads {
+        fill_element_bytes(&meta.fill_value, &meta.dtype, element_size)?
+    } else {
+        Vec::new()
+    };
     // The writer's own chunk is no untrusted declaration: no parse ceiling applies.
     let mut chunk_data = try_filled_buffer(&fill_element, padded_bytes)?;
 

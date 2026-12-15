@@ -22,6 +22,7 @@ alloc = ["consus-core/alloc", "consus-io/alloc", "consus-compression/alloc", "se
 consus-core = { workspace = true }
 consus-io = { workspace = true }
 consus-compression = { workspace = true }
+eunomia = { workspace = true }
 # JSON parsing/serialization for Zarr metadata.
 serde = { workspace = true }
 serde_json = { workspace = true }
