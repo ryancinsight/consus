@@ -46,10 +46,17 @@ fuzz_target!(|data: &[u8]| {
     let Ok(archive) = ZipReader::new(Cursor::new(data)) else {
         return;
     };
+    // NumPy array keys are the member name without one trailing `.npy`.
     let names: Vec<String> = archive
         .entries()
         .iter()
-        .map(|entry| entry.name().to_owned())
+        .map(|entry| {
+            entry
+                .name()
+                .strip_suffix(".npy")
+                .unwrap_or(entry.name())
+                .to_owned()
+        })
         .collect();
     npz::<i32>(data, &names);
     npz::<i64>(data, &names);
