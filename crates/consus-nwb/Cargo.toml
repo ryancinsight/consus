@@ -1,0 +1,33 @@
+[package]
+name = "consus-nwb"
+version.workspace = true
+edition = "2021"
+description = "Neurodata Without Borders (NWB) read/write support for Consus"
+homepage.workspace = true
+readme = "README.md"
+keywords = ["nwb", "neuroscience", "hdmf", "hdf5", "neurodata"]
+categories = ["science", "encoding", "no-std"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ryancinsight/consus"
+
+[features]
+default = ["std"]
+std    = ["alloc", "consus-core/std", "consus-hdf5/std", "consus-io/std"]
+alloc  = ["consus-core/alloc", "consus-io/alloc", "consus-hdf5/alloc"]
+
+[dependencies]
+consus-core = { workspace = true }
+consus-hdf5 = { workspace = true }
+consus-io   = { workspace = true }
+
+[dev-dependencies]
+consus-hdf5 = { workspace = true, features = ["std"] }
+consus-io   = { workspace = true, features = ["std"] }
+proptest    = "1"
+
+[[test]]
+name = "integration_real_file"
+path = "tests/integration_real_file.rs"
+
+[lints]
+workspace = true

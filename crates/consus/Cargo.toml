@@ -1,0 +1,77 @@
+[package]
+name = "consus"
+version = "0.6.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description.workspace = true
+readme = "README.md"
+
+[features]
+default = ["std", "hdf5", "fits", "deflate", "atlas-themis"]
+std = [
+    "alloc",
+    "consus-core/std",
+    "consus-io/std",
+    "consus-compression/std",
+    "consus-hdf5?/std",
+    "consus-zarr?/std",
+    "consus-netcdf?/std",
+    "consus-parquet?/std",
+    "consus-arrow?/std",
+    "consus-fits?/std",
+]
+alloc = [
+    "consus-core/alloc",
+    "consus-io/alloc",
+    "consus-compression/alloc",
+    "consus-hdf5?/alloc",
+    "consus-zarr?/alloc",
+    "consus-netcdf?/alloc",
+    "consus-parquet?/alloc",
+    "consus-arrow?/alloc",
+    "consus-fits?/alloc",
+]
+
+# Format backends
+hdf5 = ["dep:consus-hdf5"]
+zarr = ["dep:consus-zarr"]
+netcdf = ["dep:consus-netcdf"]
+parquet = ["dep:consus-parquet"]
+arrow = ["dep:consus-arrow"]
+fits = ["dep:consus-fits"]
+
+# Compression codecs
+deflate = ["consus-compression/deflate"]
+zstd = ["consus-compression/zstd"]
+lz4 = ["consus-compression/lz4"]
+
+# Native async I/O is owned by Moirai.
+async = ["consus-hdf5?/async"]
+# Atlas integration: prefer Themis topology detection for the default
+# partition count, with the standard-library fallback preserved.
+atlas-themis = ["std", "dep:themis"]
+
+[dependencies]
+consus-core = { workspace = true }
+consus-io = { workspace = true }
+consus-compression = { workspace = true }
+consus-hdf5 = { workspace = true, optional = true }
+consus-zarr = { workspace = true, optional = true }
+consus-netcdf = { workspace = true, optional = true }
+consus-parquet = { workspace = true, optional = true }
+consus-arrow = { workspace = true, optional = true }
+consus-fits = { workspace = true, optional = true }
+moirai = { workspace = true }
+themis = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

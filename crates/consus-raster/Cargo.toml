@@ -1,0 +1,25 @@
+[package]
+name = "consus-raster"
+version = "0.5.1"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Bounded pure-Rust raster codecs"
+keywords = ["jpeg", "raster", "image", "codec", "medical"]
+categories = ["multimedia::images", "encoding"]
+readme = "README.md"
+
+[dependencies]
+apollo-dctdst-core.workspace = true
+jpeg-encoder.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[lints]
+workspace = true

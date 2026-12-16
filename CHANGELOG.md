@@ -1,0 +1,238 @@
+# Changelog
+
+## [Unreleased]
+
+### Added
+
+- [minor] `codec::flate::MAX_DEFLATE_EXPANSION` (1032): the most output one
+  byte of DEFLATE can decode to (RFC 1951 sections 3.2.5 and 3.2.7).
+- [minor] `FlateFraming::ceiling` has a default body, `max(expected_size,
+  budget.max_alloc_bytes)`, and is `#[must_use]`; the three framings no longer
+  implement it. `flate2_decompress::<ZlibFraming>` under a caller budget now
+  admits a declaration above it, as the gzip and raw framings already did.
+
+### Fixed
+
+- [patch] `DeflateCodec`, `ZlibCodec`, `GzipCodec` and `RawDeflateCodec`
+  decode any stream its bytes can carry under any `expected_size`, 0 and
+  `usize::MAX` included. `expected_size` is a capacity hint: the reservation
+  is the smaller of it and 1032 times the compressed length, one the
+  allocator cannot supply is dropped, and the result is shrunk to its length.
+  Zlib held the output to 64 MiB and gzip and raw DEFLATE to `max(declared,
+  64 MiB)`; all four now stop at 1032 times the compressed length.
+  `consus-zip` still passes the member's declared size as its byte ceiling,
+  so its errors are unchanged.
+- [patch] `ParseBudget::read_bounded` treats its initial-capacity argument as
+  a hint: one above the budget is clamped to it, and one the allocator cannot
+  supply is dropped and the buffer grows from the data. A stream above the
+  budget, or a growth the allocator refuses, is `ResourceLimit`.
+- [patch] The Parquet GZIP reader reserves the smaller of the declared page
+  size and 1032 times the stored bytes, where it reserved the declared size.
+  Its errors are unchanged.
+- [patch] `consus_zarr::chunk::write_array` stores every chunk of an unsharded
+  array at the full `chunks` shape and sets the cells of an edge chunk past the
+  array shape to the fill value, the layout `zarr-python` reads (it refuses a
+  chunk at its clipped extent). It applies no byte ceiling to the chunk it
+  writes. Sharded inner chunks stay clipped, the fill element of a v2
+  big-endian dtype stays little-endian, and an integer fill value on a complex
+  dtype fills the element with the integer's bytes.
+- [minor] `ChunkError::ChunkSizeOverflow` and `ChunkError::AllocationFailed`:
+  `write_array` returns them for a chunk shape that overflows `usize` and for a
+  chunk buffer the allocator refuses; a zero chunk extent is
+  `ChunkError::ChunkOutOfBounds`.
+
+## [consus-raster 0.5.1]
+
+- The lossless JPEG decoder accepts version 1 grayscale LJIF metadata with
+  zero flags and mode and preserves the decoded samples.
+
+## [consus / consus-zarr 0.6.0]
+
+### Breaking
+
+- [major] Zarr v2 writes apply filters in their declared order before the compressor.
+  Reads decompress first and undo the filters in reverse. The `shuffle` filter
+  now honors its `elementsize`. For stores written by an older Consus with both
+  filters and a compressor, read the data with the original version and rewrite
+  it with this version. The metadata does not distinguish the two byte layouts.
+
+- [major] Zarr `gzip` and `zlib` writes reject a declared `level` outside
+  `0..=9` instead of clamping it to 9 or replacing it with 6. `-1`, zlib's
+  default-compression sentinel, selects level 6, and an absent level stays 6.
+  A level in a Zarr v2 `configuration` object (`{"id":"zlib","configuration":
+  {"level":10}}`) is no longer dropped: `CodecConfiguration` carries every
+  member of the object (new public `members` field). A nested `level` now
+  changes the bytes written by `gzip` and `zlib` (validated as above) and
+  by `zstd` (applied after its clamp to -8..=4, 0 meaning 1; it was
+  ignored and zstd wrote at 3). `lz4` and `blosc` ignore the level, and
+  `deflate`, present only when another crate enables consus-compression's
+  `deflate` feature, now applies it clamped to 0..=9. A `level` declared both
+  inline beside `id` and in `configuration`, with different text, is rejected
+  for every codec except `bytes` and `crc32`, on a compressor or a `filters`
+  entry whose `id` is a name or an HDF5 filter number. Members declared
+  inline beside `id` on a `filters` entry (`{"id":"zlib","level":10}`) or a
+  numeric-id compressor (`{"id":32015,"level":1}`) are carried the same way
+  (new public `members` field on `FilterConfig` and `FilterIdConfig`): a
+  gzip/zlib filter level now reaches the encoder and an invalid one is
+  rejected, where it was written at 6, and a numeric-id `zstd` compressor's
+  inline level changes the written bytes, where zstd wrote at 3. A `null`
+  level is rejected for gzip and zlib in a `configuration` object, on a
+  filter entry and in Zarr v3; an inline `null` on a string-id compressor
+  reads as absent for every codec, since `to_json` writes it for no level.
+  The rejection is the new `ChunkError::InvalidCodecConfiguration` variant,
+  and `ChunkError` is now `#[non_exhaustive]`: exhaustive downstream matches
+  must add a wildcard arm. Reads never consult `level`. This reverses the
+  0.5.0 entry below that oversized levels clamp to 9.
+
+- The umbrella crate's opt-in `zarr` feature now re-exports `consus-zarr`
+  0.6, including the non-exhaustive `ChunkError` contract.
+
+## [consus-hdf5 0.6.2] - Unreleased
+
+### Fixed
+
+- [patch] Preserve full edge-chunk strides on HDF5 reads and writes,
+  pad with the dataset fill value and align v1 tree delimiters. Decode
+  predefined v2 filter messages and respect fixed-array offset widths.
+  Reject ambiguous legacy layouts, unsupported index sizes and file
+  addresses that cannot fit the selected offset width. [#272](https://github.com/ryancinsight/consus/issues/272)
+
+## [consus-hdf5 0.6.1]
+
+### Fixed
+
+- Batch variable-length HDF5 references that share a global heap collection
+  without changing result order or which invalid reference is reported first.
+
+## [consus-hdf5 0.6.0] - 2026-11-21
+
+### Added
+
+- Opt-in exact IEEE binary16, binary32, and binary64 dataset admission in
+  either byte order. The checked lookup compares the original HDF5 datatype
+  fields before returning ordinary dataset metadata. See [ADR 0011](docs/adr/0011-exact-ieee-dataset-admission.md).
+- This release covers `consus-hdf5`. Its Consus sibling dependencies continue
+  to resolve from their published 0.5 series.
+
+## [0.5.0] - Unreleased
+
+### Breaking
+
+- [major] Parquet column codec numbers now follow the specification.
+  `CompressionCodec::Zlib` is removed, `Lzo` is added, and discriminants
+  change. Exhaustive downstream matches must be updated. GZIP pages now
+  use RFC 1952 rather than raw DEFLATE. Deprecated LZ4 (5) is unsupported;
+  use LZ4_RAW (7) for new data. Existing Consus files using GZIP, ZSTD,
+  LZ4_RAW, legacy LZ4 or ZLIB require provenance-aware migration;
+  UNCOMPRESSED and SNAPPY files retain their codec interpretation.
+  See [compatibility and migration](docs/parquet-compatibility.md) and ADR0009.
+- [major] GZIP decoding reads all members and rejects trailing non-member
+  bytes, including in Zarr chunks. Parquet readers reject mismatched decoded
+  page lengths and V2 headers smaller than their level sections.
+- [major] Public HDF5 async bounds use Moirai 0.12. Migrate custom
+  positioned readers from the published HDF5 0.4.0/Moirai 0.10 identity.
+- Provider coherence, normalized package verification, registry ownership
+  and release approvals still gate publication.
+
+### Added
+
+- [minor] Select a named MATLAB Level-5 variable without decoding the values
+  of unrelated matrices. `MatNumericClass::datatype` exposes the normalized
+  scalar type for the shared Consus decoder.
+
+### Fixed
+
+- [patch] Decode packed MATLAB Level-5 double payloads using the stored
+  scalar type, preserving the declared class and column-major order.
+  Accept unpadded compressed elements emitted by SciPy and restore the
+  alloc-only MAT build.
+
+- [patch] Honor the configured Zarr `zlib` compression level when writing
+  chunks. Keep default level 6, valid gzip levels, and framing unchanged.
+  Clamp oversized unsigned gzip/zlib levels to 9 before signed conversion
+  rather than wrapping negative. Existing release and registry holds still apply.
+
+- [patch] Parse scalar NPY header dictionaries by structure. Accept either
+  key quote delimiter and arbitrary key order, reject malformed boolean/tuple
+  tokens, and consume the complete dictionary before reading payload values.
+  Preserve parenthesized literals, comments and adjacent strings across all
+  Python physical line endings. NPZ member reads use the same boundary.
+
+## [0.4.0] - Unreleased
+
+### Breaking
+
+- [major] Public HDF5 async reader bounds use Moirai 0.10's nominal
+  AsyncReadAt/AsyncLength traits. Published 0.3 used 0.9.3; callers crossing
+  this boundary migrate provider identity. Workspace and internal versions
+  advance together to 0.4. ADR0006 records the published baseline.
+- [major] `consus_npy::Error::Zip` wraps `consus_zip::Error` instead of
+  `zip::result::ZipError`, and `NpzWriter` needs only `Write`, not
+  `Write + Seek`. ADR0007 records the first-party container.
+
+### Added
+
+- [minor] `consus-zip`: a bounded ZIP container for stored and DEFLATE
+  members, with CRC-32 and ZIP64. No filesystem extraction exists. Every
+  declared offset and length is checked against the region that holds it, and
+  DEFLATE output against the 1032:1 expansion bound, before any read or
+  allocation. A fuzz target covers malformed archives.
+- [minor] `consus_compression::codec::raw_deflate::RawDeflateCodec`: unframed
+  DEFLATE (RFC 1951), ZIP compression method 8.
+- [minor] Support CPython 3.14 with PyO3/build-config 0.30.1, preserving the
+  Python names, values and cloned class extraction contract. Retain the older
+  wheel interpreters and run the actual format interoperability suite in CI.
+
+### Fixed
+
+- [patch] Refresh the provider lock onto the current cohort: Apollo DCT/DST
+  core 0.17.2, Eunomia 0.12, Aequitas 0.3.2, Hephaestus 0.28, Moirai 0.11.3,
+  and Hermes 0.9.2 at their fetched default heads. The previous lock pinned
+  Apollo 0.17.1, whose Eunomia requirement excluded 0.12 and broke fresh
+  resolution.
+- [patch] Retain symbols in optimized release artifacts: Apple dyld rejects the
+  stripped extension's misaligned LINKEDIT string pool. Preserve thin LTO,
+  opt-level 3 and one codegen unit; CI now imports and tests the release wheel.
+- [patch] Forward the caller-supplied variable element width through chunked
+  HDF5 reads. Keep fixed-width dispatch and missing-width rejection; verify
+  actual plain/compressed global-heap string references without weakening the
+  existing HDMF string-column oracle.
+- [patch] Remove the third-party `zip` crate (RUSTSEC-2026-0367/0368/0369):
+  NPZ reads and writes through `consus-zip`. Refresh compatible root/fuzz
+  dependencies through normal resolution.
+- [patch] Compare the async provider regression with published HDF5 0.3 and
+  Moirai 0.9.3, retaining the identical caller and two E0277 error assertions.
+
+## [0.3.0] - 2026-10-15
+
+### Breaking
+
+- [major] Public HDF5 async readers require Moirai 0.9 positioned-reader
+  traits. Published Consus HDF5 0.2.0 uses Moirai 0.7; identical trait text
+  does not preserve identity across those package versions. Callers migrate
+  their AsyncReadAt/AsyncLength bounds and reader implementations to the same
+  Moirai 0.9 provider identity. ADR0005 records the uniform 0.3.0 boundary.
+- The intermediate 0.2.1 patch-class claim and first-upload handoff are
+  withdrawn. Its publisher is cancelled before publishing job steps execute.
+  A comparison with current main alone did not cover the published baseline.
+
+### Fixed
+
+- Preserve Apollo core 0.17 admission, Moirai 0.9.3, real JPEG reconstruction,
+  Rust 1.95, all existing production Rust/features and test budgets.
+- [patch] Add the executed public generic-consumer regression: published
+  0.2.0/Moirai0.7 passes; unchanged caller on current Consus fails exactly two
+  E0277 errors; migrated Moirai0.9 caller passes. No adapter or source patch.
+
+## [0.2.1] - 2026-10-15
+
+### Fixed
+
+- [patch] Admit Apollo DCT/DST core 0.17 in the private JPEG transform. The
+  former 0.16 requirement rejects current Apollo main before compilation.
+- [patch] Complete the approved Moirai update with 0.9.3 and canonical Git
+  locks. Preserve every registry identity, public API, feature, and Rust 1.95
+  minimum. The async public boundary already uses the Moirai 0.9 contract on
+  main; this patch retains that contract.
+- [patch] Add an overlay-free fresh-consumer regression that exercises real
+  JPEG encode/decode, exact constant samples, and image metadata.

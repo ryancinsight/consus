@@ -1,0 +1,331 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly bounded fuzzing (Monday 03:17 UTC); see the fuzz-run job.
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Pull requests share one group per ref and cancel superseded runs; default-
+  # branch runs get one group per commit, since GitHub supersedes a pending run
+  # in a shared group whatever `cancel-in-progress` says.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+  # Incremental compilation buys nothing on a runner that never reuses its own
+  # incremental cache between jobs, and it inflates the artifacts rust-cache
+  # has to hash and store. Atlas-wide lever under ATLAS-CI-RUNNER-SATURATION.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # Public-surface compatibility, informational on pull requests: the
+  # detected change class is visible while the change is still in
+  # review. The blocking comparison runs on release.
+  # Atlas ATLAS-SEMVER-GATE-FLEETWIDE-2026-08-28.
+  semver:
+    name: SemVer gate
+    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@50802ef4c975bdb1e668b94a700d8310f0348e9c
+    with:
+      package: consus-arrow,consus-compression,consus-core,consus-fits,consus-hdf5,consus-hdmf,consus-io,consus-mat,consus-netcdf,consus-npy,consus-nwb,consus-onnx,consus-raster,consus-parquet,consus-zarr,consus
+      rust-toolchain: 1.97.0
+    permissions:
+      contents: read
+
+  # Guards the one artifact whose correctness cannot be checked from inside the
+  # overlay environment that produces it. Calls the shared Atlas workflow.
+  lockfile:
+    name: Lockfile integrity
+    uses: ryancinsight/atlas/.github/workflows/lockfile-guard.yml@886d85b0e4bea20c8e5ec4b4239e6ba9cdbcf74d
+    permissions:
+      contents: read
+
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+
+  check:
+    name: Check
+    needs: fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: stable
+          components: clippy
+      # Shared-key rust-cache so the workspace build is warm across PRs
+      # instead of rebuilding from scratch each time. Default-keyed rust-cache
+      # hashes Cargo.lock and wipes target/ on every first-party provider repin
+      # (which consus does routinely); shared-key invalidates incrementally and
+      # is written from main only so concurrent branches cannot evict it.
+      # Mirrors the CFDrs #375/ritk #211/helios #75/eunomia #74 lever under
+      # ATLAS-CI-RUNNER-SATURATION.
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          workspaces: .
+          # Root cause: check, test, and test-mat-features shared one
+          # key ("consus"). GitHub's cache API is immutable per key, so
+          # whichever job saved first each run won it; the others' saves
+          # of their own dependency subsets silently no-op, and restores
+          # report a full match while third-party crates still recompile
+          # (confirmed: 169/47/6 non-consus Compiling lines despite full
+          # match, run 36374861030). msrv already escapes the collision
+          # via its own toolchain hash; splitting the rest by job name
+          # for clarity and so no future toolchain coincidence collides.
+          shared-key: consus-check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Normalize lock onto current provider heads
+        shell: bash
+        run: cargo metadata --format-version 1 --all-features > /dev/null
+      # One workspace-level invocation replaces the former one-job-per-crate
+      # matrix (16 Check jobs): every crate still gets checked, in one build.
+      - name: cargo clippy (workspace)
+        run: cargo clippy --workspace --locked --all-features --all-targets -- -D warnings
+      - name: cargo check (workspace, default features)
+        run: cargo check --workspace --locked
+      - name: cargo check (workspace, all features)
+        run: cargo check --workspace --locked --all-features
+      - name: cargo check (no_std core)
+        run: cargo check --locked -p consus-core --no-default-features
+      - name: cargo check (consus-hdf5, alloc without std)
+        run: cargo check --locked -p consus-hdf5 --no-default-features --features alloc
+
+  test:
+    # Pull requests run one OS; the 3-OS matrix runs on schedule,
+    # workflow_dispatch, and pushes to main. PR wall time is bound by the
+    # account's shared runner queue, not by build cost.
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          workspaces: .
+          shared-key: consus-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Exercise the newest declared CPython with the same PyO3 pair used by
+      # the workspace and wheel build; older interpreters remain in the wheel matrix.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9 # v2.84.0
+        with:
+          tool: nextest@0.9.140
+      - name: Normalize lock onto current provider heads
+        shell: bash
+        run: cargo metadata --format-version 1 --all-features > /dev/null
+      # One workspace-level invocation replaces the former one-job-per-crate
+      # matrix (16 Test jobs per OS): every crate's tests still run, in one
+      # build. nextest does not execute doctests, so they run as their own
+      # step (previously absent from CI entirely).
+      - name: cargo nextest (workspace)
+        run: cargo nextest run --workspace --locked --all-features
+      - name: cargo test --doc (workspace)
+        run: cargo test --doc --workspace --locked
+      - name: Published async provider contract
+        run: python scripts/check_async_provider_boundary.py
+      - name: Fresh JPEG provider consumer
+        run: python scripts/check_provider_cohort.py
+      - name: Build and test the Python format bindings
+        shell: bash
+        run: |
+          python -m pip install maturin pytest numpy h5py scipy netCDF4 pyarrow zarr hdmf
+          maturin build --release --manifest-path crates/consus-python/Cargo.toml --locked --out python-dist
+          python -m pip install --no-deps python-dist/*.whl
+          python -m pytest -q scripts/compare_hdf5.py scripts/compare_hdmf.py scripts/compare_mat.py scripts/compare_netcdf.py scripts/compare_parquet.py scripts/compare_zarr.py scripts/concurrent_bindings.py scripts/detach_bindings.py
+
+  # The reference packages and the seven binding scripts match the GIL job
+  # above, except for any script that asserts a GIL release: a free-threaded
+  # build has no GIL to release. Every suite step runs with PYTHON_GIL=0: a
+  # reference package that does not declare free-threaded support (netCDF4)
+  # re-enables the GIL on import. Only the unset run checks `consus` alone.
+  test-free-threaded:
+    name: Test Python bindings (free-threaded 3.14t)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          workspaces: .
+          shared-key: consus-test-free-threaded
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14t"
+      - name: Normalize lock onto current provider heads
+        shell: bash
+        run: cargo metadata --format-version 1 --all-features > /dev/null
+      - name: Build and install the free-threaded wheel
+        shell: bash
+        run: |
+          python -m pip install maturin pytest numpy h5py scipy netCDF4 pyarrow zarr hdmf
+          maturin build --release --manifest-path crates/consus-python/Cargo.toml --locked --out python-dist
+          python -m pip install --no-deps python-dist/*.whl
+      - name: Concurrent access with the GIL forced off
+        shell: bash
+        run: PYTHON_GIL=0 python -m pytest -q scripts/concurrent_bindings.py
+      - name: Concurrent access with the module's own GIL declaration
+        shell: bash
+        run: env -u PYTHON_GIL python -m pytest -q scripts/concurrent_bindings.py
+      - name: Compare against the reference packages with the GIL off
+        shell: bash
+        run: PYTHON_GIL=0 python -m pytest -q scripts/compare_hdf5.py scripts/compare_hdmf.py scripts/compare_mat.py scripts/compare_netcdf.py scripts/compare_parquet.py scripts/compare_zarr.py
+
+  msrv:
+    name: MSRV (1.95.0)
+    runs-on: ubuntu-latest
+    env:
+      # The install step sets a rustup *default*; the committed rust-toolchain.toml
+      # outranks it, so without this the job compiled with the pinned channel.
+      RUSTUP_TOOLCHAIN: 1.95.0
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.95.0
+      - name: Prove the toolchain under test
+        run: rustc --version && cargo --version
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          workspaces: .
+          shared-key: consus-msrv
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Normalize lock onto current provider heads
+        shell: bash
+        run: cargo metadata --format-version 1 --all-features > /dev/null
+      # One workspace-level invocation replaces the former one-job-per-crate
+      # matrix (16 MSRV jobs).
+      - name: cargo check (workspace)
+        run: cargo check --workspace --locked
+
+  test-mat-features:
+    name: Test consus-mat feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          workspaces: .
+          shared-key: consus-test-mat-features
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9 # v2.84.0
+        with:
+          tool: nextest@0.9.140
+      - name: Normalize lock onto current provider heads
+        shell: bash
+        run: cargo metadata --format-version 1 --all-features > /dev/null
+      - name: cargo nextest (consus-mat, default features)
+        run: cargo nextest run --locked -p consus-mat
+      - name: cargo nextest (consus-mat, no compress / no v73)
+        run: cargo nextest run --locked -p consus-mat --no-default-features --features std,alloc
+
+  # The fuzz crate is excluded from the workspace (`[workspace]` in
+  # fuzz/Cargo.toml), so nothing in the matrices above ever compiles it. Left
+  # alone, the targets rot silently against API changes until someone tries to
+  # run them. This job compiles them on every PR for exactly that reason; it
+  # does not fuzz.
+  fuzz-build:
+    name: Build fuzz targets
+    needs: fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: nightly
+      # Shared-key rust-cache for the fuzz workspace so targets compile warm
+      # instead of cold-building nightly deps on every PR. Mirrors the fleet
+      # rust-cache lever under ATLAS-CI-RUNNER-SATURATION; written from main
+      # only.
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          workspaces: fuzz
+          shared-key: consus-fuzz-build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9 # v2.84.0
+        with:
+          tool: cargo-fuzz@0.13.1
+      - name: cargo fuzz build
+        run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu --dev
+
+  # Bounded scheduled fuzzing. Each target runs for a fixed wall-clock budget
+  # from the committed seed corpus; a crash fails the job and uploads the
+  # reproducer. Not on PRs — a time-boxed random search is not a merge gate.
+  fuzz-run:
+    name: Fuzz (${{ matrix.target }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_hdf5_parser
+          - fuzz_parquet_decoder
+          - fuzz_mat_reader
+          - fuzz_zip_reader
+          - fuzz_npy_reader
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          workspaces: fuzz
+          shared-key: consus-fuzz-run
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9 # v2.84.0
+        with:
+          tool: cargo-fuzz@0.13.1
+      # -rss_limit_mb bounds the allocator so a length-field regression shows
+      # up as an OOM finding rather than the runner being killed.
+      - name: cargo fuzz run (${{ matrix.target }})
+        run: >
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }}
+          -- -max_total_time=900 -rss_limit_mb=2048 -timeout=25
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/
