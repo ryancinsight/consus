@@ -73,8 +73,8 @@ checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
 name = "apollo-dctdst-core"
-version = "0.17.2"
-source = "git+https://github.com/ryancinsight/apollo#5cc028dd3d27077c09e0efe92dc49f8f6a73a26f"
+version = "0.18.0"
+source = "git+https://github.com/ryancinsight/apollo#deb2125ce124c30e271cc97fe1f05b65ef91546d"
 dependencies = [
  "eunomia",
 ]
@@ -160,20 +160,6 @@ name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-dependencies = [
- "bytemuck_derive",
-]
-
-[[package]]
-name = "bytemuck_derive"
-version = "1.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
 
 [[package]]
 name = "byteorder"
@@ -622,24 +608,12 @@ dependencies = [
 
 [[package]]
 name = "eunomia"
-version = "0.12.1"
+version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3555339ae7116eb610fafe44da23aedf0389b58d725d75a959fed659d010f0a7"
+checksum = "72709d9d054992f0348a97588bcf3e0f9ca0e9f6113a1217dc07e9826651551a"
 dependencies = [
  "bytemuck",
- "eunomia-derive",
  "libm",
-]
-
-[[package]]
-name = "eunomia-derive"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e01e52c26273b3cbd8f11b01c6220bb643c576943052fe48daf16ff4a69ca10"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
