@@ -3,7 +3,7 @@ use super::{
     Coding, ColorModel, EntropyCoding, Frame, entropy, frame, malformed, output, read_word,
     too_large, unsupported,
 };
-use crate::exif::Orientation;
+use crate::exif::{Orientation, PixelDensity};
 use crate::{DecodeError, DecodeLimits, DecodedImage};
 
 const SOI: [u8; 2] = [0xff, 0xd8];
@@ -39,7 +39,9 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
     let mut restart_interval = 0_usize;
     let mut scans = 0_usize;
     let mut orientation = Orientation::Normal;
+    let mut exif_density: Option<PixelDensity> = None;
     let mut saw_exif = false;
+    let mut jfif_density: Option<PixelDensity> = None;
     let mut saw_jfif = false;
     let mut saw_ljif = false;
     let mut adobe_transform = None;
@@ -53,6 +55,16 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
                     return Err(malformed());
                 }
                 let frame = frame.ok_or_else(malformed)?;
+                // Aspect-only densities carry no spacing, so they cannot
+                // disagree. A physical pair may differ by half of one JFIF
+                // integer count (72 dpi is routinely stored as 28 dots/cm).
+                if let (Some(jfif), Some(exif)) = (jfif_density, exif_density)
+                    && jfif.unit.is_physical()
+                    && exif.unit.is_physical()
+                    && !jfif.within_half_count(exif)
+                {
+                    return Err(unsupported());
+                }
                 let color_model = select_color_model(&frame, saw_jfif, adobe_transform)?;
                 return output::finish(frame, color_model, orientation);
             }
@@ -128,7 +140,7 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
                     validate_ljif(ljif)?;
                     saw_ljif = true;
                 } else {
-                    validate_jfif(payload)?;
+                    jfif_density = Some(validate_jfif(payload)?);
                     saw_jfif = true;
                 }
             }
@@ -138,7 +150,9 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
                 }
                 let payload = segment(bytes, &mut cursor)?;
                 let tiff = payload.strip_prefix(b"Exif\0\0").ok_or_else(unsupported)?;
-                orientation = crate::exif::parse(tiff)?;
+                let parsed = crate::exif::parse_presentation(tiff)?;
+                orientation = parsed.orientation;
+                exif_density = parsed.primary_density;
                 saw_exif = true;
             }
             0xee => {
@@ -211,10 +225,11 @@ fn validate_ljif(body: &[u8]) -> Result<(), DecodeError> {
     Ok(())
 }
 
-fn validate_jfif(payload: &[u8]) -> Result<(), DecodeError> {
+fn validate_jfif(payload: &[u8]) -> Result<PixelDensity, DecodeError> {
     if !payload.starts_with(b"JFIF\0") || payload.len() < 14 {
         return Err(unsupported());
     }
+    let unit = crate::exif::DensityUnit::from_jfif(payload[7]).ok_or_else(unsupported)?;
     let horizontal = read_word(payload.get(8..).ok_or_else(malformed)?)?;
     let vertical = read_word(payload.get(10..).ok_or_else(malformed)?)?;
     if horizontal == 0 || vertical == 0 || horizontal != vertical {
@@ -227,7 +242,10 @@ fn validate_jfif(payload: &[u8]) -> Result<(), DecodeError> {
     if payload.len() != 14_usize.checked_add(thumbnail).ok_or_else(too_large)? {
         return Err(malformed());
     }
-    Ok(())
+    Ok(PixelDensity {
+        value: crate::exif::Rational::new(u32::from(horizontal), 1)?,
+        unit,
+    })
 }
 
 fn validate_adobe(payload: &[u8]) -> Result<u8, DecodeError> {

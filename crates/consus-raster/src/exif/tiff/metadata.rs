@@ -40,12 +40,12 @@ pub(super) fn validate(tiff: &[u8], metadata: &PresentationMetadata) -> Result<(
 
 fn validate_density(density: &PixelDensity) -> Result<(), DecodeError> {
     match (density.horizontal_resolution, density.vertical_resolution) {
-        (Some((horizontal, horizontal_denominator)), Some((vertical, vertical_denominator))) => {
-            let horizontal_scaled = u64::from(horizontal)
-                .checked_mul(u64::from(vertical_denominator))
+        (Some(horizontal), Some(vertical)) => {
+            let horizontal_scaled = u64::from(horizontal.numerator)
+                .checked_mul(u64::from(vertical.denominator))
                 .ok_or_else(|| DecodeError::new(DecodeErrorKind::TooLarge))?;
-            let vertical_scaled = u64::from(vertical)
-                .checked_mul(u64::from(horizontal_denominator))
+            let vertical_scaled = u64::from(vertical.numerator)
+                .checked_mul(u64::from(horizontal.denominator))
                 .ok_or_else(|| DecodeError::new(DecodeErrorKind::TooLarge))?;
             if horizontal_scaled != vertical_scaled {
                 return Err(DecodeError::new(DecodeErrorKind::Unsupported));

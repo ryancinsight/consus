@@ -1,3 +1,4 @@
+use super::geometry::{Coord, Extent};
 use crate::{DecodeError, DecodeErrorKind};
 
 /// The eight display orientations encoded by EXIF tag `0x0112`.
@@ -65,13 +66,9 @@ impl Orientation {
     /// Returns [`DecodeErrorKind::Malformed`] when either source dimension is
     /// zero or the requested output coordinate lies outside the normalized
     /// output grid.
-    pub fn source_coordinate(
-        self,
-        width: u32,
-        height: u32,
-        x: u32,
-        y: u32,
-    ) -> Result<(u32, u32), DecodeError> {
+    pub fn source_coordinate(self, extent: Extent, output: Coord) -> Result<Coord, DecodeError> {
+        let Extent { width, height } = extent;
+        let Coord { x, y } = output;
         if width == 0 || height == 0 {
             return Err(DecodeError::new(DecodeErrorKind::Malformed));
         }
@@ -84,7 +81,7 @@ impl Orientation {
             return Err(DecodeError::new(DecodeErrorKind::Malformed));
         }
 
-        Ok(match self {
+        let (source_x, source_y) = match self {
             Self::Normal => (x, y),
             Self::MirrorHorizontal => (reverse_coordinate(width, x)?, y),
             Self::RotateHalf => (
@@ -99,6 +96,10 @@ impl Orientation {
                 reverse_coordinate(height, x)?,
             ),
             Self::RotateCounterClockwise => (reverse_coordinate(width, y)?, x),
+        };
+        Ok(Coord {
+            x: source_x,
+            y: source_y,
         })
     }
 }

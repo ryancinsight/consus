@@ -1,4 +1,5 @@
-use super::{Orientation, parse};
+use super::geometry::PixelDensity;
+use super::{Coord, DensityUnit, Extent, Orientation, Rational, parse};
 use crate::DecodeErrorKind;
 
 #[derive(Clone, Copy)]
@@ -186,7 +187,17 @@ fn source_coordinates_match_all_eight_grid_orders() {
         };
         let actual: Vec<_> = (0..output_height)
             .flat_map(|y| (0..output_width).map(move |x| (x, y)))
-            .map(|(x, y)| orientation.source_coordinate(2, 3, x, y))
+            .map(|(x, y)| {
+                orientation
+                    .source_coordinate(
+                        Extent {
+                            width: 2,
+                            height: 3,
+                        },
+                        Coord { x, y },
+                    )
+                    .map(|coord| (coord.x, coord.y))
+            })
             .collect::<Result<_, _>>()
             .expect("fixture coordinates are in range");
         assert_eq!(actual.as_slice(), expected);
@@ -198,26 +209,50 @@ fn coordinate_mapping_rejects_zero_dimensions_and_output_overflow() {
     for orientation in [Orientation::Normal, Orientation::RotateClockwise] {
         assert_eq!(
             orientation
-                .source_coordinate(0, 3, 0, 0)
+                .source_coordinate(
+                    Extent {
+                        width: 0,
+                        height: 3
+                    },
+                    Coord { x: 0, y: 0 }
+                )
                 .map_err(|error| error.kind()),
             Err(DecodeErrorKind::Malformed)
         );
         assert_eq!(
             orientation
-                .source_coordinate(2, 0, 0, 0)
+                .source_coordinate(
+                    Extent {
+                        width: 2,
+                        height: 0
+                    },
+                    Coord { x: 0, y: 0 }
+                )
                 .map_err(|error| error.kind()),
             Err(DecodeErrorKind::Malformed)
         );
     }
     assert_eq!(
         Orientation::Normal
-            .source_coordinate(2, 3, 2, 0)
+            .source_coordinate(
+                Extent {
+                    width: 2,
+                    height: 3
+                },
+                Coord { x: 2, y: 0 }
+            )
             .map_err(|error| error.kind()),
         Err(DecodeErrorKind::Malformed)
     );
     assert_eq!(
         Orientation::RotateClockwise
-            .source_coordinate(2, 3, 3, 0)
+            .source_coordinate(
+                Extent {
+                    width: 2,
+                    height: 3
+                },
+                Coord { x: 3, y: 0 }
+            )
             .map_err(|error| error.kind()),
         Err(DecodeErrorKind::Malformed)
     );
@@ -368,4 +403,26 @@ fn directory_graph_is_limited_to_sixteen_nodes() {
         parse(&graph).map_err(|error| error.kind()),
         Err(DecodeErrorKind::TooLarge)
     );
+}
+
+#[test]
+fn inch_and_centimetre_densities_agree_through_aequitas_scales() {
+    let per_inch = PixelDensity {
+        value: Rational::new(254, 1).expect("denominator"),
+        unit: DensityUnit::PerInch,
+    };
+    let per_cm = PixelDensity {
+        value: Rational::new(100, 1).expect("denominator"),
+        unit: DensityUnit::PerCentimetre,
+    };
+    assert!(per_inch.agrees_with(per_cm));
+    let mismatched = PixelDensity {
+        value: Rational::new(300, 1).expect("denominator"),
+        unit: DensityUnit::PerCentimetre,
+    };
+    assert!(!per_inch.agrees_with(mismatched));
+    assert!(!per_inch.agrees_with(PixelDensity {
+        value: per_inch.value,
+        unit: DensityUnit::AspectOnly,
+    }));
 }

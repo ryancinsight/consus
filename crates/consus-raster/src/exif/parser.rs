@@ -16,5 +16,9 @@ use super::{Orientation, tiff};
 /// metadata outside this contract, and [`crate::DecodeErrorKind::TooLarge`]
 /// when the bounded directory graph or an extent calculation exceeds its limit.
 pub fn parse(tiff: &[u8]) -> Result<Orientation, DecodeError> {
+    Ok(parse_presentation(tiff)?.orientation)
+}
+
+pub(crate) fn parse_presentation(tiff: &[u8]) -> Result<tiff::ParsedTiff, DecodeError> {
     tiff::parse(tiff)
 }

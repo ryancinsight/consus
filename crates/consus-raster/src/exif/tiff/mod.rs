@@ -14,4 +14,4 @@ mod field;
 mod metadata;
 mod traversal;
 
-pub(super) use traversal::parse;
+pub(super) use traversal::{ParsedTiff, parse};

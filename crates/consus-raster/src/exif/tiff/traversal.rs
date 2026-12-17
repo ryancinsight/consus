@@ -1,6 +1,7 @@
 use crate::{DecodeError, DecodeErrorKind};
 
 use super::super::Orientation;
+use super::super::geometry::{DensityUnit, Rational};
 use super::{field, metadata};
 
 const MAX_DIRECTORIES: usize = 16;
@@ -23,9 +24,18 @@ pub(super) enum DirectoryKind {
 
 #[derive(Default)]
 pub(super) struct PixelDensity {
-    pub(super) horizontal_resolution: Option<(u32, u32)>,
-    pub(super) vertical_resolution: Option<(u32, u32)>,
-    pub(super) resolution_unit: Option<u16>,
+    pub(super) horizontal_resolution: Option<Rational>,
+    pub(super) vertical_resolution: Option<Rational>,
+    pub(super) resolution_unit: Option<DensityUnit>,
+}
+
+impl PixelDensity {
+    pub(super) fn physical(&self) -> Option<super::super::PixelDensity> {
+        Some(super::super::PixelDensity {
+            value: self.horizontal_resolution?,
+            unit: self.resolution_unit?,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -126,7 +136,7 @@ fn push_directory(
     Ok(())
 }
 
-pub(in super::super) fn parse(tiff: &[u8]) -> Result<Orientation, DecodeError> {
+pub(in super::super) fn parse(tiff: &[u8]) -> Result<ParsedTiff, DecodeError> {
     let order = match tiff.get(..2) {
         Some(b"II") => ByteOrder::Little,
         Some(b"MM") => ByteOrder::Big,
@@ -180,7 +190,15 @@ pub(in super::super) fn parse(tiff: &[u8]) -> Result<Orientation, DecodeError> {
     }
 
     metadata::validate(tiff, &presentation)?;
-    Ok(orientation.unwrap_or_default())
+    Ok(ParsedTiff {
+        orientation: orientation.unwrap_or_default(),
+        primary_density: presentation.primary_density.physical(),
+    })
+}
+
+pub(crate) struct ParsedTiff {
+    pub(crate) orientation: Orientation,
+    pub(crate) primary_density: Option<super::super::PixelDensity>,
 }
 
 fn parse_directory(context: DirectoryContext<'_>) -> Result<(), DecodeError> {
@@ -419,9 +437,7 @@ fn parse_resolution_unit(
         return Err(malformed());
     }
     let unit = order.read_short(entry.get(8..).ok_or_else(malformed)?)?;
-    if !matches!(unit, 1..=3) {
-        return Err(malformed());
-    }
+    let unit = DensityUnit::from_exif(unit).ok_or_else(malformed)?;
     density.resolution_unit = Some(unit);
     Ok(())
 }
@@ -460,17 +476,14 @@ fn parse_interoperability(entry: &[u8], field_type: u16, count: usize) -> Result
     Ok(())
 }
 
-fn read_rational(tiff: &[u8], order: ByteOrder, entry: &[u8]) -> Result<(u32, u32), DecodeError> {
+fn read_rational(tiff: &[u8], order: ByteOrder, entry: &[u8]) -> Result<Rational, DecodeError> {
     let offset = usize::try_from(order.read_long(entry.get(8..).ok_or_else(malformed)?)?)
         .map_err(|_| too_large())?;
     let end = offset.checked_add(8).ok_or_else(too_large)?;
     let bytes = tiff.get(offset..end).ok_or_else(malformed)?;
     let numerator = order.read_long(bytes)?;
     let denominator = order.read_long(bytes.get(4..).ok_or_else(malformed)?)?;
-    if denominator == 0 {
-        return Err(malformed());
-    }
-    Ok((numerator, denominator))
+    Rational::new(numerator, denominator)
 }
 
 fn malformed() -> DecodeError {
