@@ -50,6 +50,8 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "alloc")]
+pub mod cf;
 pub mod conventions;
 pub mod dimension;
 #[cfg(feature = "std")]
@@ -65,6 +67,9 @@ pub use hdf5::variable::read_variable_bytes;
 pub use hdf5::write::NetcdfWriter;
 #[cfg(feature = "std")]
 pub use hdf5::{extract_group, read_model};
+
+#[cfg(feature = "alloc")]
+pub use cf::{Calendar, CfTimeAxis, CfTimeUnit, CfUnit, Packing, ParsedCfUnit};
 
 pub use conventions::{
     ADD_OFFSET_ATTR, ANCILLARY_VARIABLES_ATTR, AXIS_ATTR, BOUNDS_ATTR, CALENDAR_ATTR,

@@ -15,6 +15,15 @@
 
 ### Added
 
+- [minor] `consus-netcdf` 0.6.0. `NetcdfVariable::unit`, `time_axis`, and
+  `packing` parse CF metadata on demand. Units that match an aequitas
+  quantity (`m`, `m s-1`, `kg m-2`, `K`, time units) carry that dimension
+  and scale. Other strings are kept. A `days since` coordinate is an
+  aequitas `Time` duration of the named unit plus the epoch text and
+  calendar. TODO(aequitas#248): no epoch instant, and `scale_factor` is
+  still the CF formula rather than a counts-to-quantity map. `NetcdfVariable::new`
+  still takes a `String` name.
+
 - [minor] `codec::flate::MAX_DEFLATE_EXPANSION` (1032): the most output one
   byte of DEFLATE can decode to (RFC 1951 sections 3.2.5 and 3.2.7).
 - [minor] `FlateFraming::ceiling` has a default body, `max(expected_size,
