@@ -103,6 +103,7 @@ fn float64_le() -> Datatype {
 ///         ColumnData::F64(vec![0.0, 1.0]),
 ///     )
 ///     .unit(ColumnUnit::Time)
+///     .expect("start_time was just added")
 ///     .add_column(
 ///         ColumnName::new("correct"),
 ///         ColumnDescription::new("whether trial was correct"),
@@ -171,12 +172,21 @@ impl HdmfFileBuilder {
     /// Set the unit of the column most recently added.
     ///
     /// The unit is written as an HDF5 `unit` attribute.
-    #[must_use]
-    pub fn unit(mut self, unit: ColumnUnit) -> Self {
-        if let Some(column) = self.columns.last_mut() {
-            column.unit = Some(unit);
-        }
-        self
+    ///
+    /// # Errors
+    ///
+    /// Returns [`consus_core::Error::InvalidFormat`] when no column has been
+    /// added yet. The unit is not stored for a later column.
+    pub fn unit(mut self, unit: ColumnUnit) -> Result<Self> {
+        let Some(column) = self.columns.last_mut() else {
+            return Err(consus_core::Error::InvalidFormat {
+                message: String::from(
+                    "HdmfFileBuilder::unit requires a column; add one before setting its unit",
+                ),
+            });
+        };
+        column.unit = Some(unit);
+        Ok(self)
     }
 
     /// Add a ragged (variable-length) column with a cumulative `VectorIndex`.
@@ -266,8 +276,7 @@ impl HdmfFileBuilder {
                 ("description", &desc_dt, &scalar, desc_raw.as_slice()),
                 ("object_id", &oid_dt, &scalar, oid_raw.as_slice()),
             ];
-            if let (Some(unit), Some(unit_dt), Some(unit_raw)) = (col_unit, &unit_dt, &unit_raw) {
-                let _ = unit;
+            if let (Some(unit_dt), Some(unit_raw)) = (&unit_dt, &unit_raw) {
                 attributes.push(("unit", unit_dt, &scalar, unit_raw.as_slice()));
             }
             hdf5.add_dataset_with_attributes(

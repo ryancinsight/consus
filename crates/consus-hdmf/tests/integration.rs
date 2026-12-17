@@ -121,6 +121,15 @@ fn roundtrip_empty_table() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn unit_before_any_column_is_rejected() {
+    let error = HdmfFileBuilder::new("trials", "trial metadata")
+        .unit(ColumnUnit::Time)
+        .expect_err("unit applies to a column that exists");
+    let message = format!("{error}");
+    assert!(message.contains("before setting its unit"), "{message}");
+}
+
+#[test]
 fn time_column_round_trips_as_aequitas_seconds() {
     use aequitas::systems::si::{quantities::Time, units::Second};
 
@@ -131,6 +140,7 @@ fn time_column_round_trips_as_aequitas_seconds() {
             ColumnData::F64(vec![0.0, 1.0]),
         )
         .unit(ColumnUnit::Time)
+        .expect("start_time was just added")
         .finish()
         .expect("finish");
     let table = HdmfFile::open(&bytes)

@@ -34,7 +34,9 @@
   and row ids are `RowId`. A column may carry `ColumnUnit`, written as an
   HDF5 `unit` attribute and read back into aequitas `Time`, `Frequency`,
   `Length`, `ElectricalImpedance`, or `ElectricPotential`.
-  TODO(aequitas#212): electrode positions are still plain lengths.
+  `HdmfFileBuilder::unit` returns `Result` and rejects a call made before
+  any column. TODO(aequitas#212): electrode positions are still plain lengths.
+  TODO(aequitas#248): `Column::times` offsets are not yet instants.
 
 ### Added
 

@@ -277,7 +277,11 @@ impl Column {
     /// Seconds, when this column's unit is [`ColumnUnit::Time`] and the data are `f64`.
     ///
     /// Each value is `Time::from_unit::<Second>`, so the number in seconds
-    /// equals the stored `f64`.
+    /// equals the stored `f64`. NWB `start_time` and `stop_time` are offsets
+    /// from the session start, not absolute instants.
+    ///
+    /// TODO(aequitas#248): those offsets are time points and must become
+    /// `horae::time::Instant` once an epoch exists.
     #[must_use]
     pub fn times(&self) -> Option<Vec<Time<f64>>> {
         self.f64_values()
