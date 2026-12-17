@@ -333,19 +333,19 @@ mod tests {
     use consus_core::Datatype;
 
     fn col(format: &str, byte_width: usize, col_offset: usize) -> FitsTableColumn {
-        FitsTableColumn::new(
-            1,
-            None,
-            format.to_owned(),
-            Datatype::Boolean,
-            byte_width,
-            col_offset,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
+        use crate::unit::{ByteWidth, ColumnOffset, FitsScaling, FitsTableColumnParts};
+        FitsTableColumn::from_parts(FitsTableColumnParts {
+            index: 1,
+            name: None,
+            format: format.to_owned(),
+            datatype: Datatype::Boolean,
+            byte_width: ByteWidth::new(byte_width),
+            column_offset: ColumnOffset::new(col_offset),
+            unit: None,
+            display: None,
+            null_sentinel: None,
+            scaling: FitsScaling::identity(),
+        })
     }
 
     #[test]

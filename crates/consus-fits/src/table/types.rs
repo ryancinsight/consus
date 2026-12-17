@@ -4,12 +4,16 @@
 use alloc::{string::String, vec::Vec};
 
 #[cfg(feature = "alloc")]
+use aequitas_runtime::RuntimeQuantity;
+#[cfg(feature = "alloc")]
 use consus_core::{Datatype, Error, Result, Shape};
 
 #[cfg(feature = "alloc")]
 use crate::header::FitsHeader;
 #[cfg(feature = "alloc")]
 use crate::types::{binary_format_element_size, parse_binary_format, tform_to_datatype};
+#[cfg(feature = "alloc")]
+use crate::unit::{ByteWidth, ColumnOffset, FitsScaling, FitsTableColumnParts, FitsUnit};
 
 #[cfg(feature = "alloc")]
 use super::parse::{invalid_format, parse_required_string, parse_table_core, validate_xtension};
@@ -25,49 +29,43 @@ pub struct FitsTableColumn {
     name: Option<String>,
     format: String,
     datatype: Datatype,
-    byte_width: usize,
-    col_offset: usize,
-    unit: Option<String>,
+    byte_width: ByteWidth,
+    col_offset: ColumnOffset,
+    unit: FitsUnit,
     display: Option<String>,
     null: Option<String>,
-    scale: Option<f64>,
-    zero: Option<f64>,
+    scaling: FitsScaling,
 }
 
 #[cfg(feature = "alloc")]
 impl FitsTableColumn {
-    /// Construct a table column descriptor from canonical fields.
+    /// Construct a table column from named parts.
     ///
-    /// The `datatype` and `byte_width` fields are derived from `format` via
-    /// [`tform_to_datatype`] and [`binary_format_element_size`] for binary
-    /// table columns. For ASCII table columns, callers should pass a
-    /// `Datatype::FixedString` with the column width and `byte_width` equal
-    /// to the column width.
-    pub fn new(
-        index: usize,
-        name: Option<String>,
-        format: String,
-        datatype: Datatype,
-        byte_width: usize,
-        col_offset: usize,
-        unit: Option<String>,
-        display: Option<String>,
-        null: Option<String>,
-        scale: Option<f64>,
-        zero: Option<f64>,
-    ) -> Self {
+    /// `byte_width` and `column_offset` have distinct types, and scaling is a
+    /// [`FitsScaling`] rather than two adjacent `f64`s, so the historical
+    /// positional swaps do not compile.
+    ///
+    /// ```compile_fail
+    /// use consus_fits::{ByteWidth, ColumnOffset};
+    /// fn swap(width: ByteWidth, offset: ColumnOffset) {
+    ///     let _width: ByteWidth = offset;
+    ///     let _offset: ColumnOffset = width;
+    /// }
+    /// ```
+    pub fn from_parts(parts: FitsTableColumnParts) -> Self {
         Self {
-            index,
-            name,
-            format,
-            datatype,
-            byte_width,
-            col_offset,
-            unit,
-            display,
-            null,
-            scale,
-            zero,
+            index: parts.index,
+            name: parts.name,
+            format: parts.format,
+            datatype: parts.datatype,
+            byte_width: parts.byte_width,
+            col_offset: parts.column_offset,
+            unit: parts
+                .unit
+                .map_or_else(FitsUnit::absent, |text| FitsUnit::parse(&text)),
+            display: parts.display,
+            null: parts.null_sentinel,
+            scaling: parts.scaling,
         }
     }
 
@@ -80,32 +78,18 @@ impl FitsTableColumn {
     ///
     /// Returns `Error::InvalidFormat` if the TFORM string is not a valid
     /// FITS binary table format code.
-    pub fn from_binary_tform(
-        index: usize,
-        name: Option<String>,
-        tform: String,
-        unit: Option<String>,
-        display: Option<String>,
-        null: Option<String>,
-        scale: Option<f64>,
-        zero: Option<f64>,
-    ) -> Result<Self> {
-        let datatype = tform_to_datatype(&tform)?;
-        let (repeat, code) = parse_binary_format(tform.trim_end())?;
-        let byte_width = binary_format_element_size(code) * repeat;
-        Ok(Self {
-            index,
-            name,
-            format: tform,
+    pub fn from_binary_tform(parts: FitsTableColumnParts) -> Result<Self> {
+        let datatype = tform_to_datatype(&parts.format)?;
+        let (repeat, code) = parse_binary_format(parts.format.trim_end())?;
+        let byte_width = binary_format_element_size(code)
+            .checked_mul(repeat)
+            .ok_or(Error::Overflow)?;
+        Ok(Self::from_parts(FitsTableColumnParts {
             datatype,
-            byte_width,
-            col_offset: 0,
-            unit,
-            display,
-            null,
-            scale,
-            zero,
-        })
+            byte_width: ByteWidth::new(byte_width),
+            column_offset: ColumnOffset::new(0),
+            ..parts
+        }))
     }
 
     /// Return the 1-based FITS column index.
@@ -130,22 +114,44 @@ impl FitsTableColumn {
 
     /// Return the per-column byte width derived from `TFORMn`.
     pub const fn byte_width(&self) -> usize {
-        self.byte_width
+        self.byte_width.get()
     }
 
     /// Return the per-column byte offset from the start of the row.
     pub const fn col_offset(&self) -> usize {
-        self.col_offset
+        self.col_offset.get()
     }
 
     /// Set the per-column byte offset. Used during descriptor construction.
     pub(crate) fn set_col_offset(&mut self, offset: usize) {
-        self.col_offset = offset;
+        self.col_offset = ColumnOffset::new(offset);
     }
 
     /// Return the optional unit string from `TUNITn`.
     pub fn unit(&self) -> Option<&str> {
-        self.unit.as_deref()
+        self.unit.source()
+    }
+
+    /// Return the parsed `TUNITn`, including an unparsed original string.
+    pub const fn parsed_unit(&self) -> &FitsUnit {
+        &self.unit
+    }
+
+    /// Return the scale and zero.
+    pub const fn scaling(&self) -> FitsScaling {
+        self.scaling
+    }
+
+    /// `TSCAL * stored + TZERO` in the declared unit.
+    #[must_use]
+    pub const fn to_physical(&self, stored: f64) -> f64 {
+        self.scaling.to_physical(stored)
+    }
+
+    /// The physical value in coherent SI when `TUNITn` parsed.
+    #[must_use]
+    pub fn to_si(&self, stored: f64) -> Option<RuntimeQuantity<f64>> {
+        self.unit.si_quantity(self.to_physical(stored))
     }
 
     /// Return the optional display format from `TDISPn`.
@@ -160,12 +166,12 @@ impl FitsTableColumn {
 
     /// Return the optional scale factor from `TSCALn`.
     pub const fn scale(&self) -> Option<f64> {
-        self.scale
+        self.scaling.scale_keyword()
     }
 
     /// Return the optional zero-point offset from `TZEROn`.
     pub const fn zero(&self) -> Option<f64> {
-        self.zero
+        self.scaling.zero_keyword()
     }
 }
 

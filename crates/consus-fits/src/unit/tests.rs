@@ -1,0 +1,137 @@
+use aequitas::systems::si::{
+    dimensions,
+    quantities::{Length, SurfaceDensity, Time, Velocity},
+    units::{Day, KilogramPerSquareMeter, Kilometer, Meter, MeterPerSecond},
+};
+use aequitas::unit::LinearUnit;
+use aequitas_runtime::RuntimeDimension;
+
+use super::{Bscale, Bzero, FitsScaling, FitsUnit};
+
+#[test]
+fn physical_value_matches_the_fits_formula() {
+    let scaling = FitsScaling::from_keywords(Some(2.5), Some(-1.0));
+    assert_eq!(scaling.to_physical(4.0), 2.5 * 4.0 + -1.0);
+    assert_eq!(scaling.scale_keyword(), Some(2.5));
+    assert_eq!(scaling.zero_keyword(), Some(-1.0));
+
+    let identity = FitsScaling::identity();
+    assert_eq!(identity.to_physical(-12.0), -12.0);
+    assert_eq!(identity.scale_keyword(), None);
+    assert_eq!(identity.zero_keyword(), None);
+}
+
+#[test]
+fn unsigned_sixteen_convention_is_scale_one_zero_32768() {
+    let scaling = FitsScaling::from_keywords(Some(1.0), Some(32768.0));
+    let stored = -1.0_f64;
+    assert_eq!(scaling.to_physical(stored), stored + 32768.0);
+}
+
+#[test]
+fn metre_and_kilometre_use_aequitas_scales() {
+    let metres = FitsUnit::parse("m");
+    let parsed = metres.parsed().expect("metre");
+    assert_eq!(
+        parsed.dimension(),
+        &RuntimeDimension::of::<dimensions::Length>()
+    );
+    assert_eq!(
+        parsed.scale_to_si().to_bits(),
+        <Meter as LinearUnit<dimensions::Length>>::SCALE.to_bits()
+    );
+
+    let declared = 2.5_f64;
+    let si = metres.si_quantity(declared).expect("parsed metre");
+    assert_eq!(
+        si.as_base().to_bits(),
+        Length::<f64>::from_unit::<Meter>(declared)
+            .into_base()
+            .to_bits()
+    );
+
+    let kilometres = FitsUnit::parse("km");
+    let one_km = kilometres.si_quantity(1.0).expect("parsed kilometre");
+    assert_eq!(
+        one_km.as_base().to_bits(),
+        Length::<f64>::from_unit::<Kilometer>(1.0)
+            .into_base()
+            .to_bits()
+    );
+}
+
+#[test]
+fn velocity_product_matches_metre_per_second() {
+    for text in ["m/s", "m s-1", "m*s-1", "m.s-1"] {
+        let unit = FitsUnit::parse(text);
+        let parsed = unit
+            .parsed()
+            .unwrap_or_else(|| panic!("{text} should parse"));
+        assert_eq!(
+            parsed.dimension(),
+            &RuntimeDimension::of::<dimensions::Velocity>(),
+            "{text}"
+        );
+        let quantity = unit.si_quantity(3.0).expect(text);
+        assert_eq!(
+            quantity.as_base().to_bits(),
+            Velocity::<f64>::from_unit::<MeterPerSecond>(3.0)
+                .into_base()
+                .to_bits(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn surface_density_product_matches_kilogram_per_square_metre() {
+    for text in ["kg/m2", "kg m-2", "kg/m**2"] {
+        let unit = FitsUnit::parse(text);
+        let parsed = unit
+            .parsed()
+            .unwrap_or_else(|| panic!("{text} should parse"));
+        assert_eq!(
+            parsed.dimension(),
+            &RuntimeDimension::of::<dimensions::SurfaceDensity>(),
+            "{text}"
+        );
+        let quantity = unit.si_quantity(4.0).expect(text);
+        assert_eq!(
+            quantity.as_base().to_bits(),
+            SurfaceDensity::<f64>::from_unit::<KilogramPerSquareMeter>(4.0)
+                .into_base()
+                .to_bits(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn day_alias_uses_the_aequitas_day() {
+    let days = FitsUnit::parse("days").si_quantity(0.5).expect("days");
+    assert_eq!(
+        days.as_base().to_bits(),
+        Time::<f64>::from_unit::<Day>(0.5).into_base().to_bits()
+    );
+}
+
+#[test]
+fn unparsed_text_is_preserved_and_has_no_si_quantity() {
+    let unit = FitsUnit::parse("not a unit");
+    assert_eq!(unit.source(), Some("not a unit"));
+    assert!(unit.parsed().is_none());
+    assert!(unit.si_quantity(1.0).is_none());
+    assert!(FitsUnit::parse("").source().is_none());
+}
+
+#[test]
+fn bscale_is_not_a_bzero() {
+    let scale = Bscale::new(1.0);
+    let zero = Bzero::new(32768.0);
+    assert_eq!(scale.ratio(), 1.0);
+    assert_eq!(zero.offset(), 32768.0);
+    assert_eq!(
+        scale.as_dimensionless().into_base().to_bits(),
+        1.0_f64.to_bits()
+    );
+}

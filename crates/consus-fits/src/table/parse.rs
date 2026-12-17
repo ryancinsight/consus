@@ -114,25 +114,41 @@ fn parse_column(header: &FitsHeader, index: usize, binary: bool) -> Result<FitsT
     let scale = parse_optional_real(header, indexed_keyword("TSCAL", index)?.as_str())?;
     let zero = parse_optional_real(header, indexed_keyword("TZERO", index)?.as_str())?;
 
+    let scaling = crate::unit::FitsScaling::from_keywords(scale, zero);
     if binary {
-        FitsTableColumn::from_binary_tform(index, name, tform, unit, display, null, scale, zero)
-    } else {
-        let width = parse_ascii_column_width(&tform);
-        Ok(FitsTableColumn::new(
+        FitsTableColumn::from_binary_tform(crate::unit::FitsTableColumnParts {
             index,
             name,
-            tform,
-            Datatype::FixedString {
-                length: width,
+            format: tform,
+            datatype: Datatype::FixedString {
+                length: 0,
                 encoding: consus_core::StringEncoding::Ascii,
             },
-            width,
-            0,
+            byte_width: crate::unit::ByteWidth::new(0),
+            column_offset: crate::unit::ColumnOffset::new(0),
             unit,
             display,
-            null,
-            scale,
-            zero,
+            null_sentinel: null,
+            scaling,
+        })
+    } else {
+        let width = parse_ascii_column_width(&tform);
+        Ok(FitsTableColumn::from_parts(
+            crate::unit::FitsTableColumnParts {
+                index,
+                name,
+                format: tform,
+                datatype: Datatype::FixedString {
+                    length: width,
+                    encoding: consus_core::StringEncoding::Ascii,
+                },
+                byte_width: crate::unit::ByteWidth::new(width),
+                column_offset: crate::unit::ColumnOffset::new(0),
+                unit,
+                display,
+                null_sentinel: null,
+                scaling,
+            },
         ))
     }
 }
