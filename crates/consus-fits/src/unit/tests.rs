@@ -133,6 +133,20 @@ fn run_together_fits_units_stay_unparsed() {
 }
 
 #[test]
+fn numeric_scale_prefixes_stay_unparsed() {
+    for text in ["10 m", "100 km", "1000 s", "10", "m 10"] {
+        assert!(
+            FitsUnit::parse(text).parsed().is_none(),
+            "{text} parsed as a quantity"
+        );
+    }
+    assert!(
+        FitsUnit::parse("1").parsed().is_some(),
+        "bare 1 is the dimensionless unit"
+    );
+}
+
+#[test]
 fn unparsed_text_is_preserved_and_has_no_si_quantity() {
     let unit = FitsUnit::parse("not a unit");
     assert_eq!(unit.source(), Some("not a unit"));

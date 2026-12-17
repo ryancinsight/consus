@@ -1,4 +1,4 @@
-//! FITS 4.0 §4.3 / UDUNITS product parser.
+//! FITS 4.0 §4.3 product parser.
 //!
 //! A token is an aequitas unit symbol (longest match) and an optional integer
 //! exponent (`s-1`, `m2`, `m**2`, `m^2`). A product of several factors is
@@ -6,7 +6,9 @@
 //! (FITS 4.0 §4.3). Run-together letters such as `mag` or `mas` are not
 //! split into symbols. One `/` divides the numerator from the denominator.
 //! A string that is itself an aequitas symbol (`m/s`, `kg/m²`) is that unit,
-//! not a split product. Text that does not match stays unparsed.
+//! not a split product. The dimensionless symbol `1` is accepted only as the
+//! whole string, so a numeric scale (`10 m`, `100 km`, `10**3 m`) stays
+//! unparsed. Text that does not match stays unparsed.
 
 use super::catalog::{CatalogEntry, catalog};
 use crate::unit::{FitsUnit, ParsedFitsUnit};
@@ -92,7 +94,14 @@ fn match_longest<'a>(
 ) -> Option<(&'a CatalogEntry, &'a str)> {
     entries
         .iter()
-        .filter(|entry| !entry.symbol.is_empty() && text.starts_with(entry.symbol))
+        .filter(|entry| {
+            // `1` is the dimensionless unit only when it is the entire string
+            // (handled by the exact-symbol match). Inside a product it would
+            // swallow a leading scale (`10 m` → 1^0 · m).
+            !entry.symbol.is_empty()
+                && !entry.symbol.bytes().all(|byte| byte.is_ascii_digit())
+                && text.starts_with(entry.symbol)
+        })
         .max_by_key(|entry| entry.symbol.len())
         .map(|entry| {
             let rest = text.get(entry.symbol.len()..).unwrap_or("");
