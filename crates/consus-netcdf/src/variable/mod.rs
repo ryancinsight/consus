@@ -200,6 +200,40 @@ impl NetcdfVariable {
 
         Ok(())
     }
+
+    /// Parsed `units` attribute. Raw attributes stay available.
+    #[must_use]
+    pub fn unit(&self) -> Option<crate::cf::CfUnit> {
+        crate::cf::string_attr(&self.attributes, crate::cf::units_name())
+            .map(crate::cf::CfUnit::parse)
+    }
+
+    /// CF time coordinate, when `units` is `<time-unit> since <epoch>`.
+    ///
+    /// TODO(aequitas#248): the epoch is text. `duration` is the count as an
+    /// aequitas `Time`, not an instant.
+    #[must_use]
+    pub fn time_axis(&self) -> Option<crate::cf::CfTimeAxis> {
+        let units = crate::cf::string_attr(&self.attributes, crate::cf::units_name())?;
+        let calendar = crate::cf::string_attr(&self.attributes, crate::cf::calendar_name());
+        crate::cf::CfTimeAxis::parse(units, calendar)
+    }
+
+    /// `scale_factor` and `add_offset`, when either attribute is present.
+    ///
+    /// TODO(aequitas#248): `scale_factor` is a counts-to-quantity calibration.
+    #[must_use]
+    pub fn packing(&self) -> Option<crate::cf::Packing> {
+        let scale = crate::cf::float_attr(&self.attributes, crate::cf::scale_name());
+        let offset = crate::cf::float_attr(&self.attributes, crate::cf::offset_name());
+        if scale.is_none() && offset.is_none() {
+            return None;
+        }
+        Some(crate::cf::Packing {
+            scale_factor: scale.unwrap_or(1.0),
+            add_offset: offset.unwrap_or(0.0),
+        })
+    }
 }
 
 #[cfg(test)]

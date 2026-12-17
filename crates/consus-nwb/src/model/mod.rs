@@ -93,6 +93,9 @@ pub struct TimeSeries {
     /// Optional per-sample timestamps in seconds relative to the session
     /// reference frame.  Present when the HDF5 group contains a `timestamps`
     /// dataset.  Mutually exclusive with `starting_time` + `rate`.
+    ///
+    /// TODO(aequitas#248): these samples are time points offset from the
+    /// session epoch. They stay `Time` until horae `Instant` can name an epoch.
     #[cfg(feature = "alloc")]
     timestamps: Option<Vec<Time<f64>>>,
 

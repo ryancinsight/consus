@@ -1,6 +1,6 @@
 [package]
 name = "consus-netcdf"
-version.workspace = true
+version = "0.6.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -14,10 +14,12 @@ categories = ["science", "encoding", "filesystem", "no-std"]
 
 [features]
 default = ["std"]
-std = ["alloc", "consus-core/std", "consus-hdf5/std", "consus-io/std"]
+std = ["alloc", "consus-core/std", "consus-hdf5/std", "consus-io/std", "aequitas/std"]
 alloc = ["consus-core/alloc", "consus-hdf5/alloc", "consus-io/alloc"]
 
 [dependencies]
+aequitas = { version = "0.11.0", default-features = false }
+aequitas-runtime = { version = "0.4.0", default-features = false }
 consus-core = { workspace = true }
 consus-hdf5 = { workspace = true }
 consus-io = { workspace = true }

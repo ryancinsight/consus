@@ -44,7 +44,7 @@ consus-core = { path = "crates/consus-core", version = "0.5.0", default-features
 consus-hdf5 = { path = "crates/consus-hdf5", version = "0.6.2", default-features = false }
 consus-fits = { path = "crates/consus-fits", version = "0.5.0", default-features = false }
 consus-zarr = { path = "crates/consus-zarr", version = "0.6.0", default-features = false }
-consus-netcdf = { path = "crates/consus-netcdf", version = "0.5.0", default-features = false }
+consus-netcdf = { path = "crates/consus-netcdf", version = "0.6.0", default-features = false }
 consus-parquet = { path = "crates/consus-parquet", version = "0.5.0", default-features = false }
 consus-arrow = { path = "crates/consus-arrow", version = "0.5.0", default-features = false }
 consus-compression = { path = "crates/consus-compression", version = "0.5.0", default-features = false }
