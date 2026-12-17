@@ -93,6 +93,11 @@ impl DensityUnit {
         }
     }
 
+    /// Inch or centimetre. Aspect-only densities have no physical spacing.
+    pub(crate) const fn is_physical(self) -> bool {
+        matches!(self, Self::PerInch | Self::PerCentimetre)
+    }
+
     const fn length_scale(self) -> Option<f64> {
         match self {
             Self::AspectOnly => None,
@@ -130,6 +135,24 @@ impl PixelDensity {
             }
             (None, Some(_)) | (Some(_), None) => false,
         }
+    }
+
+    /// Whether `other` matches this JFIF density within half of one integer count.
+    ///
+    /// JFIF stores density as an integer word, so 72 dpi is often written as
+    /// 28 dots per centimetre. The allowance is half of one count of `self`,
+    /// converted to dots per metre with that unit's aequitas length. Both
+    /// sides must be physical.
+    pub(crate) fn within_half_count(self, other: Self) -> bool {
+        let (Some(jfif_metres), Some(other_metres)) =
+            (self.unit.length_scale(), other.unit.length_scale())
+        else {
+            return false;
+        };
+        let jfif = self.per_metre(jfif_metres);
+        let other = other.per_metre(other_metres);
+        let half_count = 0.5 / jfif_metres;
+        (jfif - other).abs() <= half_count
     }
 
     fn same_count(self, other: Self) -> bool {

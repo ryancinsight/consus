@@ -51,6 +51,94 @@ fn jfif_units_byte_must_be_zero_one_or_two() {
 }
 
 #[test]
+fn jfif_exif_density_disagrees_only_when_both_are_physical() {
+    // JFIF (unit, density) against EXIF (count per ResolutionUnit).
+    // Aspect-only values are skipped. 28 dots/cm is the integer form of 72 dpi.
+    let cases = [
+        (0_u8, 1_u16, 72_u32, 2_u16, true),
+        (0, 1, 72, 1, true),
+        (1, 72, 72, 2, true),
+        (1, 72, 300, 2, false),
+        (2, 28, 72, 2, true),
+    ];
+    for (jfif_unit, jfif_density, exif_count, exif_unit, accepts) in cases {
+        let bytes = jpeg_with_jfif_and_exif(jfif_unit, jfif_density, exif_count, exif_unit);
+        let decoded = decode(&bytes, limits());
+        assert_eq!(
+            decoded.is_ok(),
+            accepts,
+            "JFIF {jfif_unit}:{jfif_density} vs EXIF {exif_count} unit {exif_unit}: {decoded:?}"
+        );
+    }
+}
+
+fn jpeg_with_jfif_and_exif(
+    jfif_unit: u8,
+    jfif_density: u16,
+    exif_count: u32,
+    exif_unit: u16,
+) -> Vec<u8> {
+    let mut encoded = encode_gray(&[0; 64], 8, 8, 100).expect("valid grayscale image");
+    let jfif = encoded
+        .windows(5)
+        .position(|window| window == b"JFIF\0")
+        .expect("encoder writes a JFIF marker");
+    encoded[jfif + 7] = jfif_unit;
+    encoded[jfif + 8..jfif + 10].copy_from_slice(&jfif_density.to_be_bytes());
+    encoded[jfif + 10..jfif + 12].copy_from_slice(&jfif_density.to_be_bytes());
+    let marker = jfif - 4;
+    assert_eq!(&encoded[marker..marker + 2], &[0xff, 0xe0]);
+    let segment_len = usize::from(u16::from_be_bytes([
+        encoded[marker + 2],
+        encoded[marker + 3],
+    ]));
+    let segment_end = marker + 2 + segment_len;
+
+    let mut payload = Vec::from(&b"Exif\0\0"[..]);
+    payload.extend(square_exif(exif_count, exif_unit));
+    let mut app1 = vec![0xff, 0xe1];
+    let length = u16::try_from(payload.len() + 2).expect("APP1 length fits");
+    app1.extend_from_slice(&length.to_be_bytes());
+    app1.extend(payload);
+
+    let mut bytes = Vec::with_capacity(encoded.len() + app1.len());
+    bytes.extend_from_slice(&encoded[..segment_end]);
+    bytes.extend_from_slice(&app1);
+    bytes.extend_from_slice(&encoded[segment_end..]);
+    bytes
+}
+
+/// Little-endian TIFF whose only IFD stores equal X and Y resolutions.
+fn square_exif(count: u32, unit: u16) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"II");
+    bytes.extend_from_slice(&42_u16.to_le_bytes());
+    bytes.extend_from_slice(&8_u32.to_le_bytes());
+    bytes.extend_from_slice(&3_u16.to_le_bytes());
+    rational_entry(&mut bytes, 0x011a, 50);
+    rational_entry(&mut bytes, 0x011b, 58);
+    let mut unit_value = [0_u8; 4];
+    unit_value[..2].copy_from_slice(&unit.to_le_bytes());
+    bytes.extend_from_slice(&0x0128_u16.to_le_bytes());
+    bytes.extend_from_slice(&3_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&unit_value);
+    bytes.extend_from_slice(&0_u32.to_le_bytes());
+    bytes.extend_from_slice(&count.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&count.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes
+}
+
+fn rational_entry(bytes: &mut Vec<u8>, tag: u16, offset: u32) {
+    bytes.extend_from_slice(&tag.to_le_bytes());
+    bytes.extend_from_slice(&5_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&offset.to_le_bytes());
+}
+
+#[test]
 fn gray_encoder_validates_arguments_and_round_trips_extremes() {
     for sample in [0, 255] {
         let encoded = encode_gray(&[sample; 64], 8, 8, 100).expect("valid grayscale image");

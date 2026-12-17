@@ -39,7 +39,7 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
     let mut restart_interval = 0_usize;
     let mut scans = 0_usize;
     let mut orientation = Orientation::Normal;
-    let mut exif_density = None;
+    let mut exif_density: Option<PixelDensity> = None;
     let mut saw_exif = false;
     let mut jfif_density: Option<PixelDensity> = None;
     let mut saw_jfif = false;
@@ -55,8 +55,13 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
                     return Err(malformed());
                 }
                 let frame = frame.ok_or_else(malformed)?;
+                // Aspect-only densities carry no spacing, so they cannot
+                // disagree. A physical pair may differ by half of one JFIF
+                // integer count (72 dpi is routinely stored as 28 dots/cm).
                 if let (Some(jfif), Some(exif)) = (jfif_density, exif_density)
-                    && !jfif.agrees_with(exif)
+                    && jfif.unit.is_physical()
+                    && exif.unit.is_physical()
+                    && !jfif.within_half_count(exif)
                 {
                     return Err(unsupported());
                 }
