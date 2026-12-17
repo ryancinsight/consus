@@ -62,13 +62,14 @@ fn parses_scaling_keywords() {
     let header = parse_header_bytes(&bytes).unwrap();
     let descriptor = FitsImageDescriptor::from_header(&header).unwrap();
 
+    assert_eq!(descriptor.to_physical(4.0), 2.5 * 4.0 - 1.0);
     assert_eq!(descriptor.bitpix(), Bitpix::F32);
     assert_eq!(descriptor.logical_data_len().unwrap(), 16);
     assert_eq!(
         descriptor.scaling(),
         FitsImageScaling {
-            bscale: 2.5,
-            bzero: -1.0,
+            bscale: crate::unit::Bscale::new(2.5),
+            bzero: crate::unit::Bzero::new(-1.0),
             blank: Some(-999),
         }
     );
@@ -157,4 +158,73 @@ fn read_selection_supports_all_and_none_only() {
         .read_selection(&reader, &Selection::None, &mut buf)
         .unwrap();
     assert_eq!(read_none, 0);
+}
+
+#[test]
+fn bunit_parses_and_exposure_is_a_duration() {
+    use aequitas::systems::si::{quantities::Length, units::Kilometer};
+
+    let bytes = header_bytes(&[
+        "SIMPLE  =                    T",
+        "BITPIX  =                   16",
+        "NAXIS   =                    1",
+        "NAXIS1  =                    2",
+        "BSCALE  =                  1.0",
+        "BZERO   =              32768.0",
+        "BUNIT   = 'km      '",
+        "EXPTIME =                 12.5",
+        "DATE-OBS= '2020-01-01'",
+        "END",
+    ]);
+    let header = parse_header_bytes(&bytes).unwrap();
+    let descriptor = FitsImageDescriptor::from_header(&header).unwrap();
+
+    assert_eq!(descriptor.to_physical(-1.0), 32767.0);
+    let si = descriptor.to_si(1.0).expect("kilometre parses");
+    assert_eq!(
+        si.as_base().to_bits(),
+        Length::<f64>::from_unit::<Kilometer>(descriptor.to_physical(1.0))
+            .into_base()
+            .to_bits()
+    );
+    assert_eq!(
+        descriptor
+            .exposure_time()
+            .map(|time| time.in_unit::<aequitas::systems::si::units::Second>()),
+        Some(12.5)
+    );
+    assert_eq!(descriptor.observation_date(), Some("2020-01-01"));
+}
+
+#[test]
+fn informational_keywords_with_odd_values_do_not_reject_the_image() {
+    let cases: &[(&[&str], bool)] = &[
+        (&["BUNIT   ="], false),
+        (&["DATE-OBS="], false),
+        (&["EXPTIME ="], false),
+        (&["EXPTIME = 'unknown'"], false),
+        (&["BUNIT   =                    1"], false),
+        (&["BUNIT   = 'km      '", "EXPTIME =", "DATE-OBS="], true),
+    ];
+    for (extra, expect_kilometre) in cases {
+        let mut cards = vec![
+            "SIMPLE  =                    T",
+            "BITPIX  =                   16",
+            "NAXIS   =                    1",
+            "NAXIS1  =                    2",
+        ];
+        cards.extend_from_slice(extra);
+        cards.push("END");
+        let header = parse_header_bytes(&header_bytes(&cards)).unwrap();
+        let descriptor = FitsImageDescriptor::from_header(&header).unwrap_or_else(|error| {
+            panic!("informational keywords must not reject the HDU ({extra:?}): {error}")
+        });
+        assert_eq!(descriptor.axis_lengths(), &[2]);
+        assert!(descriptor.exposure_time().is_none(), "{extra:?}");
+        assert!(descriptor.observation_date().is_none(), "{extra:?}");
+        let parsed = descriptor
+            .bunit()
+            .is_some_and(|unit| unit.parsed().is_some());
+        assert_eq!(parsed, *expect_kilometre, "{extra:?}");
+    }
 }

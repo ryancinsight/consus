@@ -35,12 +35,6 @@
 //! - The crate remains `no_std`-compatible outside `alloc`-gated functionality.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-// FITS table/header readers take many column/layout parameters; wide signatures
-// are inherent to the format. Reviewed policy (see consus-hdf5 for rationale).
-#![expect(
-    clippy::too_many_arguments,
-    reason = "FITS table/header readers take many column/layout parameters; wide signatures are inherent to the format"
-)]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
@@ -56,6 +50,10 @@ pub mod datastructure;
 
 /// FITS Header/Data Unit descriptors and sequencing.
 pub mod hdu;
+
+/// FITS units and stored-to-physical scaling.
+#[cfg(feature = "alloc")]
+pub mod unit;
 
 /// FITS image metadata extraction and raw image access.
 #[cfg(feature = "alloc")]
@@ -114,3 +112,8 @@ pub use types::{
 };
 #[cfg(feature = "alloc")]
 pub use types::{binary_format_to_datatype, tform_to_datatype};
+#[cfg(feature = "alloc")]
+pub use unit::{
+    Bscale, ByteWidth, Bzero, ColumnOffset, FitsImageScaling, FitsScaling, FitsTableColumnParts,
+    FitsUnit, ParsedFitsUnit,
+};

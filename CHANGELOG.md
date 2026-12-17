@@ -12,6 +12,16 @@
   TODO(aequitas#248): `session_start_time` stays an ISO-8601 string because
   horae `Instant` has no calendar epoch, and conversion/offset calibration
   is not a counts-to-quantity map yet.
+- [minor] `consus-fits` 0.6.0 types FITS scaling. `Bscale` is an aequitas
+  dimensionless ratio and `Bzero` is an offset in the declared unit, so the
+  two cannot be swapped. `FitsTableColumn::new` is replaced by
+  `FitsTableColumn::from_parts` with named fields (`ByteWidth` and
+  `ColumnOffset` are distinct). `BUNIT` and `TUNITn` parse to an aequitas
+  unit when the grammar matches, and the original text is kept when it does
+  not. `to_physical` applies `BSCALE * stored + BZERO`. The umbrella crate
+  re-exports this API as `consus` 0.7.0. WCS keywords and `DATE-OBS` instants
+  stay untyped until aequitas provides affine positions and an epoch instant
+  (`aequitas#212`, `aequitas#248`).
 
 ### Added
 

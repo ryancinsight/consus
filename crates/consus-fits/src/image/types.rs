@@ -1,48 +1,17 @@
 #[cfg(feature = "alloc")]
-use alloc::vec::Vec;
+use alloc::{boxed::Box, string::String, vec::Vec};
 
+use aequitas::systems::si::{quantities::Time, units::Second};
+use aequitas_runtime::RuntimeQuantity;
 use consus_core::{Error, Result, Selection, Shape};
 use consus_io::ReadAt;
 
 use crate::datastructure::FitsDataSpan;
 use crate::header::{FitsHeader, HeaderValue};
 use crate::types::Bitpix;
+use crate::unit::{Bscale, Bzero, FitsUnit};
 
-/// Parsed FITS image scaling metadata.
-///
-/// Physical values are derived from stored array values by:
-/// `physical = BSCALE * stored + BZERO`
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FitsImageScaling {
-    /// Multiplicative scale factor.
-    pub bscale: f64,
-    /// Additive zero-point offset.
-    pub bzero: f64,
-    /// Optional integer blank sentinel for undefined pixels.
-    pub blank: Option<i64>,
-}
-
-impl FitsImageScaling {
-    /// Canonical identity scaling.
-    pub const fn identity() -> Self {
-        Self {
-            bscale: 1.0,
-            bzero: 0.0,
-            blank: None,
-        }
-    }
-
-    /// Return whether the scaling is the FITS identity transform.
-    pub fn is_identity(self) -> bool {
-        self.bscale == 1.0 && self.bzero == 0.0 && self.blank.is_none()
-    }
-}
-
-impl Default for FitsImageScaling {
-    fn default() -> Self {
-        Self::identity()
-    }
-}
+pub use crate::unit::FitsImageScaling;
 
 /// Random-groups metadata for legacy FITS image payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +41,23 @@ pub struct FitsImageDescriptor {
     axis_lengths: Vec<usize>,
     scaling: FitsImageScaling,
     random_groups: Option<FitsRandomGroups>,
+    /// `BUNIT`, `EXPTIME`, and `DATE-OBS`, on the heap so the HDU payload enum
+    /// does not carry a runtime dimension inline.
+    provenance: Option<Box<ImageProvenance>>,
+}
+
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, PartialEq)]
+struct ImageProvenance {
+    /// `BUNIT`, parsed when it is an aequitas unit expression.
+    bunit: FitsUnit,
+    /// `EXPTIME` in seconds. A duration, not an instant.
+    exposure: Option<Time<f64>>,
+    /// `DATE-OBS` text.
+    ///
+    /// TODO(aequitas#248): this is an epoch instant. horae `Instant` has no
+    /// calendar epoch, so the card is not converted.
+    date_obs: Option<String>,
 }
 
 #[cfg(feature = "alloc")]
@@ -90,6 +76,7 @@ impl FitsImageDescriptor {
             axis_lengths,
             scaling,
             random_groups,
+            provenance: None,
         }
     }
 
@@ -119,14 +106,31 @@ impl FitsImageDescriptor {
         }
 
         let scaling = FitsImageScaling {
-            bscale: parse_optional_real(header, "BSCALE")?.unwrap_or(1.0),
-            bzero: parse_optional_real(header, "BZERO")?.unwrap_or(0.0),
+            bscale: Bscale::new(parse_optional_real(header, "BSCALE")?.unwrap_or(1.0)),
+            bzero: Bzero::new(parse_optional_real(header, "BZERO")?.unwrap_or(0.0)),
             blank: parse_optional_integer(header, "BLANK")?,
         };
+        // BUNIT and EXPTIME are informational. A missing card, an undefined
+        // value, or a value of the wrong type does not reject the HDU.
+        let bunit = match informational_string(header, "BUNIT") {
+            Some(text) => FitsUnit::parse(text),
+            None => FitsUnit::absent(),
+        };
+        let exposure = informational_real(header, "EXPTIME").map(Time::from_unit::<Second>);
+        // TODO(aequitas#248): DATE-OBS is an epoch instant, not a duration.
+        let date_obs = informational_string(header, "DATE-OBS").map(String::from);
 
         let random_groups = parse_random_groups(header, rank, &axis_lengths)?;
 
-        Ok(Self::new(bitpix, axis_lengths, scaling, random_groups))
+        let mut descriptor = Self::new(bitpix, axis_lengths, scaling, random_groups);
+        if !matches!(bunit, FitsUnit::Absent) || exposure.is_some() || date_obs.is_some() {
+            descriptor.provenance = Some(Box::new(ImageProvenance {
+                bunit,
+                exposure,
+                date_obs,
+            }));
+        }
+        Ok(descriptor)
     }
 
     /// Return the stored FITS element representation.
@@ -152,6 +156,43 @@ impl FitsImageDescriptor {
     /// Return the scaling metadata.
     pub const fn scaling(&self) -> FitsImageScaling {
         self.scaling
+    }
+
+    /// `BUNIT`, or absent when the keyword was not present.
+    #[must_use]
+    pub fn bunit(&self) -> Option<&FitsUnit> {
+        self.provenance.as_ref().map(|provenance| &provenance.bunit)
+    }
+
+    /// `EXPTIME` as an aequitas duration in seconds.
+    #[must_use]
+    pub fn exposure_time(&self) -> Option<Time<f64>> {
+        self.provenance
+            .as_ref()
+            .and_then(|provenance| provenance.exposure)
+    }
+
+    /// `DATE-OBS` text.
+    ///
+    /// TODO(aequitas#248): not a horae `Instant` until epoch instants exist.
+    #[must_use]
+    pub fn observation_date(&self) -> Option<&str> {
+        self.provenance
+            .as_ref()
+            .and_then(|provenance| provenance.date_obs.as_deref())
+    }
+
+    /// `BSCALE * stored + BZERO` in the declared unit.
+    #[must_use]
+    pub const fn to_physical(&self, stored: f64) -> f64 {
+        self.scaling.to_physical(stored)
+    }
+
+    /// The physical value as a coherent-SI quantity when `BUNIT` parsed.
+    #[must_use]
+    pub fn to_si(&self, stored: f64) -> Option<RuntimeQuantity<f64>> {
+        self.bunit()
+            .and_then(|unit| unit.si_quantity(self.to_physical(stored)))
     }
 
     /// Return the random-groups metadata, if present.
@@ -306,6 +347,34 @@ pub(super) fn parse_optional_integer(header: &FitsHeader, keyword: &str) -> Resu
         Some(HeaderValue::Integer(value)) => value.to_i64().map(Some),
         Some(_) => invalid_format("FITS image keyword must contain an integer value"),
         None => invalid_format("FITS image keyword is missing a value"),
+    }
+}
+
+/// String keyword that may be absent, undefined, or the wrong type.
+#[cfg(feature = "alloc")]
+fn informational_string<'a>(header: &'a FitsHeader, keyword: &str) -> Option<&'a str> {
+    let card = header.get_standard(keyword)?;
+    match card.value() {
+        Some(HeaderValue::String(value)) => {
+            let text = value.as_str().trim();
+            if text.is_empty() {
+                None
+            } else {
+                Some(value.as_str())
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Numeric keyword that may be absent, undefined, or the wrong type.
+#[cfg(feature = "alloc")]
+fn informational_real(header: &FitsHeader, keyword: &str) -> Option<f64> {
+    let card = header.get_standard(keyword)?;
+    match card.value() {
+        Some(HeaderValue::Integer(value)) => value.to_i64().ok().map(|number| number as f64),
+        Some(HeaderValue::Real(value)) => value.to_f64().ok(),
+        _ => None,
     }
 }
 
