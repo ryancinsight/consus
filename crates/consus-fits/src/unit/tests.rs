@@ -116,6 +116,23 @@ fn day_alias_uses_the_aequitas_day() {
 }
 
 #[test]
+fn run_together_fits_units_stay_unparsed() {
+    // FITS 4.0 §4.3 multiplies only with whitespace, `*` or `.`.
+    // `a` is the Julian year in FITS Table 28, not the are.
+    for text in [
+        "mag", "mas", "a", "m2s-2", "yr", "Jy", "ct", "pix", "pc", "erg/s",
+    ] {
+        let unit = FitsUnit::parse(text);
+        assert!(
+            unit.parsed().is_none(),
+            "{text} must stay unparsed, got a quantity"
+        );
+        assert!(unit.si_quantity(1.0).is_none(), "{text}");
+        assert_eq!(unit.source(), Some(text), "{text}");
+    }
+}
+
+#[test]
 fn unparsed_text_is_preserved_and_has_no_si_quantity() {
     let unit = FitsUnit::parse("not a unit");
     assert_eq!(unit.source(), Some("not a unit"));

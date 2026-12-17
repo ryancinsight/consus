@@ -1,10 +1,12 @@
 //! FITS 4.0 §4.3 / UDUNITS product parser.
 //!
 //! A token is an aequitas unit symbol (longest match) and an optional integer
-//! exponent (`s-1`, `m2`, `m**2`, `m^2`). Products are separated by
-//! whitespace, `*`, `.`, or juxtaposition. One `/` divides the numerator
-//! from the denominator. A string that is itself an aequitas symbol
-//! (`m/s`, `kg/m²`) is that unit, not a split product.
+//! exponent (`s-1`, `m2`, `m**2`, `m^2`). A product of several factors is
+//! accepted only when the factors are separated by whitespace, `*` or `.`
+//! (FITS 4.0 §4.3). Run-together letters such as `mag` or `mas` are not
+//! split into symbols. One `/` divides the numerator from the denominator.
+//! A string that is itself an aequitas symbol (`m/s`, `kg/m²`) is that unit,
+//! not a split product. Text that does not match stays unparsed.
 
 use super::catalog::{CatalogEntry, catalog};
 use crate::unit::{FitsUnit, ParsedFitsUnit};
@@ -54,15 +56,34 @@ fn parse_product(text: &str, entries: &[CatalogEntry]) -> Option<Accumulator> {
         return None;
     }
     let mut accumulated = Accumulator::dimensionless();
-    let mut factors = 0_u32;
-    while !rest.is_empty() {
+    loop {
         let (entry, after_symbol) = match_longest(rest, entries)?;
         let (exponent, after_exponent) = parse_exponent(after_symbol)?;
         accumulated.incorporate(entry, exponent)?;
-        factors = factors.checked_add(1)?;
-        rest = skip_separator(after_exponent);
+        if after_exponent.trim().is_empty() {
+            break;
+        }
+        // FITS multiplies with an explicit separator. A following letter is
+        // another spelling, not another factor (`mag` is not metre·are·gram).
+        if !has_explicit_separator(after_exponent) {
+            return None;
+        }
+        let next = skip_separator(after_exponent);
+        if next.is_empty() {
+            return None;
+        }
+        rest = next;
     }
-    (factors > 0).then_some(accumulated)
+    Some(accumulated)
+}
+
+/// Whitespace, `*`, `.`, or `·` between factors.
+fn has_explicit_separator(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.len() != text.len()
+        || trimmed.starts_with('*')
+        || trimmed.starts_with('.')
+        || trimmed.starts_with('·')
 }
 
 fn match_longest<'a>(

@@ -110,13 +110,15 @@ impl FitsImageDescriptor {
             bzero: Bzero::new(parse_optional_real(header, "BZERO")?.unwrap_or(0.0)),
             blank: parse_optional_integer(header, "BLANK")?,
         };
-        let bunit = match parse_optional_string(header, "BUNIT")? {
+        // BUNIT and EXPTIME are informational. A missing card, an undefined
+        // value, or a value of the wrong type does not reject the HDU.
+        let bunit = match informational_string(header, "BUNIT") {
             Some(text) => FitsUnit::parse(text),
             None => FitsUnit::absent(),
         };
-        let exposure = parse_optional_real(header, "EXPTIME")?.map(Time::from_unit::<Second>);
+        let exposure = informational_real(header, "EXPTIME").map(Time::from_unit::<Second>);
         // TODO(aequitas#248): DATE-OBS is an epoch instant, not a duration.
-        let date_obs = parse_optional_string(header, "DATE-OBS")?.map(String::from);
+        let date_obs = informational_string(header, "DATE-OBS").map(String::from);
 
         let random_groups = parse_random_groups(header, rank, &axis_lengths)?;
 
@@ -348,18 +350,31 @@ pub(super) fn parse_optional_integer(header: &FitsHeader, keyword: &str) -> Resu
     }
 }
 
+/// String keyword that may be absent, undefined, or the wrong type.
 #[cfg(feature = "alloc")]
-pub(super) fn parse_optional_string<'a>(
-    header: &'a FitsHeader,
-    keyword: &str,
-) -> Result<Option<&'a str>> {
-    let Some(card) = header.get_standard(keyword) else {
-        return Ok(None);
-    };
+fn informational_string<'a>(header: &'a FitsHeader, keyword: &str) -> Option<&'a str> {
+    let card = header.get_standard(keyword)?;
     match card.value() {
-        Some(HeaderValue::String(value)) => Ok(Some(value.as_str())),
-        Some(_) => invalid_format("FITS image keyword must contain a string value"),
-        None => invalid_format("FITS image keyword is missing a value"),
+        Some(HeaderValue::String(value)) => {
+            let text = value.as_str().trim();
+            if text.is_empty() {
+                None
+            } else {
+                Some(value.as_str())
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Numeric keyword that may be absent, undefined, or the wrong type.
+#[cfg(feature = "alloc")]
+fn informational_real(header: &FitsHeader, keyword: &str) -> Option<f64> {
+    let card = header.get_standard(keyword)?;
+    match card.value() {
+        Some(HeaderValue::Integer(value)) => value.to_i64().ok().map(|number| number as f64),
+        Some(HeaderValue::Real(value)) => value.to_f64().ok(),
+        _ => None,
     }
 }
 

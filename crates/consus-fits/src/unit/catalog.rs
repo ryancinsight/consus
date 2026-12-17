@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use aequitas::systems::si::{
     dimensions,
     units::{
-        Ampere, Angstrom, Arcminute, Arcsecond, Are, AstronomicalUnit, Bar, Becquerel, Candela,
+        Ampere, Angstrom, Arcminute, Arcsecond, AstronomicalUnit, Bar, Becquerel, Candela,
         Centimeter, Coulomb, Day, Degree, ElectronVolt, Farad, Gram, Gray, Hectare, Hertz, Hour,
         Inch, Joule, Kelvin, Kilogram, KilogramPerSquareMeter, Kilohertz, Kilometer, Kilopascal,
         Liter, Megahertz, Megapascal, Meter, MeterPerSecond, Millimeter, Millisecond, Minute, Mole,
@@ -62,7 +62,8 @@ pub(super) fn catalog() -> Vec<CatalogEntry> {
     let degree = push::<dimensions::Angle, Degree>(&mut entries);
     let arcminute = push::<dimensions::Angle, Arcminute>(&mut entries);
     let arcsecond = push::<dimensions::Angle, Arcsecond>(&mut entries);
-    push::<dimensions::Area, Are>(&mut entries);
+    // FITS 4.0 Table 28 uses `a` for the Julian year, not the are. The are's
+    // symbol is that same letter, so it is omitted. `ha` (hectare) stays.
     push::<dimensions::Area, Hectare>(&mut entries);
     push::<dimensions::Volume, Liter>(&mut entries);
     push::<dimensions::Mass, Gram>(&mut entries);
