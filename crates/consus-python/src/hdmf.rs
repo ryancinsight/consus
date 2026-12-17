@@ -6,7 +6,9 @@
 //! - [`read_dynamic_table_bytes`] — top-level function to open an HDF5
 //!   file and extract the root DynamicTable in one call.
 
-use consus_hdmf::{ColumnData, DynamicTable, HdmfFile, HdmfFileBuilder};
+use consus_hdmf::{
+    ColumnData, ColumnDescription, ColumnName, DynamicTable, HdmfFile, HdmfFileBuilder, VectorIndex,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::Mutex;
@@ -307,9 +309,14 @@ impl PyHdmfFileBuilder {
         let mut b = HdmfFileBuilder::new(self.name.clone(), self.description.clone());
         for (name, desc, data, index) in columns {
             if let Some(idx) = index {
-                b = b.add_ragged_column(name, desc, data, idx);
+                b = b.add_ragged_column(
+                    ColumnName::new(name),
+                    ColumnDescription::new(desc),
+                    data,
+                    VectorIndex::new(idx),
+                );
             } else {
-                b = b.add_column(name, desc, data);
+                b = b.add_column(ColumnName::new(name), ColumnDescription::new(desc), data);
             }
         }
         py.detach(|| b.finish().map_err(to_py))

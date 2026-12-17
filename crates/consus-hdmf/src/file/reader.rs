@@ -9,7 +9,9 @@ use crate::storage::{
     detect_column_data, read_i64_dataset, read_string_array_attr_any, read_string_attr_any,
     read_u64_dataset,
 };
-use crate::table::{Column, DynamicTable};
+use crate::table::{
+    Column, ColumnDescription, ColumnName, ColumnUnit, DynamicTable, RowId, VectorIndex,
+};
 
 /// Reader for an HDMF DynamicTable stored as the root object of an HDF5 file.
 ///
@@ -73,8 +75,11 @@ impl<'a> HdmfFile<'a> {
             read_string_array_attr_any(&attrs, "colnames", &self.hdf5).unwrap_or_default();
 
         // Row IDs
-        let id: Vec<i64> = match self.hdf5.open_path("id") {
-            Ok(addr) => read_i64_dataset(&self.hdf5, addr)?,
+        let id: Vec<RowId> = match self.hdf5.open_path("id") {
+            Ok(addr) => read_i64_dataset(&self.hdf5, addr)?
+                .into_iter()
+                .map(RowId::new)
+                .collect(),
             Err(_) => vec![],
         };
 
@@ -85,18 +90,23 @@ impl<'a> HdmfFile<'a> {
             let col_attrs = self.hdf5.attributes_at(col_addr)?;
             let col_description =
                 read_string_attr_any(&col_attrs, "description", &self.hdf5).unwrap_or_default();
+            let unit_attr = read_string_attr_any(&col_attrs, "unit", &self.hdf5).ok();
+            let unit = unit_attr
+                .as_deref()
+                .and_then(ColumnUnit::parse)
+                .or_else(|| ColumnUnit::from_description(&col_description));
 
             let data = detect_column_data(&self.hdf5, col_addr)?;
 
             // Look for a VectorIndex companion: `{name}_index`
             let index_path = format!("{}_index", col_name);
-            let index: Option<Vec<u64>> = match self.hdf5.open_path(&index_path) {
+            let index: Option<VectorIndex> = match self.hdf5.open_path(&index_path) {
                 Ok(idx_addr) => {
                     let idx_attrs = self.hdf5.attributes_at(idx_addr)?;
                     let idx_dt = read_string_attr_any(&idx_attrs, "data_type", &self.hdf5)
                         .unwrap_or_default();
                     if idx_dt == TYPE_VECTOR_INDEX {
-                        Some(read_u64_dataset(&self.hdf5, idx_addr)?)
+                        Some(VectorIndex::new(read_u64_dataset(&self.hdf5, idx_addr)?))
                     } else {
                         None
                     }
@@ -105,10 +115,11 @@ impl<'a> HdmfFile<'a> {
             };
 
             columns.push(Column {
-                name: col_name.clone(),
-                description: col_description,
+                name: ColumnName::new(col_name.clone()),
+                description: ColumnDescription::new(col_description),
                 data,
                 index,
+                unit,
             });
         }
 

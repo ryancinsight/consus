@@ -1,6 +1,8 @@
 //! Integration tests for consus-hdmf: roundtrip, multi-column, ragged, Python-compat.
 
-use consus_hdmf::{ColumnData, HdmfFile, HdmfFileBuilder};
+use consus_hdmf::{
+    ColumnData, ColumnDescription, ColumnName, ColumnUnit, HdmfFile, HdmfFileBuilder, VectorIndex,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -8,10 +10,14 @@ use consus_hdmf::{ColumnData, HdmfFile, HdmfFileBuilder};
 
 fn build_basic_table() -> Vec<u8> {
     HdmfFileBuilder::new("test_table", "a test table")
-        .add_column("x", "x values", ColumnData::F64(vec![1.0, 2.0, 3.0]))
         .add_column(
-            "y",
-            "y labels",
+            ColumnName::new("x"),
+            ColumnDescription::new("x values"),
+            ColumnData::F64(vec![1.0, 2.0, 3.0]),
+        )
+        .add_column(
+            ColumnName::new("y"),
+            ColumnDescription::new("y labels"),
             ColumnData::Str(vec![
                 String::from("a"),
                 String::from("bb"),
@@ -19,12 +25,20 @@ fn build_basic_table() -> Vec<u8> {
             ]),
         )
         .add_column(
-            "flag",
-            "boolean flags",
+            ColumnName::new("flag"),
+            ColumnDescription::new("boolean flags"),
             ColumnData::Bool(vec![true, false, true]),
         )
-        .add_column("idx", "integer index", ColumnData::I64(vec![10, 20, 30]))
-        .add_column("uid", "uint values", ColumnData::U64(vec![100, 200, 300]))
+        .add_column(
+            ColumnName::new("idx"),
+            ColumnDescription::new("integer index"),
+            ColumnData::I64(vec![10, 20, 30]),
+        )
+        .add_column(
+            ColumnName::new("uid"),
+            ColumnDescription::new("uint values"),
+            ColumnData::U64(vec![100, 200, 300]),
+        )
         .finish()
         .expect("build_basic_table failed")
 }
@@ -41,7 +55,10 @@ fn roundtrip_basic_table() {
 
     assert_eq!(table.description, "a test table");
     assert_eq!(table.colnames, &["x", "y", "flag", "idx", "uid"]);
-    assert_eq!(table.id, &[0i64, 1, 2]);
+    assert_eq!(
+        table.id.iter().map(|id| id.get()).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
     assert_eq!(table.columns.len(), 5);
 
     // x — f64
@@ -104,11 +121,42 @@ fn roundtrip_empty_table() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn time_column_round_trips_as_aequitas_seconds() {
+    use aequitas::systems::si::{quantities::Time, units::Second};
+
+    let bytes = HdmfFileBuilder::new("trials", "trial metadata")
+        .add_column(
+            ColumnName::new("start_time"),
+            ColumnDescription::new("trial onset (s)"),
+            ColumnData::F64(vec![0.0, 1.0]),
+        )
+        .unit(ColumnUnit::Time)
+        .finish()
+        .expect("finish");
+    let table = HdmfFile::open(&bytes)
+        .expect("open")
+        .read_table()
+        .expect("read");
+    let times = table.columns[0].times().expect("seconds");
+    assert_eq!(
+        times
+            .iter()
+            .map(|time| time.in_unit::<Second>())
+            .collect::<Vec<_>>(),
+        vec![0.0, 1.0]
+    );
+    assert_eq!(
+        Time::<f64>::from_unit::<Second>(1.0).into_base().to_bits(),
+        times[1].into_base().to_bits()
+    );
+}
+
+#[test]
 fn roundtrip_single_row() {
     let bytes = HdmfFileBuilder::new("single", "one row")
         .add_column(
-            "val",
-            "a value",
+            ColumnName::new("val"),
+            ColumnDescription::new("a value"),
             ColumnData::F64(vec![core::f64::consts::PI]),
         )
         .finish()
@@ -116,7 +164,7 @@ fn roundtrip_single_row() {
 
     let file = HdmfFile::open(&bytes).expect("open failed");
     let table = file.read_table().expect("read_table failed");
-    assert_eq!(table.id, &[0i64]);
+    assert_eq!(table.id[0].get(), 0);
     match &table.columns[0].data {
         ColumnData::F64(v) => {
             assert!((v[0] - core::f64::consts::PI).abs() < 1e-12);
@@ -134,10 +182,15 @@ fn roundtrip_ragged_column() {
     // 3 rows with variable-length groups: [1,2], [3,4,5], [6]
     let flat_data = ColumnData::I64(vec![1, 2, 3, 4, 5, 6]);
     // cumulative end indices
-    let index = vec![2u64, 5, 6];
+    let index = VectorIndex::new(vec![2u64, 5, 6]);
 
     let bytes = HdmfFileBuilder::new("ragged_table", "ragged test")
-        .add_ragged_column("events", "event ids per row", flat_data, index.clone())
+        .add_ragged_column(
+            ColumnName::new("events"),
+            ColumnDescription::new("event ids per row"),
+            flat_data,
+            index.clone(),
+        )
         .finish()
         .expect("finish failed");
 

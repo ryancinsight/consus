@@ -29,6 +29,12 @@
   in dots per metre using aequitas inch and centimetre scales, and allows
   half of one JFIF integer count. An aspect-only density is not a disagreement.
   TODO(aequitas#212): there is still no length-per-pixel quantity.
+- [minor] `consus-hdmf` 0.6.0. `add_column` and `add_ragged_column` take
+  `ColumnName` and `ColumnDescription`. Ragged indexes are `VectorIndex`
+  and row ids are `RowId`. A column may carry `ColumnUnit`, written as an
+  HDF5 `unit` attribute and read back into aequitas `Time`, `Frequency`,
+  `Length`, `ElectricalImpedance`, or `ElectricPotential`.
+  TODO(aequitas#212): electrode positions are still plain lengths.
 
 ### Added
 

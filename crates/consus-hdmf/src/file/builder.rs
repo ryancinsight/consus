@@ -10,7 +10,7 @@ use super::{
     HDMF_COMMON_NS, TYPE_DYNAMIC_TABLE, TYPE_ELEMENT_IDENTIFIERS, TYPE_VECTOR_DATA,
     TYPE_VECTOR_INDEX,
 };
-use crate::table::ColumnData;
+use crate::table::{ColumnData, ColumnDescription, ColumnName, ColumnUnit, VectorIndex};
 
 // ---------------------------------------------------------------------------
 // UUID generation (deterministic, no external deps)
@@ -94,11 +94,20 @@ fn float64_le() -> Datatype {
 /// ## Example
 ///
 /// ```no_run
-/// use consus_hdmf::{ColumnData, HdmfFileBuilder};
+/// use consus_hdmf::{ColumnData, ColumnDescription, ColumnName, ColumnUnit, HdmfFileBuilder};
 ///
 /// let bytes = HdmfFileBuilder::new("trials", "trial metadata")
-///     .add_column("start_time", "trial onset (s)", ColumnData::F64(vec![0.0, 1.0]))
-///     .add_column("correct", "whether trial was correct", ColumnData::Bool(vec![true, false]))
+///     .add_column(
+///         ColumnName::new("start_time"),
+///         ColumnDescription::new("trial onset (s)"),
+///         ColumnData::F64(vec![0.0, 1.0]),
+///     )
+///     .unit(ColumnUnit::Time)
+///     .add_column(
+///         ColumnName::new("correct"),
+///         ColumnDescription::new("whether trial was correct"),
+///         ColumnData::Bool(vec![true, false]),
+///     )
 ///     .finish()
 ///     .unwrap();
 /// ```
@@ -106,8 +115,16 @@ fn float64_le() -> Datatype {
 pub struct HdmfFileBuilder {
     name: String,
     description: String,
-    /// (name, description, data, cumulative_index)
-    columns: Vec<(String, String, ColumnData, Option<Vec<u64>>)>,
+    columns: Vec<PendingColumn>,
+}
+
+#[cfg(feature = "alloc")]
+struct PendingColumn {
+    name: ColumnName,
+    description: ColumnDescription,
+    data: ColumnData,
+    index: Option<VectorIndex>,
+    unit: Option<ColumnUnit>,
 }
 
 #[cfg(feature = "alloc")]
@@ -137,12 +154,28 @@ impl HdmfFileBuilder {
     /// Consumes and returns `self` to allow method chaining.
     pub fn add_column(
         mut self,
-        name: impl Into<String>,
-        description: impl Into<String>,
+        name: ColumnName,
+        description: ColumnDescription,
         data: ColumnData,
     ) -> Self {
-        self.columns
-            .push((name.into(), description.into(), data, None));
+        self.columns.push(PendingColumn {
+            name,
+            description,
+            data,
+            index: None,
+            unit: None,
+        });
+        self
+    }
+
+    /// Set the unit of the column most recently added.
+    ///
+    /// The unit is written as an HDF5 `unit` attribute.
+    #[must_use]
+    pub fn unit(mut self, unit: ColumnUnit) -> Self {
+        if let Some(column) = self.columns.last_mut() {
+            column.unit = Some(unit);
+        }
         self
     }
 
@@ -152,13 +185,18 @@ impl HdmfFileBuilder {
     /// the exclusive end position in `data` for that row.
     pub fn add_ragged_column(
         mut self,
-        name: impl Into<String>,
-        description: impl Into<String>,
+        name: ColumnName,
+        description: ColumnDescription,
         data: ColumnData,
-        index: Vec<u64>,
+        index: VectorIndex,
     ) -> Self {
-        self.columns
-            .push((name.into(), description.into(), data, Some(index)));
+        self.columns.push(PendingColumn {
+            name,
+            description,
+            data,
+            index: Some(index),
+            unit: None,
+        });
         self
     }
 
@@ -176,7 +214,7 @@ impl HdmfFileBuilder {
         let n_rows: usize = self
             .columns
             .first()
-            .map(|(_, _, data, _)| data.len())
+            .map(|column| column.data.len())
             .unwrap_or(0);
 
         // --- id dataset (ElementIdentifiers) ---
@@ -204,33 +242,46 @@ impl HdmfFileBuilder {
 
         // --- column datasets ---
         let mut col_counter: u32 = 1;
-        for (col_name, col_desc, col_data, col_index) in &self.columns {
+        for column in &self.columns {
+            let col_name = &column.name;
+            let col_desc = &column.description;
+            let col_data = &column.data;
+            let col_index = &column.index;
+            let col_unit = &column.unit;
             let (dtype, raw_bytes, shape) = encode_column_data(col_data)?;
             let col_uuid = make_object_id(col_counter);
             col_counter += 1;
 
             let (vd_dt, vd_raw) = fixed_string_bytes(TYPE_VECTOR_DATA);
             let (ns_dt, ns_raw) = fixed_string_bytes(HDMF_COMMON_NS);
-            let (desc_dt, desc_raw) = fixed_string_bytes(col_desc);
+            let (desc_dt, desc_raw) = fixed_string_bytes(col_desc.as_str());
+            let (unit_dt, unit_raw) = col_unit
+                .map(|unit| fixed_string_bytes(unit.attribute()))
+                .unzip();
             let (oid_dt, oid_raw) = fixed_string_bytes(&col_uuid);
 
+            let mut attributes = vec![
+                ("data_type", &vd_dt, &scalar, vd_raw.as_slice()),
+                ("namespace", &ns_dt, &scalar, ns_raw.as_slice()),
+                ("description", &desc_dt, &scalar, desc_raw.as_slice()),
+                ("object_id", &oid_dt, &scalar, oid_raw.as_slice()),
+            ];
+            if let (Some(unit), Some(unit_dt), Some(unit_raw)) = (col_unit, &unit_dt, &unit_raw) {
+                let _ = unit;
+                attributes.push(("unit", unit_dt, &scalar, unit_raw.as_slice()));
+            }
             hdf5.add_dataset_with_attributes(
-                col_name,
+                col_name.as_str(),
                 &dtype,
                 &shape,
                 &raw_bytes,
                 &dcpl,
-                &[
-                    ("data_type", &vd_dt, &scalar, &vd_raw),
-                    ("namespace", &ns_dt, &scalar, &ns_raw),
-                    ("description", &desc_dt, &scalar, &desc_raw),
-                    ("object_id", &oid_dt, &scalar, &oid_raw),
-                ],
+                &attributes,
             )?;
 
             // --- VectorIndex (ragged column) ---
             if let Some(index) = col_index {
-                let idx_name = format!("{}_index", col_name);
+                let idx_name = format!("{}_index", col_name.as_str());
                 let idx_uuid = make_object_id(col_counter);
                 col_counter += 1;
 
@@ -238,7 +289,7 @@ impl HdmfFileBuilder {
                 let idx_raw: Vec<u8> = index.iter().flat_map(|v| v.to_le_bytes()).collect();
                 let idx_shape = Shape::fixed(&[index.len()]);
 
-                let idx_desc_str = format!("Index for VectorData '{}'", col_name);
+                let idx_desc_str = format!("Index for VectorData '{}'", col_name.as_str());
                 let (vi_dt, vi_raw) = fixed_string_bytes(TYPE_VECTOR_INDEX);
                 let (vi_ns_dt, vi_ns_raw) = fixed_string_bytes(HDMF_COMMON_NS);
                 let (vi_desc_dt, vi_desc_raw) = fixed_string_bytes(&idx_desc_str);
@@ -261,7 +312,11 @@ impl HdmfFileBuilder {
         }
 
         // --- root group attributes ---
-        let colnames: Vec<String> = self.columns.iter().map(|(n, _, _, _)| n.clone()).collect();
+        let colnames: Vec<String> = self
+            .columns
+            .iter()
+            .map(|column| column.name.as_str().to_owned())
+            .collect();
         let table_uuid = make_object_id(col_counter);
 
         let (dt_dt, dt_raw) = fixed_string_bytes(TYPE_DYNAMIC_TABLE);
