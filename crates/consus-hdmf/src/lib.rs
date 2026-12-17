@@ -20,11 +20,21 @@
 //! ## Example — write then read
 //!
 //! ```no_run
-//! use consus_hdmf::{DynamicTable, Column, ColumnData, HdmfFileBuilder, HdmfFile};
+//! use consus_hdmf::{
+//!     Column, ColumnData, ColumnDescription, ColumnName, DynamicTable, HdmfFile, HdmfFileBuilder,
+//! };
 //!
 //! let bytes = HdmfFileBuilder::new("my_table", "example")
-//!     .add_column("x", "x values", ColumnData::F64(vec![1.0, 2.0, 3.0]))
-//!     .add_column("y", "y values", ColumnData::I64(vec![4, 5, 6]))
+//!     .add_column(
+//!         ColumnName::new("x"),
+//!         ColumnDescription::new("x values"),
+//!         ColumnData::F64(vec![1.0, 2.0, 3.0]),
+//!     )
+//!     .add_column(
+//!         ColumnName::new("y"),
+//!         ColumnDescription::new("y values"),
+//!         ColumnData::I64(vec![4, 5, 6]),
+//!     )
 //!     .finish()
 //!     .unwrap();
 //!
@@ -53,7 +63,9 @@ pub mod file;
 mod storage;
 
 #[cfg(feature = "alloc")]
-pub use table::{Column, ColumnData, DynamicTable};
+pub use table::{
+    Column, ColumnData, ColumnDescription, ColumnName, ColumnUnit, DynamicTable, RowId, VectorIndex,
+};
 
 #[cfg(feature = "alloc")]
 pub use file::{HdmfFile, HdmfFileBuilder};

@@ -6,7 +6,10 @@
 //! - [`read_dynamic_table_bytes`] — top-level function to open an HDF5
 //!   file and extract the root DynamicTable in one call.
 
-use consus_hdmf::{ColumnData, DynamicTable, HdmfFile, HdmfFileBuilder};
+use consus_hdmf::{
+    ColumnData, ColumnDescription, ColumnName, DynamicTable, HdmfFile, HdmfFileBuilder, RowId,
+    VectorIndex,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::Mutex;
@@ -54,7 +57,7 @@ impl PyDynamicTable {
     /// Row identifier array (`ElementIdentifiers` in HDMF terms).
     #[getter]
     fn id(&self) -> Vec<i64> {
-        self.inner.id.clone()
+        self.inner.id.iter().copied().map(RowId::get).collect()
     }
 
     /// Number of rows in the table.
@@ -65,7 +68,11 @@ impl PyDynamicTable {
 
     /// All column names in order.
     fn column_names(&self) -> Vec<String> {
-        self.inner.columns.iter().map(|c| c.name.clone()).collect()
+        self.inner
+            .columns
+            .iter()
+            .map(|column| column.name.as_str().to_owned())
+            .collect()
     }
 
     /// Return the named column as a list of `float`.
@@ -130,7 +137,7 @@ impl PyDynamicTable {
     /// Return the cumulative VectorIndex for a ragged column, or `None`.
     fn get_column_index(&self, name: &str) -> PyResult<Option<Vec<u64>>> {
         let col = find_col(&self.inner, name)?;
-        Ok(col.index.clone())
+        Ok(col.index.as_ref().map(|index| index.as_slice().to_vec()))
     }
 
     fn __repr__(&self) -> String {
@@ -307,9 +314,14 @@ impl PyHdmfFileBuilder {
         let mut b = HdmfFileBuilder::new(self.name.clone(), self.description.clone());
         for (name, desc, data, index) in columns {
             if let Some(idx) = index {
-                b = b.add_ragged_column(name, desc, data, idx);
+                b = b.add_ragged_column(
+                    ColumnName::new(name),
+                    ColumnDescription::new(desc),
+                    data,
+                    VectorIndex::new(idx),
+                );
             } else {
-                b = b.add_column(name, desc, data);
+                b = b.add_column(ColumnName::new(name), ColumnDescription::new(desc), data);
             }
         }
         py.detach(|| b.finish().map_err(to_py))
