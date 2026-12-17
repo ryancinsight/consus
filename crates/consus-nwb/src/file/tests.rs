@@ -195,12 +195,23 @@ fn time_series_reads_data_and_timestamps() {
     let ts = nwb.time_series("ts").unwrap();
     assert_eq!(ts.name(), "ts");
     assert_eq!(ts.data(), &[1.0, 2.0, 3.0]);
-    assert_eq!(ts.timestamps(), Some([0.0, 0.1, 0.2].as_slice()));
+    assert_eq!(
+        ts.timestamps_seconds().as_deref(),
+        Some(&[0.0, 0.1, 0.2][..])
+    );
 }
 
 #[test]
 fn time_series_validates_length_invariant() {
-    let ts = TimeSeries::from_parts("bad", vec![1.0, 2.0], Some(vec![0.0]), None, None);
+    let ts = TimeSeries::from_parts(
+        "bad",
+        vec![1.0, 2.0],
+        Some(vec![aequitas::systems::si::quantities::Time::from_unit::<
+            aequitas::systems::si::units::Second,
+        >(0.0)]),
+        None,
+        None,
+    );
     let err = ts.validate().unwrap_err();
     assert!(matches!(err, consus_core::Error::InvalidFormat { .. }));
 }
@@ -217,7 +228,7 @@ fn time_series_missing_group_returns_not_found() {
 fn time_series_name_derived_from_last_path_component() {
     let mut builder =
         NwbFileBuilder::new("2.7.0", "id", "desc", "2023-01-01T00:00:00+00:00").unwrap();
-    let ts = TimeSeries::with_timestamps("my_ts", vec![1.0], vec![0.0]);
+    let ts = TimeSeries::with_timestamps_seconds("my_ts", vec![1.0], vec![0.0]);
     builder.write_time_series(&ts).unwrap();
     let bytes = builder.finish().unwrap();
     let nwb = NwbFile::open(&bytes).unwrap();
@@ -297,8 +308,8 @@ fn time_series_reads_starting_time_and_rate_from_dataset() {
     let bytes = builder.finish().unwrap();
     let nwb = NwbFile::open(&bytes).unwrap();
     let ts = nwb.time_series("rate_ts").unwrap();
-    assert_eq!(ts.starting_time(), Some(0.5));
-    assert_eq!(ts.rate(), Some(2.0));
+    assert_eq!(ts.starting_time_seconds(), Some(0.5));
+    assert_eq!(ts.rate_hertz(), Some(2.0));
 }
 
 #[test]
@@ -306,7 +317,7 @@ fn time_series_with_timestamps_does_not_read_starting_time() {
     let bytes = make_nwb_with_timeseries("id", "ts", &[1.0, 2.0], &[0.0, 0.1]);
     let nwb = NwbFile::open(&bytes).unwrap();
     let ts = nwb.time_series("ts").unwrap();
-    assert_eq!(ts.timestamps(), Some([0.0, 0.1].as_slice()));
+    assert_eq!(ts.timestamps_seconds().as_deref(), Some(&[0.0, 0.1][..]));
     assert!(ts.starting_time().is_none());
     assert!(ts.rate().is_none());
 }

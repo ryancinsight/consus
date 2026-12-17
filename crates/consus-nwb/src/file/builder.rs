@@ -126,8 +126,11 @@ impl NwbFileBuilder {
 
         if ts.has_timestamps() {
             let timestamps = ts.timestamps().expect("has_timestamps guarantees Some");
-            let ts_raw: alloc::vec::Vec<u8> =
-                timestamps.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let ts_raw: alloc::vec::Vec<u8> = timestamps
+                .iter()
+                .map(|time| time.in_unit::<aequitas::systems::si::units::Second>())
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
             let ts_shape = Shape::fixed(&[timestamps.len()]);
 
             self.hdf5.add_group_with_attributes(
@@ -153,11 +156,10 @@ impl NwbFileBuilder {
                 ],
             )?;
         } else {
-            let starting_time = ts.starting_time().unwrap_or(0.0);
+            let starting_time = ts.starting_time_seconds().unwrap_or(0.0);
             let rate = ts
-                .rate()
-                .expect("validate_time_series_for_write guarantees rate is Some")
-                as f32;
+                .rate_hertz()
+                .expect("validate_time_series_for_write guarantees rate is Some");
             let st_raw = starting_time.to_le_bytes().to_vec();
             let rate_raw = rate.to_le_bytes().to_vec();
             let f32_dt = f32_le_datatype();

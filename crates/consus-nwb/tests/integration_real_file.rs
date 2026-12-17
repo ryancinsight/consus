@@ -116,7 +116,7 @@ fn real_file_nwb_v2_7_fixture_verification() {
     for (i, (&got, &exp)) in d1.iter().zip(expected_data.iter()).enumerate() {
         assert!(near(got, exp), "ts1.data[{i}]: got {got}, expected {exp}");
     }
-    let ts1_ts = ts1.timestamps().expect("ts1 must have timestamps");
+    let ts1_ts = ts1.timestamps_seconds().expect("ts1 must have timestamps");
     assert_eq!(ts1_ts.len(), 5, "ts1 timestamps length must be 5");
     let expected_ts = [0.0_f64, 0.1, 0.2, 0.3, 0.4];
     for (i, (&got, &exp)) in ts1_ts.iter().zip(expected_ts.iter()).enumerate() {
@@ -145,9 +145,11 @@ fn real_file_nwb_v2_7_fixture_verification() {
     assert!(ts2.timestamps().is_none(), "ts2 must not have timestamps");
 
     // ── 7. TimeSeries — starting_time + rate ─────────────────────────────
-    let st = ts2.starting_time().expect("ts2 must have starting_time");
+    let st = ts2
+        .starting_time_seconds()
+        .expect("ts2 must have starting_time");
     assert!(near(st, 5.0), "starting_time: got {st}, expected 5.0");
-    let rate = ts2.rate().expect("ts2 must have rate");
+    let rate = f64::from(ts2.rate_hertz().expect("ts2 must have rate"));
     // np.float32(1000.0) → stored as f32, read back as f64; exact at this value
     assert!(near(rate, 1000.0), "rate: got {rate}, expected 1000.0");
 

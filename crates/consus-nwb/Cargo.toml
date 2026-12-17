@@ -1,6 +1,6 @@
 [package]
 name = "consus-nwb"
-version.workspace = true
+version = "0.6.0"
 edition = "2021"
 description = "Neurodata Without Borders (NWB) read/write support for Consus"
 homepage.workspace = true
@@ -12,10 +12,11 @@ repository = "https://github.com/ryancinsight/consus"
 
 [features]
 default = ["std"]
-std    = ["alloc", "consus-core/std", "consus-hdf5/std", "consus-io/std"]
+std    = ["alloc", "consus-core/std", "consus-hdf5/std", "consus-io/std", "aequitas/std"]
 alloc  = ["consus-core/alloc", "consus-io/alloc", "consus-hdf5/alloc"]
 
 [dependencies]
+aequitas = { version = "0.11.0", default-features = false }
 consus-core = { workspace = true }
 consus-hdf5 = { workspace = true }
 consus-io   = { workspace = true }
