@@ -41,6 +41,12 @@
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec::Vec};
 
+#[cfg(feature = "alloc")]
+use aequitas::systems::si::{
+    quantities::{Frequency, Time},
+    units::{Hertz, Second},
+};
+
 use consus_core::Result;
 
 /// Canonical representation of an NWB 2.x `TimeSeries` neurodata type.
@@ -60,7 +66,7 @@ use consus_core::Result;
 /// # #[cfg(feature = "alloc")] {
 /// use consus_nwb::model::TimeSeries;
 ///
-/// let ts = TimeSeries::with_timestamps(
+/// let ts = TimeSeries::with_timestamps_seconds(
 ///     "lick_times",
 ///     vec![0.5, 1.0, 1.3, 2.1],
 ///     vec![0.5, 1.0, 1.3, 2.1],
@@ -88,16 +94,19 @@ pub struct TimeSeries {
     /// reference frame.  Present when the HDF5 group contains a `timestamps`
     /// dataset.  Mutually exclusive with `starting_time` + `rate`.
     #[cfg(feature = "alloc")]
-    timestamps: Option<Vec<f64>>,
+    timestamps: Option<Vec<Time<f64>>>,
 
-    /// Optional start time of the first sample in seconds relative to the
-    /// session reference frame.  Present when the HDF5 group contains a
-    /// `starting_time` dataset or attribute and no `timestamps` dataset.
-    starting_time: Option<f64>,
+    /// Optional start time of the first sample, a duration from the session
+    /// reference. Present when the HDF5 group contains a `starting_time`
+    /// dataset and no `timestamps` dataset.
+    ///
+    /// TODO(aequitas#248): `session_start_time` is an epoch instant. horae
+    /// `Instant` has no calendar, so that field stays an ISO-8601 string.
+    starting_time: Option<Time<f64>>,
 
-    /// Optional uniform sampling rate in Hz.  Present when the HDF5 group
-    /// stores a `rate` attribute on the `starting_time` dataset.
-    rate: Option<f64>,
+    /// Optional uniform sampling rate. The NWB schema stores `rate` as
+    /// float32. Present on the `starting_time` dataset.
+    rate: Option<Frequency<f32>>,
 }
 
 #[cfg(feature = "alloc")]
@@ -113,7 +122,11 @@ impl TimeSeries {
     /// `starting_time` and `rate` are set to `None` because the timestamp
     /// representation is canonical when explicit timestamps are present.
     #[must_use]
-    pub fn with_timestamps(name: impl Into<String>, data: Vec<f64>, timestamps: Vec<f64>) -> Self {
+    pub fn with_timestamps(
+        name: impl Into<String>,
+        data: Vec<f64>,
+        timestamps: Vec<Time<f64>>,
+    ) -> Self {
         Self {
             name: name.into(),
             data,
@@ -121,6 +134,24 @@ impl TimeSeries {
             starting_time: None,
             rate: None,
         }
+    }
+
+    /// `with_timestamps` from second-valued samples. Each sample is
+    /// `Time::from_unit::<Second>`, so the numeric seconds are unchanged.
+    #[must_use]
+    pub fn with_timestamps_seconds(
+        name: impl Into<String>,
+        data: Vec<f64>,
+        timestamps_seconds: Vec<f64>,
+    ) -> Self {
+        Self::with_timestamps(
+            name,
+            data,
+            timestamps_seconds
+                .into_iter()
+                .map(Time::from_unit::<Second>)
+                .collect(),
+        )
     }
 
     /// Construct a `TimeSeries` with a uniform sampling rate representation.
@@ -135,11 +166,19 @@ impl TimeSeries {
     /// - `starting_time`  — time of the first sample in seconds
     /// - `rate`           — sampling rate in Hz (must be > 0.0 for valid NWB)
     #[must_use]
+    /// ```compile_fail
+    /// use aequitas::systems::si::{quantities::{Frequency, Time}, units::{Hertz, Second}};
+    /// use consus_nwb::model::TimeSeries;
+    /// let start = Time::from_unit::<Second>(5.0);
+    /// let rate = Frequency::from_unit::<Hertz>(1000.0_f32);
+    /// // starting time and rate are different quantities
+    /// let _ts = TimeSeries::with_rate("ts", vec![1.0], rate, start);
+    /// ```
     pub fn with_rate(
         name: impl Into<String>,
         data: Vec<f64>,
-        starting_time: f64,
-        rate: f64,
+        starting_time: Time<f64>,
+        rate: Frequency<f32>,
     ) -> Self {
         Self {
             name: name.into(),
@@ -175,9 +214,9 @@ impl TimeSeries {
     pub fn from_parts(
         name: impl Into<String>,
         data: Vec<f64>,
-        timestamps: Option<Vec<f64>>,
-        starting_time: Option<f64>,
-        rate: Option<f64>,
+        timestamps: Option<Vec<Time<f64>>>,
+        starting_time: Option<Time<f64>>,
+        rate: Option<Frequency<f32>>,
     ) -> Self {
         Self {
             name: name.into(),
@@ -216,24 +255,40 @@ impl TimeSeries {
     ///
     /// Returns `None` when the file uses a uniform sampling rate instead.
     #[must_use]
-    pub fn timestamps(&self) -> Option<&[f64]> {
+    pub fn timestamps(&self) -> Option<&[Time<f64>]> {
         self.timestamps.as_deref()
     }
 
-    /// Return the optional start time of the first sample in seconds.
-    ///
-    /// Present only when the file uses a uniform sampling rate representation.
+    /// Timestamps in seconds, the HDF5 numeric values.
     #[must_use]
-    pub fn starting_time(&self) -> Option<f64> {
+    pub fn timestamps_seconds(&self) -> Option<Vec<f64>> {
+        self.timestamps
+            .as_ref()
+            .map(|times| times.iter().map(|time| time.in_unit::<Second>()).collect())
+    }
+
+    /// Return the optional start time of the first sample.
+    #[must_use]
+    pub const fn starting_time(&self) -> Option<Time<f64>> {
         self.starting_time
     }
 
-    /// Return the optional sampling rate in Hz.
-    ///
-    /// Present only when the file uses a uniform sampling rate representation.
+    /// Start time in seconds.
     #[must_use]
-    pub fn rate(&self) -> Option<f64> {
+    pub fn starting_time_seconds(&self) -> Option<f64> {
+        self.starting_time.map(|time| time.in_unit::<Second>())
+    }
+
+    /// Return the optional sampling rate.
+    #[must_use]
+    pub const fn rate(&self) -> Option<Frequency<f32>> {
         self.rate
+    }
+
+    /// Sampling rate in hertz, the float32 schema value.
+    #[must_use]
+    pub fn rate_hertz(&self) -> Option<f32> {
+        self.rate.map(|rate| rate.in_unit::<Hertz>())
     }
 
     /// Returns `true` when the timing representation uses explicit timestamps.
@@ -281,44 +336,58 @@ mod tests {
 
     #[test]
     fn with_timestamps_stores_name_data_and_timestamps() {
-        let ts = TimeSeries::with_timestamps("lick", vec![0.1, 0.2, 0.3], vec![1.0, 2.0, 3.0]);
+        let ts =
+            TimeSeries::with_timestamps_seconds("lick", vec![0.1, 0.2, 0.3], vec![1.0, 2.0, 3.0]);
         assert_eq!(ts.name(), "lick");
         assert_eq!(ts.data(), &[0.1f64, 0.2, 0.3]);
-        assert_eq!(ts.timestamps(), Some([1.0f64, 2.0, 3.0].as_slice()));
+        assert_eq!(
+            ts.timestamps_seconds().as_deref(),
+            Some(&[1.0, 2.0, 3.0][..])
+        );
         assert!(ts.starting_time().is_none());
         assert!(ts.rate().is_none());
     }
 
     #[test]
     fn with_timestamps_len_matches_data_len() {
-        let ts = TimeSeries::with_timestamps("t", vec![1.0, 2.0], vec![0.0, 0.1]);
+        let ts = TimeSeries::with_timestamps_seconds("t", vec![1.0, 2.0], vec![0.0, 0.1]);
         assert_eq!(ts.len(), 2);
         assert!(!ts.is_empty());
     }
 
     #[test]
     fn with_timestamps_empty_data_and_empty_timestamps() {
-        let ts = TimeSeries::with_timestamps("empty", vec![], vec![]);
+        let ts = TimeSeries::with_timestamps_seconds("empty", vec![], vec![]);
         assert!(ts.is_empty());
         assert_eq!(ts.len(), 0);
-        assert_eq!(ts.timestamps(), Some([].as_slice()));
+        assert_eq!(ts.timestamps_seconds().as_deref(), Some(&[][..]));
     }
 
     // ── with_rate ─────────────────────────────────────────────────────────
 
     #[test]
     fn with_rate_stores_name_data_starting_time_and_rate() {
-        let ts = TimeSeries::with_rate("lfp", vec![0.0, 1.0, -1.0], 0.0, 1000.0);
+        let ts = TimeSeries::with_rate(
+            "lfp",
+            vec![0.0, 1.0, -1.0],
+            Time::from_unit::<Second>(0.0),
+            Frequency::from_unit::<Hertz>(1000.0),
+        );
         assert_eq!(ts.name(), "lfp");
         assert_eq!(ts.data(), &[0.0f64, 1.0, -1.0]);
-        assert_eq!(ts.starting_time(), Some(0.0f64));
-        assert_eq!(ts.rate(), Some(1000.0f64));
+        assert_eq!(ts.starting_time_seconds(), Some(0.0));
+        assert_eq!(ts.rate_hertz(), Some(1000.0));
         assert!(ts.timestamps().is_none());
     }
 
     #[test]
     fn with_rate_has_rate_returns_true() {
-        let ts = TimeSeries::with_rate("s", vec![1.0], 0.0, 30_000.0);
+        let ts = TimeSeries::with_rate(
+            "s",
+            vec![1.0],
+            Time::from_unit::<Second>(0.0),
+            Frequency::from_unit::<Hertz>(30_000.0),
+        );
         assert!(ts.has_rate());
         assert!(!ts.has_timestamps());
     }
@@ -339,10 +408,19 @@ mod tests {
 
     #[test]
     fn from_parts_roundtrips_all_fields() {
-        let ts = TimeSeries::from_parts("fp", vec![0.5, -0.5], Some(vec![0.0, 0.001]), None, None);
+        let ts = TimeSeries::from_parts(
+            "fp",
+            vec![0.5, -0.5],
+            Some(vec![
+                Time::from_unit::<Second>(0.0),
+                Time::from_unit::<Second>(0.001),
+            ]),
+            None,
+            None,
+        );
         assert_eq!(ts.name(), "fp");
         assert_eq!(ts.data(), &[0.5f64, -0.5]);
-        assert_eq!(ts.timestamps(), Some([0.0f64, 0.001].as_slice()));
+        assert_eq!(ts.timestamps_seconds().as_deref(), Some(&[0.0, 0.001][..]));
         assert!(ts.starting_time().is_none());
         assert!(ts.rate().is_none());
     }
@@ -351,13 +429,18 @@ mod tests {
 
     #[test]
     fn validate_ok_when_timestamps_len_matches_data_len() {
-        let ts = TimeSeries::with_timestamps("v", vec![1.0, 2.0], vec![0.0, 0.1]);
+        let ts = TimeSeries::with_timestamps_seconds("v", vec![1.0, 2.0], vec![0.0, 0.1]);
         ts.validate().unwrap();
     }
 
     #[test]
     fn validate_ok_when_no_timestamps() {
-        let ts = TimeSeries::with_rate("v", vec![1.0, 2.0], 0.0, 100.0);
+        let ts = TimeSeries::with_rate(
+            "v",
+            vec![1.0, 2.0],
+            Time::from_unit::<Second>(0.0),
+            Frequency::from_unit::<Hertz>(100.0),
+        );
         ts.validate().unwrap();
     }
 
@@ -366,7 +449,10 @@ mod tests {
         let ts = TimeSeries::from_parts(
             "bad",
             vec![1.0, 2.0, 3.0],
-            Some(vec![0.0, 0.1]), // only 2 timestamps for 3 data points
+            Some(vec![
+                Time::from_unit::<Second>(0.0),
+                Time::from_unit::<Second>(0.1),
+            ]),
             None,
             None,
         );
@@ -390,15 +476,15 @@ mod tests {
 
     #[test]
     fn clone_produces_equal_independent_copy() {
-        let original = TimeSeries::with_timestamps("c", vec![1.0], vec![0.5]);
+        let original = TimeSeries::with_timestamps_seconds("c", vec![1.0], vec![0.5]);
         let cloned = original.clone();
         assert_eq!(original, cloned);
     }
 
     #[test]
     fn equality_fails_on_differing_data() {
-        let a = TimeSeries::with_timestamps("t", vec![1.0], vec![0.0]);
-        let b = TimeSeries::with_timestamps("t", vec![2.0], vec![0.0]);
+        let a = TimeSeries::with_timestamps_seconds("t", vec![1.0], vec![0.0]);
+        let b = TimeSeries::with_timestamps_seconds("t", vec![2.0], vec![0.0]);
         assert_ne!(a, b);
     }
 

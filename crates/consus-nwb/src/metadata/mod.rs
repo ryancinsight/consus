@@ -58,6 +58,9 @@ pub struct NwbSessionMetadata {
     session_description: String,
 
     /// ISO 8601 session start timestamp (maps to `session_start_time`).
+    ///
+    /// TODO(aequitas#248): this is an epoch instant. horae `Instant` has no
+    /// calendar, so it is not an aequitas `Time`.
     #[cfg(feature = "alloc")]
     session_start_time: String,
 }

@@ -38,7 +38,7 @@ description = "Pure-Rust, no_std-compatible, memory-safe hierarchical and array-
 apollo-dctdst-core = { version = "0.18.0", git = "https://github.com/ryancinsight/apollo" }
 # Internal crates
 consus-mat = { path = "crates/consus-mat", version = "0.5.0", default-features = false }
-consus-nwb = { path = "crates/consus-nwb", version = "0.5.0", default-features = false }
+consus-nwb = { path = "crates/consus-nwb", version = "0.6.0", default-features = false }
 consus-hdmf = { path = "crates/consus-hdmf", version = "0.5.0", default-features = false }
 consus-core = { path = "crates/consus-core", version = "0.5.0", default-features = false }
 consus-hdf5 = { path = "crates/consus-hdf5", version = "0.6.2", default-features = false }

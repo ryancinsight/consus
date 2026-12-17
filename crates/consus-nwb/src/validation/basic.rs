@@ -90,7 +90,7 @@ pub fn validate_time_series_for_write(ts: &crate::model::TimeSeries) -> Result<(
             ),
         });
     }
-    if let Some(rate) = ts.rate() {
+    if let Some(rate) = ts.rate_hertz() {
         if rate <= 0.0 {
             return Err(Error::InvalidFormat {
                 message: alloc::format!(
@@ -182,6 +182,24 @@ fn all_digits(b: &[u8]) -> bool {
 
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
+    fn timed(
+        name: &str,
+        data: alloc::vec::Vec<f64>,
+        start: f64,
+        hz: f32,
+    ) -> crate::model::TimeSeries {
+        use aequitas::systems::si::{
+            quantities::{Frequency, Time},
+            units::{Hertz, Second},
+        };
+        crate::model::TimeSeries::with_rate(
+            name,
+            data,
+            Time::from_unit::<Second>(start),
+            Frequency::from_unit::<Hertz>(hz),
+        )
+    }
+
     use super::*;
 
     // ── Helpers ───────────────────────────────────────────────────────────
@@ -401,7 +419,7 @@ mod tests {
     #[test]
     fn validate_for_write_ok_with_timestamps() {
         // Theorem: a TimeSeries with explicit timestamps passes validation.
-        let ts = crate::model::TimeSeries::with_timestamps(
+        let ts = crate::model::TimeSeries::with_timestamps_seconds(
             "t",
             alloc::vec![1.0, 2.0],
             alloc::vec![0.0, 0.1],
@@ -412,8 +430,7 @@ mod tests {
     #[test]
     fn validate_for_write_ok_with_rate() {
         // Theorem: a TimeSeries with a positive rate passes validation.
-        let ts =
-            crate::model::TimeSeries::with_rate("t", alloc::vec![1.0, 2.0], 0.0_f64, 1000.0_f64);
+        let ts = timed("t", alloc::vec![1.0, 2.0], 0.0, 1000.0);
         validate_time_series_for_write(&ts).unwrap();
     }
 
@@ -436,7 +453,7 @@ mod tests {
     #[test]
     fn validate_for_write_rejects_zero_rate() {
         // Theorem: rate = 0.0 is physically invalid.
-        let ts = crate::model::TimeSeries::with_rate("zero_r", alloc::vec![1.0], 0.0_f64, 0.0_f64);
+        let ts = timed("zero_r", alloc::vec![1.0], 0.0, 0.0);
         let err = validate_time_series_for_write(&ts).unwrap_err();
         match err {
             Error::InvalidFormat { ref message } => {
@@ -456,7 +473,7 @@ mod tests {
     #[test]
     fn validate_for_write_rejects_negative_rate() {
         // Theorem: negative rate is physically invalid.
-        let ts = crate::model::TimeSeries::with_rate("neg_r", alloc::vec![0.5], 0.0_f64, -1.0_f64);
+        let ts = timed("neg_r", alloc::vec![0.5], 0.0, -1.0);
         let err = validate_time_series_for_write(&ts).unwrap_err();
         assert!(
             matches!(err, Error::InvalidFormat { .. }),
@@ -468,8 +485,7 @@ mod tests {
     #[test]
     fn validate_for_write_rejects_negative_inf_rate() {
         // Theorem: -inf rate is rejected by rate <= 0.0 check.
-        let ts =
-            crate::model::TimeSeries::with_rate("inf_r", alloc::vec![], 0.0_f64, f64::NEG_INFINITY);
+        let ts = timed("inf_r", alloc::vec![], 0.0, f32::NEG_INFINITY);
         let err = validate_time_series_for_write(&ts).unwrap_err();
         assert!(matches!(err, Error::InvalidFormat { .. }));
     }
@@ -477,12 +493,7 @@ mod tests {
     #[test]
     fn validate_for_write_accepts_very_small_positive_rate() {
         // Theorem: any strictly positive rate is accepted, including near-zero.
-        let ts = crate::model::TimeSeries::with_rate(
-            "tiny_r",
-            alloc::vec![],
-            0.0_f64,
-            f64::MIN_POSITIVE,
-        );
+        let ts = timed("tiny_r", alloc::vec![], 0.0, f32::MIN_POSITIVE);
         validate_time_series_for_write(&ts).unwrap();
     }
 

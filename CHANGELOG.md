@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- [minor] `consus-nwb` 0.6.0. `TimeSeries` timestamps and `starting_time`
+  are aequitas `Time<f64>`. `rate` is `Frequency<f32>`, the NWB float32
+  schema value, so it cannot be swapped with the start time. HDF5 still
+  stores seconds as f64 and rate as f32. `with_timestamps_seconds`,
+  `starting_time_seconds`, and `rate_hertz` expose those numbers.
+  TODO(aequitas#248): `session_start_time` stays an ISO-8601 string because
+  horae `Instant` has no calendar epoch, and conversion/offset calibration
+  is not a counts-to-quantity map yet.
+
 ### Added
 
 - [minor] `codec::flate::MAX_DEFLATE_EXPANSION` (1032): the most output one

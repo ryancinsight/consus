@@ -100,9 +100,26 @@ impl<'a> NwbFile<'a> {
         Ok(TimeSeries::from_parts(
             name,
             data,
-            timestamps,
-            starting_time,
-            rate,
+            timestamps.map(|values| {
+                values
+                    .into_iter()
+                    .map(
+                        aequitas::systems::si::quantities::Time::from_unit::<
+                            aequitas::systems::si::units::Second,
+                        >,
+                    )
+                    .collect()
+            }),
+            starting_time.map(
+                aequitas::systems::si::quantities::Time::from_unit::<
+                    aequitas::systems::si::units::Second,
+                >,
+            ),
+            rate.map(|hertz| {
+                aequitas::systems::si::quantities::Frequency::from_unit::<
+                    aequitas::systems::si::units::Hertz,
+                >(hertz as f32)
+            }),
         ))
     }
 
