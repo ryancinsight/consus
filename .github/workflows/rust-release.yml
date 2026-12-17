@@ -76,5 +76,5 @@ jobs:
         "consus-core":"0.5.0","consus-fits":"0.5.0",
         "consus-hdmf":"0.5.0","consus-io":"0.5.0","consus-mat":"0.5.0",
         "consus-netcdf":"0.5.0","consus-npy":"0.5.0","consus-nwb":"0.5.0",
-        "consus-onnx":"0.5.0","consus-parquet":"0.5.0","consus-raster":"0.5.0",
+        "consus-onnx":"0.5.0","consus-parquet":"0.5.0","consus-raster":"0.5.1",
         "consus-zip":"0.5.0"}
