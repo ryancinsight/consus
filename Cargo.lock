@@ -489,8 +489,9 @@ dependencies = [
 
 [[package]]
 name = "consus-raster"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
+ "aequitas",
  "apollo-dctdst-core",
  "jpeg-encoder",
  "proptest",

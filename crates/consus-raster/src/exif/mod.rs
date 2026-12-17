@@ -7,12 +7,15 @@
 //! its declared extent and JPEG boundary markers are validated, but the nested
 //! image is not decoded.
 
+mod geometry;
 mod orientation;
 mod parser;
 mod tiff;
 
+pub use geometry::{Coord, DensityUnit, Extent, PixelDensity, Rational};
 pub use orientation::Orientation;
 pub use parser::parse;
+pub(crate) use parser::parse_presentation;
 
 #[cfg(test)]
 mod tests;

@@ -27,6 +27,30 @@ fn from_hex(encoded: &str) -> Vec<u8> {
 }
 
 #[test]
+fn jfif_units_byte_must_be_zero_one_or_two() {
+    let encoded = encode_gray(&[0; 64], 8, 8, 100).expect("valid grayscale image");
+    let jfif = encoded
+        .windows(5)
+        .position(|window| window == b"JFIF\0")
+        .expect("encoder writes a JFIF marker");
+    let units_at = jfif + 7;
+    for unit in [0_u8, 1, 2] {
+        let mut bytes = encoded.clone();
+        bytes[units_at] = unit;
+        assert!(decode(&bytes, limits()).is_ok(), "unit {unit}");
+    }
+    for unit in [9_u8, 255] {
+        let mut bytes = encoded.clone();
+        bytes[units_at] = unit;
+        assert_eq!(
+            decode(&bytes, limits()).map(|_| ()).unwrap_err().kind(),
+            DecodeErrorKind::Unsupported,
+            "unit {unit}"
+        );
+    }
+}
+
+#[test]
 fn gray_encoder_validates_arguments_and_round_trips_extremes() {
     for sample in [0, 255] {
         let encoded = encode_gray(&[sample; 64], 8, 8, 100).expect("valid grayscale image");

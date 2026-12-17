@@ -22,6 +22,12 @@
   re-exports this API as `consus` 0.7.0. WCS keywords and `DATE-OBS` instants
   stay untyped until aequitas provides affine positions and an epoch instant
   (`aequitas#212`, `aequitas#248`).
+- [minor] `consus-raster` 0.6.0. `Orientation::source_coordinate` takes
+  `Extent { width, height }` and `Coord { x, y }`. JFIF APP0 units bytes
+  other than 0, 1, and 2 are rejected. EXIF and JFIF densities are
+  `PixelDensity` values and are compared in metres per pixel using aequitas
+  inch and centimetre scales when both name a physical unit.
+  TODO(aequitas#212): there is still no length-per-pixel quantity.
 
 ### Added
 
