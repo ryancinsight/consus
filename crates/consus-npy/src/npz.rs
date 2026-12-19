@@ -6,13 +6,10 @@ use consus_zip::{Method, ZipReader, ZipWriter};
 
 use crate::{NpyArray, NpyElement, Result, read_npy, write_npy};
 
-/// The archive member that holds array `name`: NumPy appends `.npy`.
+/// The archive member that holds array `name`: NumPy always appends `.npy`,
+/// even when `name` itself ends in `.npy` (key `x.npy` lives in `x.npy.npy`).
 fn member_name(name: &str) -> String {
-    if name.ends_with(".npy") {
-        name.to_owned()
-    } else {
-        format!("{name}.npy")
-    }
+    format!("{name}.npy")
 }
 
 /// Typed NPZ archive reader.
@@ -92,10 +89,35 @@ mod tests {
             let a = reader.by_name::<i64>("a").unwrap();
             assert_eq!(a.shape(), [2, 3]);
             assert_eq!(a.values(), [0, 1, 2, 3, 4, 5]);
-            let b = reader.by_name::<f64>("b.npy").unwrap();
+            let b = reader.by_name::<f64>("b").unwrap();
             assert_eq!(b.shape(), [2]);
             assert_eq!(b.values(), [1.5, -2.0]);
         }
+    }
+
+    #[test]
+    fn array_names_ending_in_npy_are_suffixed_like_numpy() {
+        let array = NpyArray::new([2], [4_i64, 5]).unwrap();
+        let mut writer = NpzWriter::new(Cursor::new(Vec::new()));
+        writer.add_array("x.npy", &array).unwrap();
+        writer.add_array("y", &array).unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+
+        // NumPy stores member `x.npy.npy` for key `x.npy` and `y.npy` for key `y`.
+        let zip = consus_zip::ZipReader::new(Cursor::new(bytes.clone())).unwrap();
+        let mut names: Vec<_> = zip.entries().iter().map(|e| e.name().to_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["x.npy.npy", "y.npy"]);
+
+        let mut reader = NpzReader::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(reader.by_name::<i64>("x.npy").unwrap(), array);
+        assert_eq!(reader.by_name::<i64>("y").unwrap(), array);
+        // Lookup uses the exact NumPy key, never the lenient member alias.
+        let err = reader.by_name::<i64>("x").unwrap_err();
+        assert!(
+            matches!(&err, crate::Error::Zip(consus_zip::Error::MissingEntry { name }) if name == "x.npy"),
+            "{err:?}"
+        );
     }
 
     #[test]
