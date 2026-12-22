@@ -260,6 +260,30 @@ pub fn read_uint_be(buf: &[u8], width: usize) -> u64 {
     }
 }
 
+/// Writes an unsigned integer of `width` bytes (`0..=8`) with `byte_order`.
+///
+/// This is the fallible inverse of [`read_uint_width`]. A zero-width field
+/// accepts only zero. Returns `None`, leaving the buffer unchanged, when the
+/// width exceeds eight bytes, the buffer is too short, or the value does not
+/// fit. Bytes beyond the selected field are never written.
+#[inline]
+pub fn write_uint_width(
+    buf: &mut [u8],
+    width: usize,
+    value: u64,
+    byte_order: ByteOrder,
+) -> Option<()> {
+    if width > 8 || (width < 8 && value >> (width * 8) != 0) {
+        return None;
+    }
+    let out = buf.get_mut(..width)?;
+    match byte_order {
+        ByteOrder::LittleEndian => out.copy_from_slice(&value.to_le_bytes()[..width]),
+        ByteOrder::BigEndian => out.copy_from_slice(&value.to_be_bytes()[8 - width..]),
+    }
+    Some(())
+}
+
 /// Write a little-endian unsigned integer of `width` bytes to `buf`.
 ///
 /// ## Supported widths
@@ -270,16 +294,15 @@ pub fn read_uint_be(buf: &[u8], width: usize) -> u64 {
 ///
 /// Panics if `buf.len() < width`, `width` is not in {1, 2, 4, 8},
 /// or `value` exceeds the range representable in `width` bytes
-/// (for width < 8).
+/// (for width < 8). Use [`write_uint_width`] for fallible writes.
 #[inline]
 pub fn write_uint_le(buf: &mut [u8], width: usize, value: u64) {
-    match width {
-        1 => buf[0] = value as u8,
-        2 => buf[..2].copy_from_slice(&(value as u16).to_le_bytes()),
-        4 => buf[..4].copy_from_slice(&(value as u32).to_le_bytes()),
-        8 => buf[..8].copy_from_slice(&value.to_le_bytes()),
-        _ => panic!("unsupported integer width: {width}"),
-    }
+    assert!(
+        matches!(width, 1 | 2 | 4 | 8),
+        "unsupported integer width: {width}"
+    );
+    write_uint_width(buf, width, value, ByteOrder::LittleEndian)
+        .expect("integer value exceeds field width or buffer is too short");
 }
 
 /// Write a big-endian unsigned integer of `width` bytes to `buf`.
@@ -292,16 +315,15 @@ pub fn write_uint_le(buf: &mut [u8], width: usize, value: u64) {
 ///
 /// Panics if `buf.len() < width`, `width` is not in {1, 2, 4, 8},
 /// or `value` exceeds the range representable in `width` bytes
-/// (for width < 8).
+/// (for width < 8). Use [`write_uint_width`] for fallible writes.
 #[inline]
 pub fn write_uint_be(buf: &mut [u8], width: usize, value: u64) {
-    match width {
-        1 => buf[0] = value as u8,
-        2 => buf[..2].copy_from_slice(&(value as u16).to_be_bytes()),
-        4 => buf[..4].copy_from_slice(&(value as u32).to_be_bytes()),
-        8 => buf[..8].copy_from_slice(&value.to_be_bytes()),
-        _ => panic!("unsupported integer width: {width}"),
-    }
+    assert!(
+        matches!(width, 1 | 2 | 4 | 8),
+        "unsupported integer width: {width}"
+    );
+    write_uint_width(buf, width, value, ByteOrder::BigEndian)
+        .expect("integer value exceeds field width or buffer is too short");
 }
 
 /// Read a file offset of `size` bytes (little-endian) from a buffer.

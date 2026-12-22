@@ -58,6 +58,12 @@
 
 ### Fixed
 
+- [patch] `write_uint_le` and `write_uint_be` reject values that exceed
+  the selected field width instead of truncating them (#372).
+- [minor] The shared fallible `write_uint_width` supports arbitrary widths
+  from zero to eight bytes and leaves the destination untouched on rejection
+  (#372).
+
 - [patch] `DeflateCodec`, `ZlibCodec`, `GzipCodec` and `RawDeflateCodec`
   decode any stream its bytes can carry under any `expected_size`, 0 and
   `usize::MAX` included. `expected_size` is a capacity hint: the reservation

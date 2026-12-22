@@ -21,6 +21,7 @@
 
 pub use consus_core::decode::{
     read_length, read_offset, read_uint_be, read_uint_le, swap_bytes, write_uint_be, write_uint_le,
+    write_uint_width,
 };
 
 #[cfg(test)]

@@ -248,3 +248,83 @@ fn decode_extend_matches_decode_each_and_keeps_out_on_misalignment() {
         assert_eq!(untouched, [7]);
     }
 }
+
+#[cfg(feature = "std")]
+#[test]
+fn narrow_integer_writers_panic_without_mutating_on_overflow() {
+    for write in [
+        super::write_uint_le as fn(&mut [u8], usize, u64),
+        super::write_uint_be,
+    ] {
+        for (width, overflow) in [(1, 0x100), (2, 0x1_0000), (4, 0x1_0000_0000)] {
+            let mut buf = [0xA5; 8];
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                write(&mut buf, width, overflow);
+            }));
+            assert!(result.is_err(), "width {width}, value {overflow}");
+            assert_eq!(buf, [0xA5; 8]);
+        }
+    }
+}
+
+#[test]
+fn write_uint_width_accepts_exact_ranges_in_both_orders() {
+    use super::write_uint_width;
+
+    let bytes = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    for width in 0..=8 {
+        let value = bytes[..width]
+            .iter()
+            .fold(0u64, |acc, &byte| acc * 256 + u64::from(byte));
+        let max = if width == 8 {
+            u64::MAX
+        } else {
+            (1u64 << (width * 8)) - 1
+        };
+        for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+            let mut buf = [0xA5; 10];
+            assert_eq!(write_uint_width(&mut buf, width, value, order), Some(()));
+            for (i, byte) in buf[..width].iter().enumerate() {
+                let expected = match order {
+                    ByteOrder::LittleEndian => bytes[width - 1 - i],
+                    ByteOrder::BigEndian => bytes[i],
+                };
+                assert_eq!(*byte, expected);
+            }
+            assert_eq!(read_uint_width(&buf, width, order), Some(value));
+            assert!(buf[width..].iter().all(|&byte| byte == 0xA5));
+            assert_eq!(write_uint_width(&mut buf, width, max, order), Some(()));
+            assert!(buf[..width].iter().all(|&byte| byte == 0xFF));
+            assert!(buf[width..].iter().all(|&byte| byte == 0xA5));
+        }
+    }
+}
+
+#[test]
+fn write_uint_width_errors_do_not_mutate_output() {
+    use super::write_uint_width;
+
+    for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+        for width in 0..8 {
+            let mut buf = [0xA5; 8];
+            assert_eq!(
+                write_uint_width(&mut buf, width, 1u64 << (width * 8), order),
+                None
+            );
+            assert_eq!(buf, [0xA5; 8]);
+        }
+        for width in 1..=8 {
+            let mut buf = [0xA5; 8];
+            assert_eq!(
+                write_uint_width(&mut buf[..width - 1], width, 0, order),
+                None
+            );
+            assert_eq!(buf, [0xA5; 8]);
+        }
+        for width in [9, usize::MAX] {
+            let mut buf = [0xA5; 10];
+            assert_eq!(write_uint_width(&mut buf, width, 0, order), None);
+            assert_eq!(buf, [0xA5; 10]);
+        }
+    }
+}
