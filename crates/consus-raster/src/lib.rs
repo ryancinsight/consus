@@ -20,3 +20,5 @@ pub use limits::DecodeLimits;
 pub mod exif;
 /// JPEG encoding and decoding.
 pub mod jpeg;
+/// PNG encoding and decoding.
+pub mod png;

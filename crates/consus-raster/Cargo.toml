@@ -13,8 +13,9 @@ categories = ["multimedia::images", "encoding"]
 readme = "README.md"
 
 [dependencies]
-aequitas = { version = "0.11.0", default-features = false }
+aequitas = { version = "0.12.0", default-features = false }
 apollo-dctdst-core.workspace = true
+consus-compression = { path = "../consus-compression", version = "0.5.0", default-features = false, features = ["std", "deflate"] }
 jpeg-encoder.workspace = true
 
 [dev-dependencies]
