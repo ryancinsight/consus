@@ -61,12 +61,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aequitas"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe41f8003444281beb1724a105e7e98b991978a581474588614d9fb23fa4fff8"
+dependencies = [
+ "eunomia",
+ "typenum",
+]
+
+[[package]]
 name = "aequitas-runtime"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f410725889203b53f7dff6ef21433e73c394f7fec452253158d0fd83054887d"
 dependencies = [
- "aequitas",
+ "aequitas 0.11.0",
  "eunomia",
  "num-bigint",
  "num-rational",
@@ -341,7 +351,7 @@ dependencies = [
 name = "consus-fits"
 version = "0.6.0"
 dependencies = [
- "aequitas",
+ "aequitas 0.11.0",
  "aequitas-runtime",
  "consus-compression",
  "consus-core",
@@ -371,7 +381,7 @@ dependencies = [
 name = "consus-hdmf"
 version = "0.6.0"
 dependencies = [
- "aequitas",
+ "aequitas 0.11.0",
  "consus-core",
  "consus-hdf5",
  "consus-io",
@@ -421,7 +431,7 @@ dependencies = [
 name = "consus-netcdf"
 version = "0.6.0"
 dependencies = [
- "aequitas",
+ "aequitas 0.11.0",
  "aequitas-runtime",
  "consus-core",
  "consus-hdf5",
@@ -446,7 +456,7 @@ dependencies = [
 name = "consus-nwb"
 version = "0.6.0"
 dependencies = [
- "aequitas",
+ "aequitas 0.11.0",
  "consus-core",
  "consus-hdf5",
  "consus-io",
@@ -492,8 +502,9 @@ dependencies = [
 name = "consus-raster"
 version = "0.6.0"
 dependencies = [
- "aequitas",
+ "aequitas 0.12.0",
  "apollo-dctdst-core",
+ "consus-compression",
  "jpeg-encoder",
  "proptest",
  "tracing",
