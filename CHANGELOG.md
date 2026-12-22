@@ -86,6 +86,10 @@
   chunk buffer the allocator refuses; a zero chunk extent is
   `ChunkError::ChunkOutOfBounds`.
 
+## [consus-raster 0.6.1]
+
+- Added bounded pure-Rust RFC 2083 PNG encoding and decoding (`consus_raster::png`, #388).
+
 ## [consus-raster 0.5.1]
 
 - The lossless JPEG decoder accepts version 1 grayscale LJIF metadata with
