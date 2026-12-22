@@ -1,7 +1,8 @@
 //! Typed column value extraction.
-//! PLAIN(0), PLAIN_DICTIONARY(2), RLE_DICTIONARY(8).
+//! PLAIN(0), PLAIN_DICTIONARY(2), RLE(3, BOOLEAN), RLE_DICTIONARY(8).
 
 use super::compression::{CompressionCodec, decompress_page_values};
+use super::levels::decode_levels;
 use super::plain::{
     decode_plain, decode_plain_boolean, decode_plain_byte_array, decode_plain_fixed_byte_array,
     decode_plain_i96,
@@ -14,6 +15,7 @@ use consus_core::{Error, ParseBudget, Result};
 
 const ENCODING_PLAIN: i32 = 0;
 const ENCODING_PLAIN_DICTIONARY: i32 = 2;
+const ENCODING_RLE: i32 = 3;
 const ENCODING_RLE_DICTIONARY: i32 = 8;
 
 /// Typed column values for all Parquet physical types.
@@ -194,8 +196,47 @@ pub fn decode_dictionary_page(
     decode_plain_column(data, count, physical_type)
 }
 
+fn decode_rle_boolean(
+    values_bytes: &[u8],
+    num_values: usize,
+    has_length_prefix: bool,
+) -> Result<ColumnValues> {
+    if num_values == 0 {
+        return Ok(ColumnValues::Boolean(Vec::new()));
+    }
+    let stream = if has_length_prefix {
+        if values_bytes.len() < 4 {
+            return Err(Error::BufferTooSmall {
+                required: 4,
+                provided: values_bytes.len(),
+            });
+        }
+        let len = u32::from_le_bytes([
+            values_bytes[0],
+            values_bytes[1],
+            values_bytes[2],
+            values_bytes[3],
+        ]) as usize;
+        let end = 4usize.checked_add(len).ok_or(Error::Overflow)?;
+        if end > values_bytes.len() {
+            return Err(Error::BufferTooSmall {
+                required: end,
+                provided: values_bytes.len(),
+            });
+        }
+        &values_bytes[4..end]
+    } else {
+        values_bytes
+    };
+    let bits = decode_levels(stream, 1, num_values)?;
+    Ok(ColumnValues::Boolean(
+        bits.into_iter().map(|v| v != 0).collect(),
+    ))
+}
+
 /// Decode a data page values section into typed ColumnValues.
-/// encoding: 0=PLAIN, 2=PLAIN_DICTIONARY, 8=RLE_DICTIONARY.
+/// encoding: 0=PLAIN, 2=PLAIN_DICTIONARY, 3=RLE (BOOLEAN, DataPageV1 length-prefixed),
+/// 8=RLE_DICTIONARY.
 ///
 /// `values_bytes` must already be decompressed. For compressed pages, use
 /// [`decode_compressed_column_values`] instead.
@@ -206,8 +247,52 @@ pub fn decode_column_values(
     physical_type: ParquetPhysicalType,
     dictionary: Option<&ColumnValues>,
 ) -> Result<ColumnValues> {
+    decode_column_values_inner(
+        values_bytes,
+        num_values,
+        encoding,
+        physical_type,
+        dictionary,
+        true,
+    )
+}
+
+/// Decode a DataPageV2 values section (where `RLE` booleans omit the 4-byte length prefix).
+pub(crate) fn decode_column_values_v2(
+    values_bytes: &[u8],
+    num_values: usize,
+    encoding: i32,
+    physical_type: ParquetPhysicalType,
+    dictionary: Option<&ColumnValues>,
+) -> Result<ColumnValues> {
+    decode_column_values_inner(
+        values_bytes,
+        num_values,
+        encoding,
+        physical_type,
+        dictionary,
+        false,
+    )
+}
+
+fn decode_column_values_inner(
+    values_bytes: &[u8],
+    num_values: usize,
+    encoding: i32,
+    physical_type: ParquetPhysicalType,
+    dictionary: Option<&ColumnValues>,
+    rle_has_length_prefix: bool,
+) -> Result<ColumnValues> {
     match encoding {
         ENCODING_PLAIN => decode_plain_column(values_bytes, num_values, physical_type),
+        ENCODING_RLE => match physical_type {
+            ParquetPhysicalType::Boolean => {
+                decode_rle_boolean(values_bytes, num_values, rle_has_length_prefix)
+            }
+            _ => Err(Error::UnsupportedFeature {
+                feature: format!("parquet RLE encoding for physical type {physical_type:?}"),
+            }),
+        },
         ENCODING_PLAIN_DICTIONARY | ENCODING_RLE_DICTIONARY => {
             let dict = dictionary.ok_or_else(|| Error::InvalidFormat {
                 message: String::from("parquet: dictionary encoding requires a dictionary"),
@@ -249,7 +334,7 @@ pub fn decode_compressed_column_values(
     uncompressed_size: usize,
 ) -> Result<ColumnValues> {
     let decompressed = decompress_page_values(values_bytes, codec, uncompressed_size)?;
-    decode_column_values(
+    decode_column_values_v2(
         &decompressed,
         num_values,
         encoding,
@@ -331,6 +416,43 @@ mod tests {
         assert_eq!(v.len(), 8);
         assert!(matches!(&v, ColumnValues::Boolean(x)
             if *x == alloc::vec![true,false,true,true,false,false,true,false]));
+    }
+
+    #[test]
+    fn decode_column_rle_boolean_v1_and_v2() {
+        // Bit-packed header = (1 << 1) | 1 = 0x03, payload 0x4D = [T,F,T,T,F,F,T,F].
+        let v1 = [2u8, 0, 0, 0, 0x03, 0x4D];
+        let got_v1 = decode_column_values(&v1, 8, 3, ParquetPhysicalType::Boolean, None).unwrap();
+        assert!(matches!(&got_v1, ColumnValues::Boolean(x)
+            if *x == alloc::vec![true, false, true, true, false, false, true, false]));
+
+        // DataPageV2 omits the 4-byte LE byte-length prefix.
+        let v2 = [0x03u8, 0x4D];
+        let got_v2 =
+            decode_column_values_v2(&v2, 8, 3, ParquetPhysicalType::Boolean, None).unwrap();
+        assert_eq!(got_v1, got_v2);
+
+        // RLE runs: 3x false (0x06, 0x00) + 2x true (0x04, 0x01).
+        let runs = [4u8, 0, 0, 0, 0x06, 0x00, 0x04, 0x01];
+        let got_runs =
+            decode_column_values(&runs, 5, 3, ParquetPhysicalType::Boolean, None).unwrap();
+        assert!(matches!(&got_runs, ColumnValues::Boolean(x)
+            if *x == alloc::vec![false, false, false, true, true]));
+
+        // Truncated length prefix or payload errors cleanly.
+        assert!(decode_column_values(&[1u8, 0], 1, 3, ParquetPhysicalType::Boolean, None).is_err());
+        assert!(
+            decode_column_values(
+                &[5u8, 0, 0, 0, 0x03],
+                8,
+                3,
+                ParquetPhysicalType::Boolean,
+                None
+            )
+            .is_err()
+        );
+        // Non-boolean physical type with RLE encoding is rejected.
+        assert!(decode_column_values(&v1, 1, 3, ParquetPhysicalType::Int32, None).is_err());
     }
 
     #[test]
