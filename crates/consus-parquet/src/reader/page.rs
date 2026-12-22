@@ -12,8 +12,8 @@ use alloc::{format, string::String, vec::Vec};
 use consus_core::{Error, Result};
 
 use crate::encoding::column::{
-    ColumnValues, ColumnValuesWithLevels, decode_column_values, decode_column_values_v2,
-    decode_compressed_column_values, decode_dictionary_page,
+    ColumnValues, ColumnValuesWithLevels, decode_column_values, decode_compressed_column_values,
+    decode_dictionary_page,
 };
 use crate::encoding::compression::{
     CompressionCodec, check_decoded_length, decompress_page_values,
@@ -467,7 +467,7 @@ impl ColumnPageDecoder {
                 payload.values_bytes.len(),
                 values_declared,
             )?;
-            decode_column_values_v2(
+            decode_column_values(
                 payload.values_bytes,
                 non_null,
                 v2.encoding,
