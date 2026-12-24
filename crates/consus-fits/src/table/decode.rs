@@ -31,9 +31,11 @@
 #[cfg(feature = "alloc")]
 use core::fmt::Write;
 
-use consus_core::{Error, Result};
+#[cfg(feature = "alloc")]
+use consus_core::decode_extend;
+use consus_core::{ByteOrder, EndianScalar, Error, Result, read_integer};
 
-use crate::types::format::{AsciiFormatCode, BinaryFormatCode, binary_format_element_size};
+use crate::types::format::{AsciiFormatCode, BinaryFormatCode};
 
 use super::FitsTableColumn;
 
@@ -102,55 +104,136 @@ pub fn decode_binary_column(row: &[u8], column: &FitsTableColumn) -> Result<Fits
         provided: row.len(),
     })?;
     let tform = column.binary_tform()?;
-    let (repeat, code) = (tform.repeat(), tform.code());
+    let repeat = tform.repeat();
 
-    // Bit and Char have special repeat semantics not handled by the scalar path.
-    match code {
-        BinaryFormatCode::Bit => {
-            return Ok(FitsColumnValue::Bits {
-                bits: repeat,
-                bytes: cell.to_vec(),
-            });
-        }
-        BinaryFormatCode::Char => {
-            return match column.string_array() {
-                // Any characters after the last string are fill.
-                Some(strings) if strings.count != 1 => cell
-                    .chunks_exact(strings.width)
-                    .take(strings.count)
-                    .map(|chars| decode_chars(chars, column))
-                    .collect::<Result<_>>()
-                    .map(FitsColumnValue::Array),
-                Some(strings) => decode_chars(&cell[..strings.width.min(cell.len())], column),
-                None => decode_chars(cell, column),
-            };
-        }
-        _ => {}
-    }
-
+    // The type code and the null sentinel are resolved here, once per cell, so
+    // each element loop below is compiled for one stored type.
     let null = column.null_integer();
-    let elem_size = binary_format_element_size(code);
-    if repeat == 1 {
-        decode_scalar_binary(code, cell).map(|value| undefined_if_null(value, null))
-    } else {
-        // `repeat` is the count from the `TFORMn` card, bounded only by what a
-        // 20-digit card can express. Each element must be backed by
-        // `elem_size` real bytes inside `cell`, which is already materialized,
-        // so the cell's own length is the exact bound on the reservation. The
-        // loop below still reports the shortfall as `BufferTooSmall`; clamping
-        // here only stops the count from choosing the allocation.
-        let mut values = alloc::vec::Vec::with_capacity(repeat.min(cell.len() / elem_size.max(1)));
-        for i in 0..repeat {
-            let start = i.checked_mul(elem_size).ok_or(Error::Overflow)?;
-            let stop = start.checked_add(elem_size).ok_or(Error::Overflow)?;
-            let slice = cell.get(start..stop).ok_or(Error::BufferTooSmall {
-                required: stop,
-                provided: cell.len(),
-            })?;
-            values.push(undefined_if_null(decode_scalar_binary(code, slice)?, null));
+    match tform.code() {
+        BinaryFormatCode::Bit => Ok(FitsColumnValue::Bits {
+            bits: repeat,
+            bytes: cell.to_vec(),
+        }),
+        BinaryFormatCode::Char => match column.string_array() {
+            // Any characters after the last string are fill.
+            Some(strings) if strings.count != 1 => cell
+                .chunks_exact(strings.width)
+                .take(strings.count)
+                .map(|chars| decode_chars(chars, column))
+                .collect::<Result<_>>()
+                .map(FitsColumnValue::Array),
+            Some(strings) => decode_chars(&cell[..strings.width.min(cell.len())], column),
+            None => decode_chars(cell, column),
+        },
+        // FITS: b'T' (0x54) = true, b'F' (0x46) = false, 0x00 = undefined/false.
+        BinaryFormatCode::Logical => decode_scalars(cell, repeat, |byte: u8| {
+            FitsColumnValue::Logical(byte != 0 && byte != b'F')
+        }),
+        BinaryFormatCode::UnsignedByte => {
+            decode_integers(cell, repeat, null, FitsColumnValue::UInt8)
         }
-        Ok(FitsColumnValue::Array(values))
+        BinaryFormatCode::Int16 => decode_integers(cell, repeat, null, FitsColumnValue::Int16),
+        BinaryFormatCode::Int32 => decode_integers(cell, repeat, null, FitsColumnValue::Int32),
+        BinaryFormatCode::Int64 => decode_integers(cell, repeat, null, FitsColumnValue::Int64),
+        BinaryFormatCode::Float32 => decode_scalars(cell, repeat, FitsColumnValue::Float32),
+        BinaryFormatCode::Float64 => decode_scalars(cell, repeat, FitsColumnValue::Float64),
+        BinaryFormatCode::Complex32 => decode_pairs(cell, repeat, |real, imag| {
+            FitsColumnValue::Complex32 { real, imag }
+        }),
+        BinaryFormatCode::Complex64 => decode_pairs(cell, repeat, |real, imag| {
+            FitsColumnValue::Complex64 { real, imag }
+        }),
+        BinaryFormatCode::Descriptor32 => decode_pairs(cell, repeat, |count, offset| {
+            FitsColumnValue::Descriptor32 { count, offset }
+        }),
+        BinaryFormatCode::Descriptor64 => decode_pairs(cell, repeat, |count, offset| {
+            FitsColumnValue::Descriptor64 { count, offset }
+        }),
     }
+}
+
+/// The bytes of `repeat` elements of `width` bytes at the start of `cell`.
+///
+/// `repeat` comes from the `TFORMn` card, bounded only by what a 20-digit card
+/// can express. `cell` is already in memory, so this check bounds every
+/// allocation that `repeat` sizes.
+#[cfg(feature = "alloc")]
+fn element_bytes(cell: &[u8], repeat: usize, width: usize) -> Result<&[u8]> {
+    let len = repeat.checked_mul(width).ok_or(Error::Overflow)?;
+    cell.get(..len).ok_or(Error::BufferTooSmall {
+        required: len,
+        provided: cell.len(),
+    })
+}
+
+/// Decode `repeat` big-endian scalars: one value, or an `Array`.
+///
+/// FITS stores every multi-byte integer and float big-endian (FITS Standard
+/// 4.0 section 7.3); the order is named here rather than defaulted.
+#[cfg(feature = "alloc")]
+fn decode_scalars<T: EndianScalar>(
+    cell: &[u8],
+    repeat: usize,
+    value: impl Fn(T) -> FitsColumnValue,
+) -> Result<FitsColumnValue> {
+    if repeat == 1 {
+        return read_be(cell).map(value);
+    }
+    let bytes = element_bytes(cell, repeat, T::BYTE_WIDTH)?;
+    let mut values = alloc::vec::Vec::with_capacity(repeat);
+    decode_extend(bytes, ByteOrder::BigEndian, &mut values, value)
+        .expect("invariant: element_bytes returns whole elements");
+    Ok(FitsColumnValue::Array(values))
+}
+
+/// [`decode_scalars`] for the integer types that `TNULLn` applies to.
+///
+/// The comparison is a separate loop, so a column without a sentinel does not
+/// pay for it. A sentinel outside the range of `T` matches no element.
+#[cfg(feature = "alloc")]
+fn decode_integers<T>(
+    cell: &[u8],
+    repeat: usize,
+    null: Option<i64>,
+    value: impl Fn(T) -> FitsColumnValue,
+) -> Result<FitsColumnValue>
+where
+    T: EndianScalar + PartialEq + TryFrom<i64>,
+{
+    match null.and_then(|null| T::try_from(null).ok()) {
+        None => decode_scalars(cell, repeat, value),
+        Some(null) => decode_scalars(cell, repeat, |stored| {
+            if stored == null {
+                FitsColumnValue::Undefined
+            } else {
+                value(stored)
+            }
+        }),
+    }
+}
+
+/// Decode `repeat` pairs of big-endian scalars: one value, or an `Array`.
+#[cfg(feature = "alloc")]
+fn decode_pairs<T: EndianScalar>(
+    cell: &[u8],
+    repeat: usize,
+    value: impl Fn(T, T) -> FitsColumnValue,
+) -> Result<FitsColumnValue> {
+    let width = 2 * T::BYTE_WIDTH;
+    let pair = |bytes: &[u8]| {
+        let (first, second) = bytes.split_at(T::BYTE_WIDTH);
+        read_integer(first, ByteOrder::BigEndian)
+            .zip(read_integer(second, ByteOrder::BigEndian))
+            .map(|(first, second)| value(first, second))
+            .expect("invariant: each half holds one scalar")
+    };
+    let bytes = element_bytes(cell, repeat, width)?;
+    if repeat == 1 {
+        return Ok(pair(bytes));
+    }
+    Ok(FitsColumnValue::Array(
+        bytes.chunks_exact(width).map(pair).collect(),
+    ))
 }
 
 /// Decode the bytes of one binary-table string.
@@ -172,23 +255,6 @@ fn decode_chars(field: &[u8], column: &FitsTableColumn) -> Result<FitsColumnValu
         ),
     })?;
     Ok(FitsColumnValue::Chars(text.trim_end_matches(' ').into()))
-}
-
-/// Replace a stored integer that equals the `TNULLn` sentinel.
-#[cfg(feature = "alloc")]
-fn undefined_if_null(value: FitsColumnValue, null: Option<i64>) -> FitsColumnValue {
-    let stored = match value {
-        FitsColumnValue::UInt8(stored) => i64::from(stored),
-        FitsColumnValue::Int16(stored) => i64::from(stored),
-        FitsColumnValue::Int32(stored) => i64::from(stored),
-        FitsColumnValue::Int64(stored) => stored,
-        _ => return value,
-    };
-    if null == Some(stored) {
-        FitsColumnValue::Undefined
-    } else {
-        value
-    }
 }
 
 /// Decode one column cell from an ASCII table row buffer.
@@ -306,128 +372,14 @@ fn parse_ascii_real(field: &str, format: AsciiFormatCode, decimals: usize) -> Op
 }
 
 /// Read one big-endian fixed-width scalar, or report a short buffer.
-///
-/// FITS stores every multi-byte integer and float big-endian (FITS Standard
-/// 4.0 section 7.3); the order is named here rather than defaulted.
 #[cfg(feature = "alloc")]
-fn read_be<T: consus_core::EndianScalar>(bytes: &[u8]) -> Result<T> {
-    consus_core::read_integer::<T>(bytes, consus_core::ByteOrder::BigEndian).ok_or(
-        Error::BufferTooSmall {
-            required: T::BYTE_WIDTH,
-            provided: bytes.len(),
-        },
-    )
+fn read_be<T: EndianScalar>(bytes: &[u8]) -> Result<T> {
+    read_integer(bytes, ByteOrder::BigEndian).ok_or(Error::BufferTooSmall {
+        required: T::BYTE_WIDTH,
+        provided: bytes.len(),
+    })
 }
 
-/// Decode exactly one scalar element for the given `BinaryFormatCode`.
-///
-/// `bytes` must be `binary_format_element_size(code)` bytes.
-/// Callers must NOT pass `Bit` or `Char` -- those are handled in `decode_binary_column`.
-#[cfg(feature = "alloc")]
-fn decode_scalar_binary(code: BinaryFormatCode, bytes: &[u8]) -> Result<FitsColumnValue> {
-    match code {
-        BinaryFormatCode::Logical => {
-            let b = *bytes.first().ok_or(Error::BufferTooSmall {
-                required: 1,
-                provided: 0,
-            })?;
-            // FITS: b'T' (0x54) = true, b'F' (0x46) = false, 0x00 = undefined/false.
-            Ok(FitsColumnValue::Logical(b != 0 && b != b'F'))
-        }
-        BinaryFormatCode::UnsignedByte => {
-            let b = *bytes.first().ok_or(Error::BufferTooSmall {
-                required: 1,
-                provided: 0,
-            })?;
-            Ok(FitsColumnValue::UInt8(b))
-        }
-        BinaryFormatCode::Int16 => Ok(FitsColumnValue::Int16(read_be::<i16>(bytes)?)),
-        BinaryFormatCode::Int32 => Ok(FitsColumnValue::Int32(read_be::<i32>(bytes)?)),
-        BinaryFormatCode::Int64 => Ok(FitsColumnValue::Int64(read_be::<i64>(bytes)?)),
-        BinaryFormatCode::Float32 => Ok(FitsColumnValue::Float32(read_be::<f32>(bytes)?)),
-        BinaryFormatCode::Float64 => Ok(FitsColumnValue::Float64(read_be::<f64>(bytes)?)),
-        BinaryFormatCode::Complex32 => {
-            if bytes.len() < 8 {
-                return Err(Error::BufferTooSmall {
-                    required: 8,
-                    provided: bytes.len(),
-                });
-            }
-            let real = f32::from_be_bytes(
-                bytes[0..4]
-                    .try_into()
-                    .expect("4-byte slice for f32 deserialization"),
-            );
-            let imag = f32::from_be_bytes(
-                bytes[4..8]
-                    .try_into()
-                    .expect("4-byte slice for f32 deserialization"),
-            );
-            Ok(FitsColumnValue::Complex32 { real, imag })
-        }
-        BinaryFormatCode::Complex64 => {
-            if bytes.len() < 16 {
-                return Err(Error::BufferTooSmall {
-                    required: 16,
-                    provided: bytes.len(),
-                });
-            }
-            let real = f64::from_be_bytes(
-                bytes[0..8]
-                    .try_into()
-                    .expect("8-byte slice for f64 deserialization"),
-            );
-            let imag = f64::from_be_bytes(
-                bytes[8..16]
-                    .try_into()
-                    .expect("8-byte slice for f64 deserialization"),
-            );
-            Ok(FitsColumnValue::Complex64 { real, imag })
-        }
-        BinaryFormatCode::Descriptor32 => {
-            if bytes.len() < 8 {
-                return Err(Error::BufferTooSmall {
-                    required: 8,
-                    provided: bytes.len(),
-                });
-            }
-            let count = i32::from_be_bytes(
-                bytes[0..4]
-                    .try_into()
-                    .expect("4-byte slice for i32 deserialization"),
-            );
-            let offset = i32::from_be_bytes(
-                bytes[4..8]
-                    .try_into()
-                    .expect("4-byte slice for i32 deserialization"),
-            );
-            Ok(FitsColumnValue::Descriptor32 { count, offset })
-        }
-        BinaryFormatCode::Descriptor64 => {
-            if bytes.len() < 16 {
-                return Err(Error::BufferTooSmall {
-                    required: 16,
-                    provided: bytes.len(),
-                });
-            }
-            let count = i64::from_be_bytes(
-                bytes[0..8]
-                    .try_into()
-                    .expect("8-byte slice for i64 deserialization"),
-            );
-            let offset = i64::from_be_bytes(
-                bytes[8..16]
-                    .try_into()
-                    .expect("8-byte slice for i64 deserialization"),
-            );
-            Ok(FitsColumnValue::Descriptor64 { count, offset })
-        }
-        BinaryFormatCode::Bit | BinaryFormatCode::Char => Err(Error::UnsupportedFeature {
-            #[cfg(feature = "alloc")]
-            feature: "Bit/Char must be decoded via decode_binary_column".into(),
-        }),
-    }
-}
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use alloc::{borrow::ToOwned, vec::Vec};
@@ -744,6 +696,48 @@ mod tests {
                 FitsColumnValue::Int32(30),
             ])
         );
+    }
+
+    #[test]
+    fn binary_arrays_of_pairs() {
+        let complex: Vec<u8> = [1.0_f32, 2.0, 3.0, 4.0].map(f32::to_be_bytes).concat();
+        assert_eq!(
+            decode_binary_column(&complex, &col("2C", 16, 0)).unwrap(),
+            FitsColumnValue::Array(vec![
+                FitsColumnValue::Complex32 {
+                    real: 1.0,
+                    imag: 2.0
+                },
+                FitsColumnValue::Complex32 {
+                    real: 3.0,
+                    imag: 4.0
+                },
+            ])
+        );
+        for empty in ["0PJ", "0J", "0L", "0M"] {
+            assert_eq!(
+                decode_binary_column(&[], &col(empty, 0, 0)).unwrap(),
+                FitsColumnValue::Array(Vec::new()),
+                "{empty}"
+            );
+        }
+    }
+
+    #[test]
+    fn binary_array_longer_than_its_cell_is_an_error() {
+        // The repeat count comes from the header, so it must not size a buffer
+        // before it is checked against the bytes that are there.
+        for (format, width) in [("3J", 12), ("3C", 24)] {
+            assert!(matches!(
+                decode_binary_column(&[0; 8], &col(format, 8, 0)),
+                Err(Error::BufferTooSmall { required, provided: 8 }) if required == width
+            ));
+        }
+        let huge = alloc::format!("{}J", usize::MAX);
+        assert!(matches!(
+            decode_binary_column(&[0; 8], &col(&huge, 8, 0)),
+            Err(Error::Overflow)
+        ));
     }
 
     #[test]

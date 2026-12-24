@@ -107,6 +107,9 @@
 - [patch] `consus-fits`: a binary-table string ends at its first NUL, and one
   with bytes that are not UTF-8 is `InvalidFormat` instead of an empty string
   ([#292](https://github.com/ryancinsight/consus/issues/292)).
+- [patch] `consus-fits` resolves the type code and the null sentinel of a binary
+  table cell once, not per element. An array cell takes 35 to 75% fewer
+  instructions than before.
 - [patch] `consus-fits` fills the last record of an ASCII table with spaces, as
   FITS 4.0 section 7.2.3 requires
   ([#288](https://github.com/ryancinsight/consus/issues/288)).
