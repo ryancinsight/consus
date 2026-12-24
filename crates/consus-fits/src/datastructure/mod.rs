@@ -82,7 +82,7 @@ impl FitsBlockAlignment {
         }
     }
 
-    /// Return the number of trailing zero bytes required to pad `len` to the
+    /// Return the number of trailing fill bytes required to pad `len` to the
     /// next 2880-byte boundary.
     pub const fn padding_len(len: usize) -> usize {
         Self::padded_len(len) - len
@@ -176,7 +176,7 @@ impl FitsHeaderBlock {
 ///
 /// This type describes the on-disk byte extent of an HDU data unit. The
 /// `logical_len` is the semantic payload length. The `padded_len` includes the
-/// trailing FITS zero padding required to reach the next 2880-byte boundary.
+/// trailing fill bytes required to reach the next 2880-byte boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FitsDataSpan {
     offset: u64,

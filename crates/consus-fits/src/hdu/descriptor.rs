@@ -9,7 +9,6 @@ use crate::types::HduType;
 use super::index::FitsHduIndex;
 use super::kind::FitsHduKind;
 use super::payload::FitsHduPayload;
-use super::support::parse_xtension;
 
 /// Canonical FITS HDU descriptor.
 ///
@@ -57,21 +56,31 @@ impl FitsHdu {
         header_block: FitsHeaderBlock,
         data_span: FitsDataSpan,
     ) -> Result<Self> {
-        let xtension = parse_xtension(&header)?;
-        let kind = FitsHduKind::from_position_and_xtension(index, xtension)?;
+        let (kind, payload) = classify(index, &header)?;
 
-        let payload = match kind {
-            FitsHduKind::Primary | FitsHduKind::ImageExtension => {
-                FitsHduPayload::Image(FitsImageDescriptor::from_header(&header)?)
-            }
-            FitsHduKind::AsciiTableExtension => {
-                FitsHduPayload::AsciiTable(FitsAsciiTableDescriptor::from_header(&header)?)
-            }
-            FitsHduKind::BinaryTableExtension => {
-                FitsHduPayload::BinaryTable(FitsBinaryTableDescriptor::from_header(&header)?)
-            }
-        };
+        Ok(Self::new(
+            index,
+            kind,
+            header,
+            header_block,
+            data_span,
+            payload,
+        ))
+    }
 
+    /// Parse an HDU whose data unit starts at `data_offset`, sizing the data
+    /// unit from the payload descriptor.
+    ///
+    /// The scanner places the next header after this data unit, so the kind,
+    /// the descriptor, and the length all come from one parse.
+    pub(crate) fn scan(
+        index: FitsHduIndex,
+        header: FitsHeader,
+        header_block: FitsHeaderBlock,
+        data_offset: u64,
+    ) -> Result<Self> {
+        let (kind, payload) = classify(index, &header)?;
+        let data_span = FitsDataSpan::new(data_offset, payload.logical_data_len()?)?;
         Ok(Self::new(
             index,
             kind,
@@ -156,4 +165,10 @@ impl FitsHdu {
     pub const fn binary_table(&self) -> Option<&FitsBinaryTableDescriptor> {
         self.payload.as_binary_table()
     }
+}
+
+/// Derive the HDU kind and its payload descriptor from one header.
+fn classify(index: FitsHduIndex, header: &FitsHeader) -> Result<(FitsHduKind, FitsHduPayload)> {
+    let kind = FitsHduKind::from_position_and_xtension(index, header.xtension()?)?;
+    Ok((kind, FitsHduPayload::from_header(kind, header)?))
 }

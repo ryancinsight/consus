@@ -4,11 +4,9 @@ use alloc::vec::Vec;
 use consus_core::{Datatype, Error, HasAttributes, Result, Selection};
 use consus_io::{Length, ReadAt, WriteAt};
 
-use crate::datastructure::{
-    FITS_LOGICAL_RECORD_LEN, FitsDataSpan, FitsHeaderBlock, FitsHeaderCardCount,
-};
+use crate::datastructure::{FITS_LOGICAL_RECORD_LEN, FitsHeaderBlock, FitsHeaderCardCount};
 use crate::hdu::{FitsHdu, FitsHduIndex, FitsHduSequence};
-use crate::header::{FitsCard, FitsHeader, HeaderValue};
+use crate::header::{FitsCard, FitsHeader};
 
 use super::read::read_hdu_payload;
 use super::write::write_hdu_payload;
@@ -218,26 +216,19 @@ where
 
     let mut hdus = Vec::new();
     let mut offset = 0u64;
-    let mut index = 0usize;
 
     while offset < file_len {
-        let (header, header_block) = read_header_at(io, offset, index == 0)?;
+        let index = FitsHduIndex::new(hdus.len());
+        let (header, header_block) = read_header_at(io, offset, index.is_primary())?;
         let data_offset = offset
             .checked_add(
                 u64::try_from(header_block.padded_byte_len()).map_err(|_| Error::Overflow)?,
             )
             .ok_or(Error::Overflow)?;
 
-        let logical_data_len = logical_data_len_from_header(index, &header)?;
-        let data_span = FitsDataSpan::new(data_offset, logical_data_len)?;
-        let hdu = FitsHdu::from_header(FitsHduIndex::new(index), header, header_block, data_span)?;
-        offset = data_span.end_offset()?;
+        let hdu = FitsHdu::scan(index, header, header_block, data_offset)?;
+        offset = hdu.data_span().end_offset()?;
         hdus.push(hdu);
-        index += 1;
-
-        if offset == file_len {
-            break;
-        }
     }
 
     FitsHduSequence::new(hdus)
@@ -327,49 +318,6 @@ pub(crate) fn parse_extension_header_bytes(bytes: &[u8]) -> Result<FitsHeader> {
     }
 
     Ok(FitsHeader::new(parsed_cards))
-}
-
-#[cfg(feature = "alloc")]
-fn logical_data_len_from_header(index: usize, header: &FitsHeader) -> Result<usize> {
-    if index == 0 {
-        return image_logical_len_from_header(header);
-    }
-
-    match parse_xtension(header)? {
-        Some("IMAGE") => image_logical_len_from_header(header),
-        Some("TABLE") => ascii_table_logical_len_from_header(header),
-        Some("BINTABLE") => binary_table_logical_len_from_header(header),
-        Some(_) => invalid_format("unsupported FITS XTENSION value"),
-        None => invalid_format("extension HDU is missing XTENSION"),
-    }
-}
-
-#[cfg(feature = "alloc")]
-fn image_logical_len_from_header(header: &FitsHeader) -> Result<usize> {
-    crate::image::FitsImageDescriptor::from_header(header)?.logical_data_len()
-}
-
-#[cfg(feature = "alloc")]
-fn ascii_table_logical_len_from_header(header: &FitsHeader) -> Result<usize> {
-    crate::table::FitsAsciiTableDescriptor::from_header(header)?.logical_data_len()
-}
-
-#[cfg(feature = "alloc")]
-fn binary_table_logical_len_from_header(header: &FitsHeader) -> Result<usize> {
-    crate::table::FitsBinaryTableDescriptor::from_header(header)?.logical_data_len()
-}
-
-#[cfg(feature = "alloc")]
-fn parse_xtension(header: &FitsHeader) -> Result<Option<&str>> {
-    let Some(card) = header.get_standard("XTENSION") else {
-        return Ok(None);
-    };
-
-    match card.value() {
-        Some(HeaderValue::String(value)) => Ok(Some(value.as_str())),
-        Some(_) => invalid_format("XTENSION must contain a string value"),
-        None => invalid_format("XTENSION is missing a value"),
-    }
 }
 
 #[cfg(feature = "alloc")]

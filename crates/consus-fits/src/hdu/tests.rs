@@ -241,3 +241,12 @@ fn sequence_push_preserves_invariants() {
         "invalid format: FITS HDU indices must be contiguous and ordered",
     );
 }
+
+#[test]
+fn fill_byte_is_blank_only_for_ascii_tables() {
+    // FITS 4.0 sections 3.3.2, 7.2.3, and 7.3.3.
+    assert_eq!(FitsHduKind::Primary.fill_byte(), 0);
+    assert_eq!(FitsHduKind::ImageExtension.fill_byte(), 0);
+    assert_eq!(FitsHduKind::AsciiTableExtension.fill_byte(), b' ');
+    assert_eq!(FitsHduKind::BinaryTableExtension.fill_byte(), 0);
+}
