@@ -4,6 +4,17 @@
 
 ### Breaking
 
+- [minor] `consus-fits`: `FitsColumnValue` has a new variant, `Undefined`, for a
+  value that `TNULLn` marks as undefined. Exhaustive matches need an arm for it.
+  It covers a `B`, `I`, `J`, or `K` element equal to the integer sentinel, and
+  an ASCII-table field equal to the sentinel text, which decoded as an ordinary
+  value or failed the row before
+  ([#280](https://github.com/ryancinsight/consus/issues/280),
+  [#291](https://github.com/ryancinsight/consus/issues/291)).
+- [minor] `consus-fits`: a binary-table character column whose `TDIMn` or `rAw`
+  format declares an array of strings decodes to `FitsColumnValue::Array` of
+  `Chars`. It was one string with the fill between the parts
+  ([#292](https://github.com/ryancinsight/consus/issues/292)).
 - [minor] `consus-nwb` 0.6.0. `TimeSeries` timestamps and `starting_time`
   are aequitas `Time<f64>`. `rate` is `Frequency<f32>`, the NWB float32
   schema value, so it cannot be swapped with the start time. HDF5 still
@@ -40,6 +51,19 @@
 
 ### Added
 
+- [minor] `consus-fits`: `BinaryTform` is the parse of a binary-table `TFORMn`,
+  with the element type and `emax` of a `P` or `Q` column, and
+  `binary_field_width` is the width of a field in bytes.
+  `FitsTableColumn::null_integer` is the typed `TNULLn`.
+- [minor] `consus-fits`: `to_physical_integer` on `FitsScaling`,
+  `FitsImageScaling`, `FitsImageDescriptor`, and `FitsTableColumn` applies the
+  unsigned-integer convention (`BZERO = 2^15`, `2^31`, `2^63`) without `f64`
+  rounding. `Bzero` converts from `i64` and `u64` exactly, `Bzero::integer`
+  returns the exact offset, and `FitsScaling::from_typed_keywords` keeps it.
+  `IntegerValue` gains `to_u64` and `to_f64`.
+- [minor] `consus-fits`: `FitsKeyword::blank`, `is_blank`, and `is_commentary`
+  for the blank commentary keyword, and `FitsHduKind::fill_byte`.
+
 - [minor] `consus-netcdf` 0.6.0. `NetcdfVariable::unit`, `time_axis`, and
   `packing` parse CF metadata on demand. Units that match an aequitas
   quantity (`m`, `m s-1`, `kg m-2`, `K`, time units) carry that dimension
@@ -57,6 +81,35 @@
   admits a declaration above it, as the gzip and raw framings already did.
 
 ### Fixed
+
+- [patch] `consus-fits` opens the multi-extension files that astropy writes, and
+  decodes their tables. An HDU with `NAXIS = 0` has no data unit and the shape
+  `[0]`, where it claimed one element and moved every later header by a record
+  ([#278](https://github.com/ryancinsight/consus/issues/278)). The scanner
+  accepts the blank-padded `XTENSION` values `'IMAGE   '` and `'TABLE   '`
+  ([#279](https://github.com/ryancinsight/consus/issues/279)). These no longer
+  fail the whole file: `TNULLn` in a binary table
+  ([#280](https://github.com/ryancinsight/consus/issues/280)), the
+  variable-length formats `PJ(2)` and `QD(2)`
+  ([#282](https://github.com/ryancinsight/consus/issues/282)), a card with a
+  blank keyword ([#285](https://github.com/ryancinsight/consus/issues/285)), and
+  an integer `BZERO` or `TZEROn` above `i64::MAX`
+  ([#290](https://github.com/ryancinsight/consus/issues/290)). A `P` or `Q`
+  repeat count above 1 is rejected, as FITS 4.0 section 7.3 requires.
+- [patch] `consus-fits`: a binary-table `rX` field is `ceil(r / 8)` bytes, and
+  its `Datatype::Opaque` size counts those bytes. It was `r`, which rejected the
+  table ([#281](https://github.com/ryancinsight/consus/issues/281)).
+- [patch] `consus-fits`: an ASCII-table `Fw.d`, `Ew.d`, or `Dw.d` field without a
+  decimal point has the implicit point of FITS 4.0 section 7.2.5, so `12345` in
+  `F8.3` is 12.345 and not 12345. A blank numeric field is 0 where it failed the
+  row, and an exponent may omit its letter
+  ([#291](https://github.com/ryancinsight/consus/issues/291)).
+- [patch] `consus-fits`: a binary-table string ends at its first NUL, and one
+  with bytes that are not UTF-8 is `InvalidFormat` instead of an empty string
+  ([#292](https://github.com/ryancinsight/consus/issues/292)).
+- [patch] `consus-fits` fills the last record of an ASCII table with spaces, as
+  FITS 4.0 section 7.2.3 requires
+  ([#288](https://github.com/ryancinsight/consus/issues/288)).
 
 - [patch] `DeflateCodec`, `ZlibCodec`, `GzipCodec` and `RawDeflateCodec`
   decode any stream its bytes can carry under any `expected_size`, 0 and
