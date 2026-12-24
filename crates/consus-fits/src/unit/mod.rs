@@ -20,7 +20,10 @@ use alloc::string::String;
 
 use aequitas::systems::si::{quantities::Dimensionless as DimensionlessQuantity, units::One};
 use aequitas_runtime::{RuntimeDimension, RuntimeQuantity};
+use consus_core::Result;
 use eunomia::UnitScalar;
+
+use crate::header::FitsHeader;
 
 mod catalog;
 mod parse;
@@ -60,20 +63,74 @@ impl Bscale {
 /// use consus_fits::{Bscale, Bzero};
 /// let _scale: Bscale = Bzero::new(32768.0);
 /// ```
+///
+/// An offset made from an `i64` or a `u64` stays exact even where `f64` does
+/// not, so the FITS unsigned-integer convention (`BZERO = 2^15`, `2^31`,
+/// `2^63`) needs no rounding. See [`FitsScaling::to_physical_integer`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Bzero(f64);
+pub struct Bzero {
+    /// The `f64` nearest to the offset.
+    nearest: f64,
+    /// The offset minus `nearest`. It is 0 unless an integer above 2^53 in
+    /// magnitude was rounded, and then at most 1024 (half the `f64` spacing
+    /// below 2^64).
+    residual: i32,
+}
 
 impl Bzero {
     /// An offset of `offset` in the declared unit.
     #[must_use]
     pub const fn new(offset: f64) -> Self {
-        Self(offset)
+        Self {
+            nearest: offset,
+            residual: 0,
+        }
     }
 
-    /// The offset as a bare `f64`, identical to the FITS keyword value.
+    /// `offset` must be in the range of `i64` or `u64`, which bounds the
+    /// residual.
+    const fn from_exact(offset: i128) -> Self {
+        let nearest = offset as f64;
+        Self {
+            nearest,
+            residual: (offset - nearest as i128) as i32,
+        }
+    }
+
+    /// The offset as a bare `f64`: the FITS keyword value, rounded to the
+    /// nearest `f64` when it is an integer above 2^53.
     #[must_use]
     pub const fn offset(self) -> f64 {
-        self.0
+        self.nearest
+    }
+
+    /// The exact offset, when it is an integer of magnitude at most 2^64.
+    #[must_use]
+    pub const fn integer(self) -> Option<i128> {
+        const LIMIT: f64 = 18_446_744_073_709_551_616.0;
+
+        // NaN fails both comparisons.
+        if !(-LIMIT <= self.nearest && self.nearest <= LIMIT) {
+            return None;
+        }
+        let truncated = self.nearest as i128;
+        if truncated as f64 == self.nearest {
+            Some(truncated + self.residual as i128)
+        } else {
+            None
+        }
+    }
+}
+
+impl From<i64> for Bzero {
+    fn from(offset: i64) -> Self {
+        Self::from_exact(i128::from(offset))
+    }
+}
+
+impl From<u64> for Bzero {
+    fn from(offset: u64) -> Self {
+        Self::from_exact(i128::from(offset))
     }
 }
 
@@ -104,18 +161,47 @@ impl FitsScaling {
     /// from a keyword that was present with that same number.
     #[must_use]
     pub const fn from_keywords(scale: Option<f64>, zero: Option<f64>) -> Self {
+        Self::from_typed_keywords(
+            match scale {
+                Some(value) => Some(Bscale::new(value)),
+                None => None,
+            },
+            match zero {
+                Some(value) => Some(Bzero::new(value)),
+                None => None,
+            },
+        )
+    }
+
+    /// [`FitsScaling::from_keywords`] for typed values, which keeps a zero made
+    /// from an integer exact.
+    #[must_use]
+    pub const fn from_typed_keywords(scale: Option<Bscale>, zero: Option<Bzero>) -> Self {
         Self {
-            scale: Bscale::new(match scale {
+            scale: match scale {
                 Some(value) => value,
-                None => 1.0,
-            }),
-            zero: Bzero::new(match zero {
+                None => Bscale::new(1.0),
+            },
+            zero: match zero {
                 Some(value) => value,
-                None => 0.0,
-            }),
+                None => Bzero::new(0.0),
+            },
             scale_specified: scale.is_some(),
             zero_specified: zero.is_some(),
         }
+    }
+
+    /// Read the scaling from the named `BSCALE`/`BZERO` or `TSCALn`/`TZEROn`
+    /// keywords.
+    pub(crate) fn from_header(
+        header: &FitsHeader,
+        scale_keyword: &str,
+        zero_keyword: &str,
+    ) -> Result<Self> {
+        Ok(Self::from_typed_keywords(
+            header.optional_real(scale_keyword)?.map(Bscale::new),
+            header.optional_zero(zero_keyword)?,
+        ))
     }
 
     /// Scale keyword, when the header carried one.
@@ -156,6 +242,28 @@ impl FitsScaling {
     #[must_use]
     pub const fn to_physical(self, stored: f64) -> f64 {
         self.scale.ratio() * stored + self.zero.offset()
+    }
+
+    /// `stored + BZERO` in integer arithmetic, when `BSCALE` is 1 and `BZERO`
+    /// is an integer.
+    ///
+    /// This is the FITS convention for the types it cannot store directly
+    /// (FITS 4.0 Table 11): `u16`, `u32`, and `u64` as a signed integer offset
+    /// by 2^15, 2^31, or 2^63, and `i8` as an unsigned byte offset by -128.
+    /// [`FitsScaling::to_physical`] rounds a `u64` above 2^53 to the nearest
+    /// `f64`. This does not round.
+    ///
+    /// `None` when the scaling is not of that form.
+    #[must_use]
+    pub const fn to_physical_integer(self, stored: i64) -> Option<i128> {
+        if self.scale.ratio() != 1.0 {
+            return None;
+        }
+        match self.zero.integer() {
+            // Both are within 2^64, far from the `i128` range.
+            Some(zero) => Some(zero + stored as i128),
+            None => None,
+        }
     }
 }
 
@@ -298,6 +406,13 @@ impl FitsImageScaling {
     #[must_use]
     pub const fn to_physical(self, stored: f64) -> f64 {
         self.bscale.ratio() * stored + self.bzero.offset()
+    }
+
+    /// `stored + BZERO` without rounding, for the unsigned-integer convention.
+    /// See [`FitsScaling::to_physical_integer`].
+    #[must_use]
+    pub const fn to_physical_integer(self, stored: i64) -> Option<i128> {
+        self.scaling().to_physical_integer(stored)
     }
 
     /// Scale and zero without the blank sentinel.

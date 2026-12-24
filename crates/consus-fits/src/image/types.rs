@@ -9,7 +9,7 @@ use consus_io::ReadAt;
 use crate::datastructure::FitsDataSpan;
 use crate::header::{FitsHeader, HeaderValue};
 use crate::types::Bitpix;
-use crate::unit::{Bscale, Bzero, FitsUnit};
+use crate::unit::{FitsScaling, FitsUnit};
 
 pub use crate::unit::FitsImageScaling;
 
@@ -69,7 +69,14 @@ impl FitsImageDescriptor {
         scaling: FitsImageScaling,
         random_groups: Option<FitsRandomGroups>,
     ) -> Self {
-        let shape = Shape::fixed(&axis_lengths);
+        // `NAXIS = 0` means "no data array" (FITS 4.0 section 4.4.1.1), not a
+        // scalar. A rank-0 `Shape` has one element, so the empty image is the
+        // empty vector.
+        let shape = if axis_lengths.is_empty() {
+            Shape::fixed(&[0])
+        } else {
+            Shape::fixed(&axis_lengths)
+        };
         Self {
             bitpix,
             shape,
@@ -87,9 +94,11 @@ impl FitsImageDescriptor {
     /// Returns `Error::InvalidFormat` when required image keywords are missing
     /// or semantically invalid.
     pub fn from_header(header: &FitsHeader) -> Result<Self> {
-        let bitpix = parse_required_integer(header, "BITPIX").and_then(Bitpix::from_i64)?;
+        let bitpix = header
+            .required_integer("BITPIX")
+            .and_then(Bitpix::from_i64)?;
 
-        let naxis = parse_required_integer(header, "NAXIS")?;
+        let naxis = header.required_integer("NAXIS")?;
         if naxis < 0 {
             return invalid_format("NAXIS must be a non-negative integer");
         }
@@ -98,17 +107,18 @@ impl FitsImageDescriptor {
         let mut axis_lengths = Vec::with_capacity(rank);
         for axis_index in 1..=rank {
             let keyword = axis_keyword(axis_index)?;
-            let axis_len = parse_required_integer(header, keyword)?;
+            let axis_len = header.required_integer(keyword)?;
             if axis_len < 0 {
                 return invalid_format("NAXISn must be a non-negative integer");
             }
             axis_lengths.push(usize::try_from(axis_len).map_err(|_| Error::Overflow)?);
         }
 
+        let scaling = FitsScaling::from_header(header, "BSCALE", "BZERO")?;
         let scaling = FitsImageScaling {
-            bscale: Bscale::new(parse_optional_real(header, "BSCALE")?.unwrap_or(1.0)),
-            bzero: Bzero::new(parse_optional_real(header, "BZERO")?.unwrap_or(0.0)),
-            blank: parse_optional_integer(header, "BLANK")?,
+            bscale: scaling.scale(),
+            bzero: scaling.zero(),
+            blank: header.optional_integer("BLANK")?,
         };
         // BUNIT and EXPTIME are informational. A missing card, an undefined
         // value, or a value of the wrong type does not reject the HDU.
@@ -139,6 +149,9 @@ impl FitsImageDescriptor {
     }
 
     /// Return the canonical dataset shape.
+    ///
+    /// An HDU without a data array (`NAXIS = 0`) has the shape `[0]`, so it
+    /// reports zero elements. [`FitsImageDescriptor::rank`] is 0 for it.
     pub const fn shape(&self) -> &Shape {
         &self.shape
     }
@@ -148,7 +161,7 @@ impl FitsImageDescriptor {
         &self.axis_lengths
     }
 
-    /// Return the image rank.
+    /// Return the image rank, which is `NAXIS`.
     pub fn rank(&self) -> usize {
         self.axis_lengths.len()
     }
@@ -188,6 +201,13 @@ impl FitsImageDescriptor {
         self.scaling.to_physical(stored)
     }
 
+    /// `stored + BZERO` without rounding, for the unsigned-integer convention.
+    /// See [`FitsScaling::to_physical_integer`].
+    #[must_use]
+    pub const fn to_physical_integer(&self, stored: i64) -> Option<i128> {
+        self.scaling.to_physical_integer(stored)
+    }
+
     /// The physical value as a coherent-SI quantity when `BUNIT` parsed.
     #[must_use]
     pub fn to_si(&self, stored: f64) -> Option<RuntimeQuantity<f64>> {
@@ -222,7 +242,12 @@ impl FitsImageDescriptor {
         let element_size = self.bitpix.element_size();
 
         let element_count = match self.random_groups {
-            None => self.num_image_elements(),
+            None if self.axis_lengths.is_empty() => 0,
+            None => self
+                .axis_lengths
+                .iter()
+                .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+                .ok_or(Error::Overflow)?,
             Some(groups) => {
                 let group_image_elements = if self.axis_lengths.len() <= 1 {
                     0
@@ -329,27 +354,6 @@ impl FitsImageData {
     }
 }
 
-#[cfg(feature = "alloc")]
-pub(super) fn parse_required_integer(header: &FitsHeader, keyword: &str) -> Result<i64> {
-    parse_optional_integer(header, keyword)?.ok_or_else(|| Error::InvalidFormat {
-        #[cfg(feature = "alloc")]
-        message: alloc::format!("missing required FITS image keyword: {keyword}"),
-    })
-}
-
-#[cfg(feature = "alloc")]
-pub(super) fn parse_optional_integer(header: &FitsHeader, keyword: &str) -> Result<Option<i64>> {
-    let Some(card) = header.get_standard(keyword) else {
-        return Ok(None);
-    };
-
-    match card.value() {
-        Some(HeaderValue::Integer(value)) => value.to_i64().map(Some),
-        Some(_) => invalid_format("FITS image keyword must contain an integer value"),
-        None => invalid_format("FITS image keyword is missing a value"),
-    }
-}
-
 /// String keyword that may be absent, undefined, or the wrong type.
 #[cfg(feature = "alloc")]
 fn informational_string<'a>(header: &'a FitsHeader, keyword: &str) -> Option<&'a str> {
@@ -372,36 +376,9 @@ fn informational_string<'a>(header: &'a FitsHeader, keyword: &str) -> Option<&'a
 fn informational_real(header: &FitsHeader, keyword: &str) -> Option<f64> {
     let card = header.get_standard(keyword)?;
     match card.value() {
-        Some(HeaderValue::Integer(value)) => value.to_i64().ok().map(|number| number as f64),
+        Some(HeaderValue::Integer(value)) => value.to_f64().ok(),
         Some(HeaderValue::Real(value)) => value.to_f64().ok(),
         _ => None,
-    }
-}
-
-#[cfg(feature = "alloc")]
-pub(super) fn parse_optional_real(header: &FitsHeader, keyword: &str) -> Result<Option<f64>> {
-    let Some(card) = header.get_standard(keyword) else {
-        return Ok(None);
-    };
-
-    match card.value() {
-        Some(HeaderValue::Integer(value)) => Ok(Some(value.to_i64()? as f64)),
-        Some(HeaderValue::Real(value)) => value.to_f64().map(Some),
-        Some(_) => invalid_format("FITS image keyword must contain a numeric value"),
-        None => invalid_format("FITS image keyword is missing a value"),
-    }
-}
-
-#[cfg(feature = "alloc")]
-pub(super) fn parse_optional_logical(header: &FitsHeader, keyword: &str) -> Result<Option<bool>> {
-    let Some(card) = header.get_standard(keyword) else {
-        return Ok(None);
-    };
-
-    match card.value() {
-        Some(HeaderValue::Logical(value)) => Ok(Some(*value)),
-        Some(_) => invalid_format("FITS image keyword must contain a logical value"),
-        None => invalid_format("FITS image keyword is missing a value"),
     }
 }
 
@@ -411,7 +388,7 @@ pub(super) fn parse_random_groups(
     rank: usize,
     axis_lengths: &[usize],
 ) -> Result<Option<FitsRandomGroups>> {
-    let groups = parse_optional_logical(header, "GROUPS")?.unwrap_or(false);
+    let groups = header.optional_logical("GROUPS")?.unwrap_or(false);
     if !groups {
         return Ok(None);
     }
@@ -424,8 +401,8 @@ pub(super) fn parse_random_groups(
         return invalid_format("random groups require NAXIS1 = 0");
     }
 
-    let pcount = parse_required_integer(header, "PCOUNT")?;
-    let gcount = parse_required_integer(header, "GCOUNT")?;
+    let pcount = header.required_integer("PCOUNT")?;
+    let gcount = header.required_integer("GCOUNT")?;
 
     if pcount < 0 {
         return invalid_format("PCOUNT must be a non-negative integer");
