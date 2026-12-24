@@ -41,7 +41,10 @@ use core::num::NonZeroUsize;
 
 use consus_core::{ByteOrder, Datatype, Error, Result};
 
-pub use format::{BinaryFormatCode, binary_format_element_size, parse_binary_format};
+pub use format::{
+    BinaryFormatCode, BinaryTform, binary_field_width, binary_format_element_size,
+    parse_binary_format,
+};
 #[cfg(feature = "alloc")]
 pub use format::{binary_format_to_datatype, tform_to_datatype};
 

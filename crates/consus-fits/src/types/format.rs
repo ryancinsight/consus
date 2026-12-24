@@ -4,14 +4,17 @@
 //!
 //! FITS Standard 4.0 defines binary table column format codes in the `TFORMn`
 //! keywords. Each TFORM value has the form `rTa` where `r` is an optional
-//! repeat count (defaults to 1) and `T` is a single-character type code.
+//! repeat count (defaults to 1), `T` is a single-character type code, and `a`
+//! is optional further text. The variable-length array codes use `a` for the
+//! element type and the longest array: `rPt(emax)` and `rQt(emax)`.
+//! [`BinaryTform`] is the one parse of that grammar.
 //!
 //! ## Format Codes
 //!
 //! | Code | Meaning | Element bytes |
 //! |------|---------|---------------|
 //! | `L` | Logical (bool) | 1 |
-//! | `X` | Bit (unsigned, 1-byte units) | 1 |
+//! | `X` | Bit (8 per byte, rounded up) | 1 |
 //! | `B` | Unsigned byte | 1 |
 //! | `I` | 16-bit integer | 2 |
 //! | `J` | 32-bit integer | 4 |
@@ -101,99 +104,301 @@ impl BinaryFormatCode {
             Self::Descriptor64 => 'Q',
         }
     }
+
+    /// Classify a single FITS format character.
+    const fn from_char(code: char) -> Option<Self> {
+        Some(match code {
+            'L' => Self::Logical,
+            'X' => Self::Bit,
+            'B' => Self::UnsignedByte,
+            'I' => Self::Int16,
+            'J' => Self::Int32,
+            'K' => Self::Int64,
+            'A' => Self::Char,
+            'E' => Self::Float32,
+            'D' => Self::Float64,
+            'C' => Self::Complex32,
+            'M' => Self::Complex64,
+            'P' => Self::Descriptor32,
+            'Q' => Self::Descriptor64,
+            _ => return None,
+        })
+    }
+
+    /// Whether this is a variable-length array descriptor (`P` or `Q`).
+    const fn is_descriptor(self) -> bool {
+        matches!(self, Self::Descriptor32 | Self::Descriptor64)
+    }
+}
+
+/// A parsed binary-table `TFORMn` value.
+///
+/// ## Grammar
+///
+/// FITS 4.0 sections 7.3.1 and 7.3.5, read left to right:
+///
+/// ```text
+/// r? T a?             20A   J   3X
+/// r? (P|Q) t (emax)   1PJ(1800)   QD(2)
+/// ```
+///
+/// The standard gives `a` no meaning except after `P` and `Q`, so other
+/// trailing text is ignored. The `rAw` substring convention is the exception:
+/// `w` is kept as [`BinaryTform::substring_len`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BinaryTform {
+    repeat: usize,
+    code: BinaryFormatCode,
+    element_code: Option<BinaryFormatCode>,
+    max_len: Option<usize>,
+    substring_len: Option<usize>,
+}
+
+impl BinaryTform {
+    /// Parse a `TFORMn` value.
+    ///
+    /// ## Errors
+    ///
+    /// Returns `Error::InvalidFormat` when:
+    /// - the string is empty, or `T` is not a FITS binary table type code
+    /// - the repeat count does not fit `usize`
+    /// - a `P` or `Q` repeat count is above 1, or its element type is not a
+    ///   type code that an array can hold
+    ///
+    /// `emax` only sizes read buffers. A missing or malformed one is `None`,
+    /// not an error.
+    pub fn parse(tform: &str) -> Result<Self> {
+        let trimmed = tform.trim();
+        if trimmed.is_empty() {
+            return Err(Error::invalid_format("empty TFORM string"));
+        }
+
+        let (digits, rest) = split_digits(trimmed);
+        let repeat = if digits.is_empty() {
+            1
+        } else {
+            digits
+                .parse()
+                .map_err(|_| tform_error("invalid repeat count", tform))?
+        };
+
+        let (code, suffix) = split_code(rest, tform)?;
+        let mut parsed = Self {
+            repeat,
+            code,
+            element_code: None,
+            max_len: None,
+            substring_len: None,
+        };
+
+        if code.is_descriptor() {
+            if repeat > 1 {
+                return Err(tform_error(
+                    "variable-length array repeat count above 1",
+                    tform,
+                ));
+            }
+            // A bare `P` omits the element type that the standard requires.
+            // The descriptors stay readable without it.
+            if !suffix.is_empty() {
+                let (element, max) = split_code(suffix, tform)?;
+                if element.is_descriptor() {
+                    return Err(tform_error("nested variable-length array", tform));
+                }
+                parsed.element_code = Some(element);
+                parsed.max_len = max
+                    .strip_prefix('(')
+                    .and_then(|text| text.split_once(')'))
+                    .and_then(|(text, _)| text.trim().parse().ok());
+            }
+        } else if code == BinaryFormatCode::Char {
+            parsed.substring_len = split_digits(suffix)
+                .0
+                .parse()
+                .ok()
+                .filter(|&width: &usize| width > 0 && width <= repeat);
+        }
+
+        Ok(parsed)
+    }
+
+    /// The repeat count `r`, 1 when omitted.
+    ///
+    /// For `X` this counts bits, and for `A` characters.
+    pub const fn repeat(self) -> usize {
+        self.repeat
+    }
+
+    /// The type code `T`.
+    pub const fn code(self) -> BinaryFormatCode {
+        self.code
+    }
+
+    /// The type `t` of the array elements that a `P` or `Q` descriptor points
+    /// to in the heap.
+    pub const fn element_code(self) -> Option<BinaryFormatCode> {
+        self.element_code
+    }
+
+    /// `emax`: at least the length of the longest array in a `P` or `Q` column.
+    pub const fn max_len(self) -> Option<usize> {
+        self.max_len
+    }
+
+    /// The width `w` of each substring in an `rAw` character field.
+    pub const fn substring_len(self) -> Option<usize> {
+        self.substring_len
+    }
+
+    /// Bytes that one field occupies in a row.
+    ///
+    /// ## Errors
+    ///
+    /// Returns `Error::Overflow` when the width does not fit `usize`.
+    pub fn byte_width(self) -> Result<usize> {
+        binary_field_width(self.code, self.repeat).ok_or(Error::Overflow)
+    }
+}
+
+/// Split `text` after its leading ASCII digits.
+fn split_digits(text: &str) -> (&str, &str) {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    text.split_at(end)
+}
+
+/// Split `text` after its first character, which must be a type code.
+fn split_code<'a>(text: &'a str, tform: &str) -> Result<(BinaryFormatCode, &'a str)> {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return Err(tform_error("missing FITS binary table format code", tform));
+    };
+    match BinaryFormatCode::from_char(first) {
+        Some(code) => Ok((code, chars.as_str())),
+        None => {
+            #[cfg(feature = "alloc")]
+            {
+                Err(Error::invalid_format(&alloc::format!(
+                    "invalid FITS binary table format code: '{first}' in TFORM '{tform}'"
+                )))
+            }
+            #[cfg(not(feature = "alloc"))]
+            {
+                Err(tform_error("invalid FITS binary table format code", tform))
+            }
+        }
+    }
+}
+
+fn tform_error(what: &str, tform: &str) -> Error {
+    #[cfg(feature = "alloc")]
+    {
+        Error::invalid_format(&alloc::format!("{what} in TFORM: {tform}"))
+    }
+    #[cfg(not(feature = "alloc"))]
+    {
+        let _ = tform;
+        Error::invalid_format(what)
+    }
 }
 
 /// Parse a FITS binary table TFORM string into (repeat_count, format_code).
 ///
-/// ## Specification
-///
-/// A TFORM value has the form `rT` where:
-/// - `r` is an optional decimal repeat count (defaults to 1 if absent)
-/// - `T` is a single-character format code from the FITS Standard 4.0
+/// This is [`BinaryTform::parse`] without the heap element type and lengths.
 ///
 /// ## Errors
 ///
-/// Returns `Error::InvalidFormat` if the format code is not a recognized
-/// FITS binary table type code.
+/// Returns `Error::InvalidFormat` if the string is not a FITS binary table
+/// format, as [`BinaryTform::parse`] describes.
 ///
 /// ## Examples
 ///
 /// - `"1J"` → `(1, BinaryFormatCode::Int32)`
 /// - `"20A"` → `(20, BinaryFormatCode::Char)`
 /// - `"J"` → `(1, BinaryFormatCode::Int32)` (repeat defaults to 1)
+/// - `"PJ(2)"` → `(1, BinaryFormatCode::Descriptor32)`
 pub fn parse_binary_format(tform: &str) -> Result<(usize, BinaryFormatCode)> {
-    let trimmed = tform.trim();
-    if trimmed.is_empty() {
-        return Err(Error::invalid_format("empty TFORM string"));
+    BinaryTform::parse(tform).map(|parsed| (parsed.repeat, parsed.code))
+}
+
+/// ASCII-table `TFORMn` type code (FITS 4.0 Table 15).
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AsciiFormatCode {
+    /// `Aw`: character field.
+    Char,
+    /// `Iw`: decimal integer.
+    Integer,
+    /// `Fw.d`, `Ew.d`: real number.
+    Real,
+    /// `Dw.d`: real number. It reads like `Real`. Its exponent letter is
+    /// usually `D`.
+    DoubleReal,
+}
+
+/// A parsed ASCII-table `TFORMn` value: `Aw`, `Iw`, `Fw.d`, `Ew.d`, or `Dw.d`.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AsciiTform {
+    pub(crate) code: AsciiFormatCode,
+    /// `d`: digits after the implicit decimal point of a real field.
+    pub(crate) decimals: usize,
+}
+
+#[cfg(feature = "alloc")]
+impl AsciiTform {
+    pub(crate) fn parse(tform: &str) -> Result<Self> {
+        let (letter, width, decimals) = split_ascii_tform(tform);
+        let code = match letter.map(|letter| letter.to_ascii_uppercase()) {
+            Some('A') => AsciiFormatCode::Char,
+            Some('I') => AsciiFormatCode::Integer,
+            Some('F' | 'E') => AsciiFormatCode::Real,
+            Some('D') => AsciiFormatCode::DoubleReal,
+            Some(other) => {
+                return Err(Error::UnsupportedFeature {
+                    feature: alloc::format!("ASCII TFORM format code '{other}'"),
+                });
+            }
+            None => return Err(tform_error("missing ASCII table format code", tform)),
+        };
+        // Without a width the field is empty, and an empty field reads as 0.
+        if width == 0 {
+            return Err(tform_error("missing ASCII field width", tform));
+        }
+        Ok(Self { code, decimals })
     }
+}
 
-    // Split into leading digits (repeat count) and trailing type code character.
-    let split_pos = trimmed.char_indices().rfind(|(_, c)| c.is_ascii_digit());
+/// The field width of an ASCII `TFORMn` value, 0 when it has none.
+///
+/// This accepts any type letter, so a column of an unsupported type still has
+/// a position in the row and only its own decoding fails.
+#[cfg(feature = "alloc")]
+pub(crate) fn ascii_field_width(tform: &str) -> usize {
+    split_ascii_tform(tform).1
+}
 
-    let (digits, code_char) = match split_pos {
-        Some((i, _)) if i + 1 < trimmed.len() => {
-            // Last digit is at index i; type code starts at i + 1.
-            let (d, c) = trimmed.split_at(i + 1);
-            (
-                d,
-                c.chars()
-                    .next()
-                    .expect("non-empty split produces valid char"),
-            )
-        }
-        _ => {
-            // No digits, or digit is the last character (treated as type code).
-            let code = trimmed.chars().last().expect("non-empty trimmed input");
-            ("1", code)
-        }
-    };
-
-    let repeat: usize = digits.parse().map_err(|_| {
-        #[cfg(feature = "alloc")]
-        {
-            Error::invalid_format(&alloc::format!("invalid repeat count in TFORM: {tform}"))
-        }
-        #[cfg(not(feature = "alloc"))]
-        {
-            Error::invalid_format("invalid repeat count in TFORM")
-        }
-    })?;
-
-    let code = match code_char {
-        'L' => BinaryFormatCode::Logical,
-        'X' => BinaryFormatCode::Bit,
-        'B' => BinaryFormatCode::UnsignedByte,
-        'I' => BinaryFormatCode::Int16,
-        'J' => BinaryFormatCode::Int32,
-        'K' => BinaryFormatCode::Int64,
-        'A' => BinaryFormatCode::Char,
-        'E' => BinaryFormatCode::Float32,
-        'D' => BinaryFormatCode::Float64,
-        'C' => BinaryFormatCode::Complex32,
-        'M' => BinaryFormatCode::Complex64,
-        'P' => BinaryFormatCode::Descriptor32,
-        'Q' => BinaryFormatCode::Descriptor64,
-        _ => {
-            #[cfg(feature = "alloc")]
-            {
-                return Err(Error::invalid_format(&alloc::format!(
-                    "invalid FITS binary table format code: '{code_char}' in TFORM '{tform}'"
-                )));
-            }
-            #[cfg(not(feature = "alloc"))]
-            {
-                let _ = (code_char, tform);
-                return Err(Error::invalid_format(
-                    "invalid FITS binary table format code",
-                ));
-            }
-        }
-    };
-
-    Ok((repeat, code))
+/// Split an ASCII `TFORMn` value into its letter, `w`, and `d`.
+#[cfg(feature = "alloc")]
+fn split_ascii_tform(tform: &str) -> (Option<char>, usize, usize) {
+    let mut chars = tform.trim().chars();
+    let letter = chars.find(char::is_ascii_alphabetic);
+    let (width, rest) = split_digits(chars.as_str());
+    let decimals = rest
+        .strip_prefix('.')
+        .map_or("", |rest| split_digits(rest).0);
+    (
+        letter,
+        width.parse().unwrap_or(0),
+        decimals.parse().unwrap_or(0),
+    )
 }
 
 /// Return the byte size of one element for the given format code.
+///
+/// A bit has no byte size of its own. `X` reports 1, the smallest `X` field.
+/// Use [`binary_field_width`] for the width of a field.
 ///
 /// ## Derivation
 ///
@@ -232,6 +437,18 @@ pub const fn binary_format_element_size(code: BinaryFormatCode) -> usize {
     }
 }
 
+/// Return the bytes that a field of `repeat` elements occupies in a row, or
+/// `None` on overflow.
+///
+/// This is `repeat` times the element size, except that `X` packs 8 bits per
+/// byte: an `rX` field is `ceil(r / 8)` bytes (FITS 4.0 section 7.3.3.1).
+pub const fn binary_field_width(code: BinaryFormatCode, repeat: usize) -> Option<usize> {
+    match code {
+        BinaryFormatCode::Bit => Some(repeat.div_ceil(8)),
+        _ => repeat.checked_mul(binary_format_element_size(code)),
+    }
+}
+
 /// Map a `BinaryFormatCode` and repeat count to a canonical `Datatype`.
 ///
 /// ## Mapping Specification
@@ -239,7 +456,7 @@ pub const fn binary_format_element_size(code: BinaryFormatCode) -> usize {
 /// | Code | Datatype variant |
 /// |------|-----------------|
 /// | `L` | `Datatype::Boolean` |
-/// | `X` | `Datatype::Opaque { size: repeat, tag: Some("FITS_bit") }` |
+/// | `X` | `Datatype::Opaque { size: ceil(repeat / 8), tag: Some("FITS_bit") }` |
 /// | `B` | `Datatype::Integer { bits: 8, byte_order: BigEndian, signed: false }` |
 /// | `I` | `Datatype::Integer { bits: 16, byte_order: BigEndian, signed: true }` |
 /// | `J` | `Datatype::Integer { bits: 32, byte_order: BigEndian, signed: true }` |
@@ -262,7 +479,7 @@ pub fn binary_format_to_datatype(code: BinaryFormatCode, repeat: usize) -> Datat
     match code {
         BinaryFormatCode::Logical => Datatype::Boolean,
         BinaryFormatCode::Bit => Datatype::Opaque {
-            size: repeat,
+            size: repeat.div_ceil(8),
             #[cfg(feature = "alloc")]
             tag: Some(String::from("FITS_bit")),
         },
@@ -360,7 +577,8 @@ pub fn binary_format_to_datatype(code: BinaryFormatCode, repeat: usize) -> Datat
 /// ## Semantics
 ///
 /// - `A` type: repeat count becomes `FixedString { length: repeat }`.
-/// - `X` type (bit): repeat count becomes `Opaque { size: repeat }`.
+/// - `X` type (bit): repeat count in bits becomes `Opaque { size }` in bytes,
+///   `size = ceil(repeat / 8)`.
 /// - `P` / `Q` types (descriptors): repeat count is not applied as array
 ///   dimension since descriptors are self-describing structures.
 /// - All other scalar types with `repeat > 1`: wraps in
@@ -378,7 +596,7 @@ pub fn tform_to_datatype(tform: &str) -> Result<Datatype> {
     let datatype = match code {
         // Character: repeat is the string length.
         BinaryFormatCode::Char => binary_format_to_datatype(code, repeat),
-        // Bit: repeat is the opaque blob size in bytes.
+        // Bit: repeat bits pack into the opaque blob.
         BinaryFormatCode::Bit => binary_format_to_datatype(code, repeat),
         // Descriptors: structural types, repeat not used as array dim.
         BinaryFormatCode::Descriptor32 | BinaryFormatCode::Descriptor64 => {
@@ -472,6 +690,157 @@ mod tests {
         assert_rejects(
             &result,
             "invalid format: invalid FITS binary table format code: 'Z' in TFORM 'Z'",
+        );
+    }
+
+    #[test]
+    fn binary_tform_reads_variable_length_arrays() {
+        use BinaryFormatCode::{Char, Descriptor32, Descriptor64, Float32, Int32, Int64};
+
+        // FITS 4.0 section 7.3.5. astropy writes "PJ(2)", cfitsio "1PJ(2)".
+        let cases = [
+            ("PJ(2)", 1, Descriptor32, Some(Int32), Some(2)),
+            ("1PJ(2)", 1, Descriptor32, Some(Int32), Some(2)),
+            (
+                "QD(1800)",
+                1,
+                Descriptor64,
+                Some(BinaryFormatCode::Float64),
+                Some(1800),
+            ),
+            ("0PE(0)", 0, Descriptor32, Some(Float32), Some(0)),
+            ("1QK", 1, Descriptor64, Some(Int64), None),
+            ("1PA(7)x", 1, Descriptor32, Some(Char), Some(7)),
+            // `emax` is a hint, so a malformed one does not cost the column.
+            ("PJ()", 1, Descriptor32, Some(Int32), None),
+            ("PJ(2", 1, Descriptor32, Some(Int32), None),
+            ("1P", 1, Descriptor32, None, None),
+        ];
+        for (tform, repeat, code, element, max_len) in cases {
+            let parsed = BinaryTform::parse(tform).unwrap();
+            assert_eq!(parsed.repeat(), repeat, "{tform}");
+            assert_eq!(parsed.code(), code, "{tform}");
+            assert_eq!(parsed.element_code(), element, "{tform}");
+            assert_eq!(parsed.max_len(), max_len, "{tform}");
+            assert_eq!(parse_binary_format(tform).unwrap(), (repeat, code));
+        }
+    }
+
+    #[test]
+    fn binary_tform_rejects_malformed_variable_length_arrays() {
+        assert_rejects(
+            &BinaryTform::parse("2PJ(3)"),
+            "invalid format: variable-length array repeat count above 1 in TFORM: 2PJ(3)",
+        );
+        assert_rejects(
+            &BinaryTform::parse("PQ(3)"),
+            "invalid format: nested variable-length array in TFORM: PQ(3)",
+        );
+        assert_rejects(
+            &BinaryTform::parse("P(3)"),
+            "invalid format: invalid FITS binary table format code: '(' in TFORM 'P(3)'",
+        );
+    }
+
+    #[test]
+    fn binary_tform_reads_the_text_after_a_type_code() {
+        // `rAw`: `r` characters in substrings of `w`.
+        let parsed = BinaryTform::parse("20A5").unwrap();
+        assert_eq!(
+            (parsed.repeat(), parsed.code()),
+            (20, BinaryFormatCode::Char)
+        );
+        assert_eq!(parsed.substring_len(), Some(5));
+        for tform in ["20A", "20A0", "4A5", "A8"] {
+            let parsed = BinaryTform::parse(tform).unwrap();
+            assert_eq!(parsed.substring_len(), None, "{tform}");
+        }
+
+        // The standard gives other trailing text no meaning.
+        let parsed = BinaryTform::parse("3J9").unwrap();
+        assert_eq!(
+            (parsed.repeat(), parsed.code()),
+            (3, BinaryFormatCode::Int32)
+        );
+        assert_eq!(parsed.substring_len(), None);
+    }
+
+    #[test]
+    fn binary_tform_rejects_missing_or_oversized_parts() {
+        assert_rejects(
+            &BinaryTform::parse("12"),
+            "invalid format: missing FITS binary table format code in TFORM: 12",
+        );
+        assert_rejects(
+            &BinaryTform::parse("99999999999999999999J"),
+            "invalid format: invalid repeat count in TFORM: 99999999999999999999J",
+        );
+        let huge = alloc::format!("{}K", usize::MAX);
+        assert!(matches!(
+            BinaryTform::parse(&huge).unwrap().byte_width(),
+            Err(Error::Overflow)
+        ));
+    }
+
+    #[test]
+    fn bit_fields_round_up_to_whole_bytes() {
+        // FITS 4.0 section 7.3.3.1: an rX field is ceil(r / 8) bytes.
+        for (tform, width) in [
+            ("0X", 0),
+            ("X", 1),
+            ("3X", 1),
+            ("8X", 1),
+            ("9X", 2),
+            ("16X", 2),
+            ("17X", 3),
+        ] {
+            assert_eq!(
+                BinaryTform::parse(tform).unwrap().byte_width().unwrap(),
+                width,
+                "{tform}"
+            );
+            assert_eq!(
+                tform_to_datatype(tform).unwrap(),
+                Datatype::Opaque {
+                    size: width,
+                    tag: Some("FITS_bit".into()),
+                },
+                "{tform}"
+            );
+        }
+        assert_eq!(binary_field_width(BinaryFormatCode::Int32, 3), Some(12));
+        assert_eq!(
+            binary_field_width(BinaryFormatCode::Int32, usize::MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn ascii_tform_reads_width_and_decimals() {
+        for (tform, code, width, decimals) in [
+            ("A8", AsciiFormatCode::Char, 8, 0),
+            ("I10", AsciiFormatCode::Integer, 10, 0),
+            ("F8.3", AsciiFormatCode::Real, 8, 3),
+            ("E16.7", AsciiFormatCode::Real, 16, 7),
+            ("D25.17 ", AsciiFormatCode::DoubleReal, 25, 17),
+        ] {
+            assert_eq!(
+                AsciiTform::parse(tform).unwrap(),
+                AsciiTform { code, decimals },
+                "{tform}"
+            );
+            assert_eq!(ascii_field_width(tform), width, "{tform}");
+        }
+
+        // An unsupported type still has a width, so its neighbours decode.
+        assert!(matches!(
+            AsciiTform::parse("G10.4"),
+            Err(Error::UnsupportedFeature { .. })
+        ));
+        assert_eq!(ascii_field_width("G10.4"), 10);
+        assert_rejects(
+            &AsciiTform::parse("E"),
+            "invalid format: missing ASCII field width in TFORM: E",
         );
     }
 

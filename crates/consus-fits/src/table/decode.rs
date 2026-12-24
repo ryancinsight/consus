@@ -10,20 +10,30 @@
 //! Binary table encodings per FITS Standard 4.0 section 7.3.
 //! - All multi-byte integers and floats are stored big-endian.
 //! - Logical: b'T' = true, b'F' / 0x00 = false, other nonzero = true.
-//! - Char: repeat ASCII bytes form one fixed-length string.
+//! - Char: repeat ASCII bytes form one fixed-length string, which ends at the
+//!   first NUL. `TDIMn` or an `rAw` format splits the field into strings that
+//!   each end at their own NUL.
 //! - Bit: repeat bits in ceil(repeat/8) bytes, MSB-first.
+//! - A stored integer equal to `TNULLn` is undefined.
 //!
 //! ASCII table encodings per FITS Standard 4.0 section 7.2.
-//! - D exponent notation uses 'D' in place of 'E'.
+//! - A field equal to `TNULLn` is undefined. Any other blank numeric field is 0.
+//! - `F`, `E`, and `D` fields read alike. The exponent letter is `E`, `D`, or
+//!   absent before a sign.
+//! - A real field without a decimal point has an implicit one before its last
+//!   `d` digits, `d` from `Fw.d`.
 //!
 //! ## Invariants
 //!
 //! For `decode_binary_column`: `row.len() >= col.col_offset() + col.byte_width()`
 //! For `decode_ascii_column`: `row.len() >= col.col_offset() + col.byte_width()`
 
+#[cfg(feature = "alloc")]
+use core::fmt::Write;
+
 use consus_core::{Error, Result};
 
-use crate::types::{BinaryFormatCode, binary_format_element_size, parse_binary_format};
+use crate::types::format::{AsciiFormatCode, BinaryFormatCode, binary_format_element_size};
 
 use super::FitsTableColumn;
 
@@ -50,7 +60,8 @@ pub enum FitsColumnValue {
     Int32(i32),
     /// `K`: Big-endian signed 64-bit integer.
     Int64(i64),
-    /// `A` / ASCII string: fixed-length ASCII string. Trailing spaces stripped.
+    /// `A` / ASCII string: fixed-length ASCII string. In a binary table it ends
+    /// at the first NUL. Trailing spaces stripped.
     Chars(alloc::string::String),
     /// `E`: Big-endian IEEE 754 f32.
     Float32(f32),
@@ -64,9 +75,13 @@ pub enum FitsColumnValue {
     Descriptor32 { count: i32, offset: i32 },
     /// `Q`: 64-bit heap descriptor. 16 bytes = [count:i64 be][offset:i64 be].
     Descriptor64 { count: i64, offset: i64 },
-    /// Array of repeat > 1 scalar values (L, B, I, J, K, E, D, C, M).
-    /// Not used for A (Chars) or X (Bits).
+    /// Array of repeat > 1 scalar values (L, B, I, J, K, E, D, C, M), or of the
+    /// strings that `TDIMn` or an `rAw` format packs into one A field.
+    /// Not used for X (Bits).
     Array(alloc::vec::Vec<FitsColumnValue>),
+    /// The table marks this value as undefined: the field, or the stored B, I,
+    /// J, or K element, equals `TNULLn`.
+    Undefined,
 }
 /// Decode one column cell from a binary table row buffer.
 ///
@@ -75,7 +90,8 @@ pub enum FitsColumnValue {
 ///
 /// ## Errors
 /// - `BufferTooSmall` if `row` is shorter than `col_offset + byte_width`.
-/// - `InvalidFormat` if `column.format()` is not a valid TFORM string.
+/// - `InvalidFormat` if `column.format()` is not a valid TFORM string, or if a
+///   character field holds bytes that are not UTF-8.
 #[cfg(feature = "alloc")]
 pub fn decode_binary_column(row: &[u8], column: &FitsTableColumn) -> Result<FitsColumnValue> {
     let col_offset = column.col_offset();
@@ -85,7 +101,8 @@ pub fn decode_binary_column(row: &[u8], column: &FitsTableColumn) -> Result<Fits
         required: end,
         provided: row.len(),
     })?;
-    let (repeat, code) = parse_binary_format(column.format())?;
+    let tform = column.binary_tform()?;
+    let (repeat, code) = (tform.repeat(), tform.code());
 
     // Bit and Char have special repeat semantics not handled by the scalar path.
     match code {
@@ -96,17 +113,25 @@ pub fn decode_binary_column(row: &[u8], column: &FitsTableColumn) -> Result<Fits
             });
         }
         BinaryFormatCode::Char => {
-            // All `repeat` chars form one string; trailing spaces stripped.
-            let raw = core::str::from_utf8(cell).unwrap_or("");
-            let s = raw.trim_end_matches(' ').to_owned();
-            return Ok(FitsColumnValue::Chars(s));
+            return match column.string_array() {
+                // Any characters after the last string are fill.
+                Some(strings) if strings.count != 1 => cell
+                    .chunks_exact(strings.width)
+                    .take(strings.count)
+                    .map(|chars| decode_chars(chars, column))
+                    .collect::<Result<_>>()
+                    .map(FitsColumnValue::Array),
+                Some(strings) => decode_chars(&cell[..strings.width.min(cell.len())], column),
+                None => decode_chars(cell, column),
+            };
         }
         _ => {}
     }
 
+    let null = column.null_integer();
     let elem_size = binary_format_element_size(code);
     if repeat == 1 {
-        decode_scalar_binary(code, cell)
+        decode_scalar_binary(code, cell).map(|value| undefined_if_null(value, null))
     } else {
         // `repeat` is the count from the `TFORMn` card, bounded only by what a
         // 20-digit card can express. Each element must be backed by
@@ -122,20 +147,61 @@ pub fn decode_binary_column(row: &[u8], column: &FitsTableColumn) -> Result<Fits
                 required: stop,
                 provided: cell.len(),
             })?;
-            values.push(decode_scalar_binary(code, slice)?);
+            values.push(undefined_if_null(decode_scalar_binary(code, slice)?, null));
         }
         Ok(FitsColumnValue::Array(values))
     }
 }
+
+/// Decode the bytes of one binary-table string.
+///
+/// The string ends at the first NUL, and what follows it is undefined (FITS 4.0
+/// section 7.3.3.1). astropy fills short strings with NULs, and other writers
+/// use spaces.
+#[cfg(feature = "alloc")]
+fn decode_chars(field: &[u8], column: &FitsTableColumn) -> Result<FitsColumnValue> {
+    let end = field
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(field.len());
+    let text = core::str::from_utf8(&field[..end]).map_err(|error| Error::InvalidFormat {
+        message: alloc::format!(
+            "character field of FITS table column {} is not ASCII: byte 0x{:02x}",
+            column.index(),
+            field[error.valid_up_to()]
+        ),
+    })?;
+    Ok(FitsColumnValue::Chars(text.trim_end_matches(' ').into()))
+}
+
+/// Replace a stored integer that equals the `TNULLn` sentinel.
+#[cfg(feature = "alloc")]
+fn undefined_if_null(value: FitsColumnValue, null: Option<i64>) -> FitsColumnValue {
+    let stored = match value {
+        FitsColumnValue::UInt8(stored) => i64::from(stored),
+        FitsColumnValue::Int16(stored) => i64::from(stored),
+        FitsColumnValue::Int32(stored) => i64::from(stored),
+        FitsColumnValue::Int64(stored) => stored,
+        _ => return value,
+    };
+    if null == Some(stored) {
+        FitsColumnValue::Undefined
+    } else {
+        value
+    }
+}
+
 /// Decode one column cell from an ASCII table row buffer.
 ///
 /// Extracts `row[col.col_offset()..col.col_offset() + col.byte_width()]`,
 /// interprets as ASCII, trims whitespace, and parses per the column's
-/// FITS Standard 4.0 section 7.2 format code.
+/// FITS Standard 4.0 section 7.2 format code. A field equal to `TNULLn` is
+/// [`FitsColumnValue::Undefined`], and any other blank numeric field is 0.
 ///
 /// ## Errors
 /// - `BufferTooSmall` if `row` is shorter than `col_offset + byte_width`.
-/// - `InvalidFormat` if the field content cannot be parsed for numeric types.
+/// - `InvalidFormat` if the field content cannot be parsed for numeric types,
+///   or if `column.format()` has no field width.
 /// - `UnsupportedFeature` for unrecognised format codes.
 #[cfg(feature = "alloc")]
 pub fn decode_ascii_column(row: &[u8], column: &FitsTableColumn) -> Result<FitsColumnValue> {
@@ -146,62 +212,97 @@ pub fn decode_ascii_column(row: &[u8], column: &FitsTableColumn) -> Result<FitsC
         required: end,
         provided: row.len(),
     })?;
-    let field = core::str::from_utf8(cell).map_err(|_| Error::InvalidFormat {
+    let trimmed = core::str::from_utf8(cell.trim_ascii()).map_err(|_| Error::InvalidFormat {
         #[cfg(feature = "alloc")]
         message: "ASCII table column contains non-UTF-8 bytes".into(),
     })?;
-    let trimmed = field.trim();
 
-    // Identify format code as first ASCII-alphabetic char in TFORMAn.
-    let code_char = column
-        .format()
-        .chars()
-        .find(|c| c.is_ascii_alphabetic())
-        .unwrap_or('A')
-        .to_ascii_uppercase();
-
-    match code_char {
-        'A' => Ok(FitsColumnValue::Chars(trimmed.to_owned())),
-        'I' => {
-            let v = trimmed.parse::<i64>().map_err(|_| Error::InvalidFormat {
-                #[cfg(feature = "alloc")]
-                message: alloc::format!("cannot parse ASCII integer field: '{trimmed}'"),
-            })?;
-            Ok(FitsColumnValue::Int64(v))
-        }
-        'F' | 'E' => {
-            let v = trimmed.parse::<f64>().map_err(|_| Error::InvalidFormat {
-                #[cfg(feature = "alloc")]
-                message: alloc::format!("cannot parse ASCII real field: '{trimmed}'"),
-            })?;
-            Ok(FitsColumnValue::Float64(v))
-        }
-        'D' => {
-            // FITS Fortran D-notation: replace D/d with E before parsing.
-            let normalized = {
-                let mut s = alloc::string::String::with_capacity(trimmed.len());
-                for c in trimmed.chars() {
-                    if c == 'D' || c == 'd' {
-                        s.push('E');
-                    } else {
-                        s.push(c);
-                    }
-                }
-                s
-            };
-            let v = normalized
-                .parse::<f64>()
-                .map_err(|_| Error::InvalidFormat {
-                    #[cfg(feature = "alloc")]
-                    message: alloc::format!("cannot parse ASCII D-notation field: '{trimmed}'"),
-                })?;
-            Ok(FitsColumnValue::Float64(v))
-        }
-        other => Err(Error::UnsupportedFeature {
-            #[cfg(feature = "alloc")]
-            feature: alloc::format!("ASCII TFORM format code '{other}'"),
-        }),
+    let tform = column.ascii_tform()?;
+    // `TNULLn` is space-filled to the field width, on either side: writers
+    // differ on how they justify it.
+    if column.null().is_some_and(|null| null.trim() == trimmed) {
+        return Ok(FitsColumnValue::Undefined);
     }
+
+    match tform.code {
+        AsciiFormatCode::Char => Ok(FitsColumnValue::Chars(trimmed.into())),
+        // "A blank field has value 0" (FITS 4.0 section 7.2.5).
+        AsciiFormatCode::Integer if trimmed.is_empty() => Ok(FitsColumnValue::Int64(0)),
+        AsciiFormatCode::Integer => {
+            trimmed
+                .parse()
+                .map(FitsColumnValue::Int64)
+                .map_err(|_| Error::InvalidFormat {
+                    message: alloc::format!("cannot parse ASCII integer field: '{trimmed}'"),
+                })
+        }
+        AsciiFormatCode::Real | AsciiFormatCode::DoubleReal if trimmed.is_empty() => {
+            Ok(FitsColumnValue::Float64(0.0))
+        }
+        AsciiFormatCode::Real | AsciiFormatCode::DoubleReal => {
+            parse_ascii_real(trimmed, tform.code, tform.decimals)
+                .map(FitsColumnValue::Float64)
+                .ok_or_else(|| Error::InvalidFormat {
+                    message: alloc::format!("cannot parse ASCII real field: '{trimmed}'"),
+                })
+        }
+    }
+}
+
+/// Parse an `Fw.d`, `Ew.d`, or `Dw.d` field without its surrounding spaces.
+///
+/// FITS 4.0 section 7.2.5: a decimal number, then an optional exponent written
+/// as `E` or `D` and an integer, or as a signed integer alone. A number without
+/// a decimal point has an implicit one before its last `decimals` digits,
+/// whether or not an exponent follows.
+#[cfg(feature = "alloc")]
+fn parse_ascii_real(field: &str, format: AsciiFormatCode, decimals: usize) -> Option<f64> {
+    // Rust reads a number with an `E` exponent or none. Only a missing point
+    // can give that number another value here.
+    if format != AsciiFormatCode::DoubleReal
+        && let Ok(value) = field.parse()
+        && (decimals == 0 || field.contains('.'))
+    {
+        return Some(value);
+    }
+
+    let mantissa_end = field
+        .bytes()
+        .enumerate()
+        .position(|(index, byte)| match byte {
+            b'E' | b'e' | b'D' | b'd' => true,
+            b'+' | b'-' => index > 0,
+            _ => false,
+        })
+        .unwrap_or(field.len());
+    let (mantissa, exponent) = field.split_at(mantissa_end);
+    let digits = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
+    if !digits.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        // "nan" and "inf", which the standard forbids and astropy writes.
+        return field.parse().ok();
+    }
+
+    let mut text = alloc::string::String::with_capacity(field.len() + 8);
+    text.push_str(mantissa);
+    text.push('e');
+    let exponent = match exponent.strip_prefix(['E', 'e', 'D', 'd']) {
+        Some(exponent) => exponent,
+        None if exponent.is_empty() => "0",
+        None => exponent,
+    };
+    if decimals == 0 || mantissa.contains('.') {
+        text.push_str(exponent);
+    } else {
+        // Moving the point is an exponent shift, so the decimal-to-binary
+        // conversion is the only rounding. Parsing and then dividing by 10^d
+        // can round twice.
+        let shifted = exponent
+            .parse::<i64>()
+            .ok()?
+            .checked_sub(i64::try_from(decimals).ok()?)?;
+        write!(text, "{shifted}").ok()?;
+    }
+    text.parse().ok()
 }
 
 /// Read one big-endian fixed-width scalar, or report a short buffer.
@@ -329,10 +430,22 @@ fn decode_scalar_binary(code: BinaryFormatCode, bytes: &[u8]) -> Result<FitsColu
 }
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
+    use alloc::{borrow::ToOwned, vec::Vec};
+
     use super::*;
     use consus_core::Datatype;
+    use consus_core::test_support::assert_rejects;
 
     fn col(format: &str, byte_width: usize, col_offset: usize) -> FitsTableColumn {
+        col_with_null(format, byte_width, col_offset, None)
+    }
+
+    fn col_with_null(
+        format: &str,
+        byte_width: usize,
+        col_offset: usize,
+        null: Option<&str>,
+    ) -> FitsTableColumn {
         use crate::unit::{ByteWidth, ColumnOffset, FitsScaling, FitsTableColumnParts};
         FitsTableColumn::from_parts(FitsTableColumnParts {
             index: 1,
@@ -343,7 +456,7 @@ mod tests {
             column_offset: ColumnOffset::new(col_offset),
             unit: None,
             display: None,
-            null_sentinel: None,
+            null_sentinel: null.map(Into::into),
             scaling: FitsScaling::identity(),
         })
     }
@@ -458,6 +571,89 @@ mod tests {
         assert_eq!(
             decode_binary_column(&row, &col("4A", 4, 0)).unwrap(),
             FitsColumnValue::Chars("HI".to_owned())
+        );
+    }
+
+    #[test]
+    fn binary_char_ends_at_the_first_nul() {
+        // FITS 4.0 section 7.3.3.1. A leading NUL is the null string, and the
+        // bytes after a NUL are undefined, so they are not checked.
+        for (row, expected) in [
+            (&b"ok\0\0"[..], "ok"),
+            (b"ab\0c", "ab"),
+            (b"\0abc", ""),
+            (b"a \0 ", "a"),
+            (b"ab\0\xe9", "ab"),
+        ] {
+            assert_eq!(
+                decode_binary_column(row, &col("4A", 4, 0)).unwrap(),
+                FitsColumnValue::Chars(expected.to_owned()),
+                "{row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn binary_char_reports_bytes_that_are_not_text() {
+        // Latin-1 "é". The error names it. The old result was an empty string.
+        let result = decode_binary_column(b"a\xe9  ", &col("4A", 4, 0));
+        assert_rejects(
+            &result,
+            "invalid format: character field of FITS table column 1 is not ASCII: byte 0xe9",
+        );
+    }
+
+    #[test]
+    fn binary_char_substrings_each_end_at_their_own_nul() {
+        // `rAw`, with the NUL fill that astropy gives these four strings.
+        let row = b"ab\0\0\0cd\0\0\0\0\0\0\0\0gh\0\0\0";
+        assert_eq!(
+            decode_binary_column(row, &col("20A5", 20, 0)).unwrap(),
+            FitsColumnValue::Array(
+                ["ab", "cd", "", "gh"]
+                    .map(|text| FitsColumnValue::Chars(text.to_owned()))
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn binary_integers_equal_to_tnull_are_undefined() {
+        use FitsColumnValue::{Array, Float32, Int16, Int32, Int64, UInt8, Undefined};
+
+        let cases: [(&str, &str, Vec<u8>, FitsColumnValue); 8] = [
+            ("B", "255", vec![255], Undefined),
+            ("B", "255", vec![254], UInt8(254)),
+            ("I", "-1", (-1_i16).to_be_bytes().into(), Undefined),
+            ("I", "65535", (-1_i16).to_be_bytes().into(), Int16(-1)),
+            ("J", "-999", (-999_i32).to_be_bytes().into(), Undefined),
+            (
+                "K",
+                "-9223372036854775808",
+                i64::MIN.to_be_bytes().into(),
+                Undefined,
+            ),
+            (
+                "3J",
+                "0",
+                [5_i32, 0, 7].map(i32::to_be_bytes).concat(),
+                Array(vec![Int32(5), Undefined, Int32(7)]),
+            ),
+            // TNULLn applies to integers only (FITS 4.0 section 7.3.2).
+            ("E", "0", 0_f32.to_be_bytes().into(), Float32(0.0)),
+        ];
+        for (format, null, row, expected) in cases {
+            let column = col_with_null(format, row.len(), 0, Some(null));
+            assert_eq!(
+                decode_binary_column(&row, &column).unwrap(),
+                expected,
+                "{format} {null}"
+            );
+        }
+        let text = col_with_null("K", 8, 0, Some("N/A"));
+        assert_eq!(
+            decode_binary_column(&7_i64.to_be_bytes(), &text).unwrap(),
+            Int64(7)
         );
     }
 
@@ -659,6 +855,88 @@ mod tests {
         assert_eq!(
             decode_ascii_column(&row, &col("E16.7", 15, 0)).unwrap(),
             FitsColumnValue::Float64(150.0)
+        );
+    }
+
+    #[test]
+    fn ascii_real_without_a_point_has_an_implicit_one() {
+        // FITS 4.0 section 7.2.5. The point goes before the last `d` digits,
+        // with or without an exponent, and an explicit point overrides `d`.
+        // The expected values are the decimal literals that result. astropy
+        // 8.0.3 is not a reference here: it ignores `d`.
+        for (format, field, expected) in [
+            ("F8.3", "   12345", 12.345),
+            ("F8.3", "12345   ", 12.345),
+            ("F8.3", "  12.345", 12.345),
+            ("F8.3", "  -12345", -12.345),
+            ("F8.3", "  +12345", 12.345),
+            ("F8.3", "       7", 0.007),
+            ("F8.3", "    5.  ", 5.0),
+            ("F8.0", "   12345", 12345.0),
+            ("F8", "   12345", 12345.0),
+            ("E12.4", "       12345", 1.2345),
+            ("E12.4", "     12345E2", 123.45),
+            ("E12.4", "    12345E-2", 0.012345),
+            ("E12.4", "  1.2345E+02", 123.45),
+            ("E12.4", "     12345+2", 123.45),
+            ("E12.4", "    1.2345-2", 0.012345),
+            ("D12.4", "    12345D+2", 123.45),
+            ("D12.4", "  1.2345d+02", 123.45),
+            // Parsing these 20 digits and then dividing by 1e17 rounds twice and
+            // lands on the neighbouring f64.
+            ("D25.17", "     67515448340910453820", 675.1544834091045),
+        ] {
+            assert_eq!(
+                decode_ascii_column(field.as_bytes(), &col(format, field.len(), 0)).unwrap(),
+                FitsColumnValue::Float64(expected),
+                "{format} {field:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ascii_real_rejects_what_is_not_a_number() {
+        for field in ["1.2.3", "12 34", "E5", "1E", "1D+", "1+", "-", "."] {
+            let result = decode_ascii_column(field.as_bytes(), &col("E12.4", field.len(), 0));
+            assert!(
+                matches!(result, Err(Error::InvalidFormat { .. })),
+                "{field:?}: {result:?}"
+            );
+        }
+        // astropy writes NaN as this text.
+        let nan = decode_ascii_column(b"     nan", &col("F8.3", 8, 0)).unwrap();
+        assert!(matches!(nan, FitsColumnValue::Float64(value) if value.is_nan()));
+    }
+
+    #[test]
+    fn ascii_blank_numeric_fields_are_zero_unless_tnull_is_blank() {
+        use FitsColumnValue::{Float64, Int64, Undefined};
+
+        // "A blank field has value 0" (FITS 4.0 section 7.2.5).
+        for (format, null, field, expected) in [
+            ("I8", None, "        ", Int64(0)),
+            ("F8.3", None, "        ", Float64(0.0)),
+            ("I8", Some("---"), "        ", Int64(0)),
+            ("I8", Some(""), "        ", Undefined),
+            ("I8", Some("---"), "     ---", Undefined),
+            ("I8", Some("---"), "---     ", Undefined),
+            ("F8.3", Some("-99.999"), " -99.999", Undefined),
+            ("F8.3", Some("-99.999"), " -99.998", Float64(-99.998)),
+            ("A8", Some("NULL"), "NULL    ", Undefined),
+        ] {
+            assert_eq!(
+                decode_ascii_column(field.as_bytes(), &col_with_null(format, 8, 0, null)).unwrap(),
+                expected,
+                "{format} {null:?} {field:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ascii_format_without_a_width_is_not_read_as_blank() {
+        assert_rejects(
+            &decode_ascii_column(b"12345", &col("E", 0, 0)),
+            "invalid format: missing ASCII field width in TFORM: E",
         );
     }
 

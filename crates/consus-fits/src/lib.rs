@@ -108,7 +108,8 @@ pub use table::{
     FitsAsciiTableDescriptor, FitsBinaryTableDescriptor, FitsColumnValue, FitsTableColumn,
 };
 pub use types::{
-    BinaryFormatCode, Bitpix, HduType, binary_format_element_size, parse_binary_format,
+    BinaryFormatCode, BinaryTform, Bitpix, HduType, binary_field_width, binary_format_element_size,
+    parse_binary_format,
 };
 #[cfg(feature = "alloc")]
 pub use types::{binary_format_to_datatype, tform_to_datatype};
