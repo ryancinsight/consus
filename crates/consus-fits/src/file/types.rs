@@ -219,7 +219,17 @@ where
 
     while offset < file_len {
         let index = FitsHduIndex::new(hdus.len());
-        let (header, header_block) = read_header_at(io, offset, index.is_primary())?;
+        let mut record = read_first_record(io, offset, file_len)?;
+        // Some writers pad a file with zeros beyond its last data unit. A zero
+        // record is no header, so it ends no HDU and starts none.
+        if !index.is_primary() && record.iter().all(|&byte| byte == 0) {
+            offset = offset
+                .checked_add(FITS_LOGICAL_RECORD_LEN as u64)
+                .ok_or(Error::Overflow)?;
+            continue;
+        }
+
+        let (header, header_block) = read_header_at(io, offset, &mut record, index.is_primary())?;
         let data_offset = offset
             .checked_add(
                 u64::try_from(header_block.padded_byte_len()).map_err(|_| Error::Overflow)?,
@@ -234,10 +244,33 @@ where
     FitsHduSequence::new(hdus)
 }
 
+/// Read the record at `offset`, which is before `file_len`.
+///
+/// A file may end inside the record. Zeros there read as a zero record, and
+/// anything else is the I/O error of a short file.
+#[cfg(feature = "alloc")]
+fn read_first_record<IO: ReadAt>(
+    io: &IO,
+    offset: u64,
+    file_len: u64,
+) -> Result<[u8; FITS_LOGICAL_RECORD_LEN]> {
+    let mut record = [0u8; FITS_LOGICAL_RECORD_LEN];
+    let available = usize::try_from(file_len - offset)
+        .map_or(record.len(), |available| available.min(record.len()));
+    io.read_at(offset, &mut record[..available])?;
+    if available < record.len() && record.iter().any(|&byte| byte != 0) {
+        io.read_at(offset, &mut record)?;
+    }
+    Ok(record)
+}
+
+/// Parse the header at `start_offset`. `record` holds its first record and is
+/// the buffer for the others.
 #[cfg(feature = "alloc")]
 fn read_header_at<IO: ReadAt>(
     io: &IO,
     start_offset: u64,
+    record: &mut [u8; FITS_LOGICAL_RECORD_LEN],
     primary: bool,
 ) -> Result<(FitsHeader, FitsHeaderBlock)> {
     let mut raw_cards = Vec::new();
@@ -245,10 +278,7 @@ fn read_header_at<IO: ReadAt>(
     let mut saw_end = false;
 
     loop {
-        let mut block = [0u8; FITS_LOGICAL_RECORD_LEN];
-        io.read_at(block_offset, &mut block)?;
-
-        for chunk in block.chunks_exact(80) {
+        for chunk in record.chunks_exact(80) {
             let card = FitsCard::parse(chunk)?;
             raw_cards.extend_from_slice(chunk);
             if card.is_end() {
@@ -264,6 +294,7 @@ fn read_header_at<IO: ReadAt>(
         block_offset = block_offset
             .checked_add(u64::try_from(FITS_LOGICAL_RECORD_LEN).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
+        io.read_at(block_offset, record)?;
     }
 
     if !saw_end {

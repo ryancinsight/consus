@@ -107,6 +107,13 @@
 - [patch] `consus-fits`: a binary-table string ends at its first NUL, and one
   with bytes that are not UTF-8 is `InvalidFormat` instead of an empty string
   ([#292](https://github.com/ryancinsight/consus/issues/292)).
+- [patch] `consus-fits` ignores zero bytes after the last HDU, as astropy does.
+  They failed the file, except for up to one record after an empty primary, which
+  the phantom data unit of #278 hid along with any other content. Nonzero bytes
+  there are now an error after every HDU.
+- [patch] `consus-fits` rejects a `NAXIS` outside 0 to 999 (FITS 4.0 section
+  4.4.1.1) before it sizes the axis list. `NAXIS = 9223372036854775807` panicked
+  and `NAXIS = 1000000000` reserved 8 GB.
 - [patch] `consus-fits` resolves the type code and the null sentinel of a binary
   table cell once, not per element. An array cell takes 35 to 75% fewer
   instructions than before.

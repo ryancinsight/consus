@@ -488,3 +488,54 @@ fn blank_padded_xtension_values_open_after_a_primary_image() {
         [1, 2, 3].map(FitsColumnValue::Int64)
     );
 }
+
+/// astropy 8.0.3 opens each zero-padded file with the HDUs before the padding,
+/// and rejects each file with a full record of anything else.
+#[test]
+fn zero_padding_after_the_last_hdu_is_ignored() {
+    let mut empty = Vec::new();
+    push_hdu(&mut empty, EMPTY_PRIMARY, &[], 0);
+    let mut image = Vec::new();
+    push_hdu(
+        &mut image,
+        &[
+            "SIMPLE  =                    T / conforms to FITS standard",
+            "BITPIX  =                    8 / array data type",
+            "NAXIS   =                    1 / number of array dimensions",
+            "NAXIS1  =                    4",
+            "EXTEND  =                    T",
+        ],
+        &[1, 2, 3, 4],
+        0,
+    );
+    let extension = &mission_file()[RECORD..3 * RECORD];
+
+    for (base, hdus) in [(empty, 1), (image, 1), (mission_file(), 5)] {
+        for zeros in [100, RECORD, 2 * RECORD, RECORD + 1] {
+            let mut padded = base.clone();
+            padded.resize(base.len() + zeros, 0);
+            let file = open(padded);
+            assert_eq!(file.hdu_count(), hdus, "{zeros} zero bytes");
+        }
+
+        // An extension after a zero record keeps a header without zero cards.
+        let mut later = base.clone();
+        later.resize(base.len() + RECORD, 0);
+        later.extend_from_slice(extension);
+        let file = open(later);
+        assert_eq!(file.hdu_count(), hdus + 1);
+        assert_eq!(file.hdu(hdus).unwrap().header().len(), 8);
+
+        for tail in [b" ".repeat(RECORD), b"junk".repeat(RECORD / 4)] {
+            let bytes = [base.clone(), tail].concat();
+            assert!(FitsFile::open(MemCursor::from_bytes(bytes)).is_err());
+        }
+    }
+}
+
+#[test]
+fn a_zero_file_has_no_primary() {
+    for len in [100, RECORD, 3 * RECORD] {
+        assert!(FitsFile::open(MemCursor::from_bytes(vec![0; len])).is_err());
+    }
+}

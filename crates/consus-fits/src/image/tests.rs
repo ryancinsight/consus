@@ -1,4 +1,5 @@
 use super::*;
+use consus_core::test_support::assert_rejects;
 use consus_core::{Error, Selection};
 use consus_io::MemCursor;
 
@@ -301,4 +302,37 @@ fn an_overflowing_axis_product_is_an_error() {
         descriptor.logical_data_len(),
         Err(Error::Overflow)
     ));
+}
+
+#[test]
+fn naxis_outside_the_standard_range_is_rejected_before_allocating() {
+    // FITS 4.0 section 4.4.1.1: 0 to 999. When the card sized the axis list
+    // directly, the first value panicked and the second reserved 8 GB.
+    for naxis in ["9223372036854775807", "1000000000", "1000", "-1"] {
+        let card = alloc::format!("NAXIS   = {naxis:>20}");
+        let bytes = header_bytes(&[
+            "XTENSION= 'IMAGE   '",
+            "BITPIX  =                    8",
+            &card,
+            "END",
+        ]);
+        let header = crate::file::types::parse_extension_header_bytes(&bytes).unwrap();
+        assert_rejects(
+            &FitsImageDescriptor::from_header(&header),
+            "invalid format: NAXIS must be an integer from 0 to 999",
+        );
+    }
+
+    // 999 is in range. This header fails on its missing axis cards instead.
+    let bytes = header_bytes(&[
+        "SIMPLE  =                    T",
+        "BITPIX  =                    8",
+        "NAXIS   =                  999",
+        "END",
+    ]);
+    let header = parse_header_bytes(&bytes).unwrap();
+    assert_rejects(
+        &FitsImageDescriptor::from_header(&header),
+        "invalid format: missing required FITS keyword: NAXIS1",
+    );
 }

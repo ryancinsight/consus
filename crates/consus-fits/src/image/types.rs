@@ -13,6 +13,10 @@ use crate::unit::{FitsScaling, FitsUnit};
 
 pub use crate::unit::FitsImageScaling;
 
+/// The largest `NAXIS` that FITS 4.0 section 4.4.1.1 allows.
+#[cfg(feature = "alloc")]
+const MAX_NAXIS: usize = 999;
+
 /// Random-groups metadata for legacy FITS image payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FitsRandomGroups {
@@ -98,11 +102,13 @@ impl FitsImageDescriptor {
             .required_integer("BITPIX")
             .and_then(Bitpix::from_i64)?;
 
+        // The card is untrusted, and the rank sizes the reservation below, so
+        // the limit of the standard is checked first.
         let naxis = header.required_integer("NAXIS")?;
-        if naxis < 0 {
-            return invalid_format("NAXIS must be a non-negative integer");
-        }
-        let rank = usize::try_from(naxis).map_err(|_| Error::Overflow)?;
+        let rank = match usize::try_from(naxis) {
+            Ok(rank) if rank <= MAX_NAXIS => rank,
+            _ => return invalid_format("NAXIS must be an integer from 0 to 999"),
+        };
 
         let mut axis_lengths = Vec::with_capacity(rank);
         for axis_index in 1..=rank {
