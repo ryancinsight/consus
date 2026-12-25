@@ -277,29 +277,29 @@ fn indexed_edge_addresses_follow_the_file_width() {
     }
 }
 
+// One B-tree leaf has 64 entries. A fixed array of more than 1024 is paged,
+// which was not supported when this test was written.
 #[test]
 fn index_capacity_matches_the_emitted_format() {
     let _trace = trace();
-    for (version, n) in [(3, 64), (4, 1024)] {
-        let expected = info_span!("arrange", version)
+    for (version, n) in [(3, 64), (4, 1024), (4, 1025)] {
+        let expected = info_span!("arrange", version, n)
             .in_scope(|| (1..=u8::MAX).cycle().take(n).collect::<Vec<_>>());
-        let (full, oversize) = info_span!("act", version).in_scope(|| {
-            (
-                byte_array(&[n], &[1], version, 8),
-                byte_array(&[n + 1], &[1], version, 8),
-            )
-        });
-        info_span!("assert", version).in_scope(|| {
+        let full = info_span!("act", version, n).in_scope(|| byte_array(&[n], &[1], version, 8));
+        info_span!("assert", version, n).in_scope(|| {
             assert_eq!(
                 read(&full.expect("full index"), "values").expect("values"),
                 expected
             );
-            assert!(matches!(
-                oversize,
-                Err(consus_core::Error::UnsupportedFeature { .. })
-            ));
         });
     }
+    let oversize = info_span!("act").in_scope(|| byte_array(&[65], &[1], 3, 8));
+    info_span!("assert").in_scope(|| {
+        assert!(matches!(
+            oversize,
+            Err(consus_core::Error::UnsupportedFeature { .. })
+        ));
+    });
 }
 
 #[test]
