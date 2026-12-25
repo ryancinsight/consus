@@ -20,21 +20,26 @@ consus-hdf5 = { version = "0.4", default-features = false }
 Read: superblocks v1/v2/v3, object headers, datatype and dataspace parsing, link
 traversal (including soft-link path resolution), attribute parsing, contiguous
 dataset reads (including a streaming `std::io::Read` over the
-payload, `Hdf5File::contiguous_dataset_reader`), chunk metadata parsing, and dense link/attribute enumeration.
+payload, `Hdf5File::contiguous_dataset_reader`), chunked dataset reads, and
+dense link/attribute enumeration.
+
+Chunked reads cover data layout versions 3, 4 and 5 with every chunk index:
+version 1 B-tree, single chunk, implicit, fixed array, extensible array, and
+version 2 B-tree. Elements without storage have the fill value. Index checksums
+and Fletcher-32 chunk checksums are verified. The filters are deflate, shuffle
+and Fletcher-32, and the codecs that are enabled in `consus-compression`.
 
 Write: superblock v2, object header v2, datatype/dataspace/layout encoding,
 contiguous dataset data blocks, hard- and soft-link encoding, attribute
-encoding, and chunked datasets (data layout v3 message, v1 raw-data chunk
-B-tree leaf index, resolved chunk index address, filter pipeline metadata).
+encoding, and chunked datasets. Data layout version 3 has a version 1 B-tree of
+one leaf (up to 64 chunks). Version 4 has a fixed array for fixed dimensions, and
+a version 2 B-tree of one leaf (up to 65,535 chunks) for unlimited ones.
 Edge chunks occupy the full chunk shape on disk. The writer pads the
-overhang with the fill value. It supports one v1 tree leaf (up to 64 entries)
-and unfiltered v4 fixed arrays without paging (up to 1,024 entries).
+overhang with the fill value.
 Explicitly sized clipped legacy chunks remain readable. Ambiguous legacy
 fixed arrays can return `InvalidFormat` to avoid silently mixing rows.
-See `tests/edge_chunks.rs` and `tests/data/edge_chunks.py` for interoperability checks.
-
-Compressed chunked writes are tracked under the filter pipeline; full
-compression roundtrip coverage is in progress.
+See `tests/edge_chunks.rs`, `tests/chunk_index.rs` and the scripts in
+`tests/data` for interoperability checks.
 
 Chunk reads can be executed in parallel through Moirai under the
 `parallel-io` feature. Async HDF5 reads are enabled with the `async` feature
