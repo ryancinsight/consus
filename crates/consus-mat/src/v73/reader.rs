@@ -16,19 +16,54 @@ mod imp {
     use consus_io::{ReadAt, SliceReader};
     pub fn read_mat_v73(data: &[u8]) -> Result<Vec<(String, MatArray)>, MatError> {
         let file = Hdf5File::open(SliceReader::new(data)).map_err(MatError::from)?;
-        collect_variables(&file)
+        collect_variables(&file, Walk::new(data.len()))
+    }
+    /// Position in the walk through the groups, and what is left of its bounds.
+    ///
+    /// HDF5 links form a graph, not a tree. A group may link to itself, which the
+    /// depth limit ends. Each group of a chain may link twice to the next, which
+    /// gives 2^n paths of length n, so the links that the walk lists are bounded
+    /// too.
+    struct Walk {
+        depth: u16,
+        links: usize,
+        link_limit: usize,
+    }
+    impl Walk {
+        /// Start a walk through a file of `file_length` bytes, which holds fewer
+        /// links than bytes.
+        const fn new(file_length: usize) -> Self {
+            Self {
+                depth: 0,
+                links: 0,
+                link_limit: file_length,
+            }
+        }
+        fn list_links(&mut self, count: usize) -> Result<(), MatError> {
+            self.links = self.links.saturating_add(count);
+            if self.links > self.link_limit {
+                return Err(MatError::from(consus_core::Error::ResourceLimit {
+                    what: "mat v7.3 links",
+                    requested: self.links as u64,
+                    limit: self.link_limit as u64,
+                }));
+            }
+            Ok(())
+        }
     }
     fn collect_variables<R: ReadAt + Sync>(
         file: &Hdf5File<R>,
+        mut walk: Walk,
     ) -> Result<Vec<(String, MatArray)>, MatError> {
         let root = file.list_root_group().map_err(MatError::from)?;
+        walk.list_links(root.len())?;
         let mut vars = Vec::new();
         for entry in root {
             let (name, addr, _) = entry;
             if name.starts_with("#") || name == "refs" {
                 continue;
             }
-            let array = load_variable(file, addr)?;
+            let array = load_variable(file, addr, &mut walk)?;
             vars.push((name, array));
         }
         Ok(vars)
@@ -129,11 +164,19 @@ mod imp {
     fn load_variable<R: ReadAt + Sync>(
         file: &Hdf5File<R>,
         addr: u64,
+        walk: &mut Walk,
     ) -> Result<MatArray, MatError> {
         let attrs = file.attributes_at(addr).map_err(MatError::from)?;
         let class = matlab_class_attr(&attrs).unwrap_or_else(|| String::from("double"));
         match file.node_type_at(addr).map_err(MatError::from)? {
-            NodeType::Group => load_group(file, addr, &class, &attrs),
+            NodeType::Group => {
+                let outer = walk.depth;
+                let budget = &file.context().budget;
+                walk.depth = budget.descend(outer, "mat v7.3 group nesting")?;
+                let group = load_group(file, addr, &class, &attrs, walk)?;
+                walk.depth = outer;
+                Ok(group)
+            }
             NodeType::Dataset | NodeType::NamedDatatype => {
                 if is_matlab_empty(&attrs) {
                     // The dataset holds the dimensions, not the values.
@@ -315,6 +358,7 @@ mod imp {
         addr: u64,
         class: &str,
         attrs: &[consus_hdf5::attribute::Hdf5Attribute],
+        walk: &mut Walk,
     ) -> Result<MatArray, MatError> {
         if attrs.iter().any(|a| a.name == "MATLAB_sparse") {
             // MATLAB stores a sparse matrix as a group of `data`, `ir`, and `jc`.
@@ -323,6 +367,7 @@ mod imp {
             )));
         }
         let children = file.list_group_at(addr).map_err(MatError::from)?;
+        walk.list_links(children.len())?;
         if class == "struct" {
             // Preserve struct array shape from the MATLAB_dims attribute.
             // For a non-scalar struct array, MATLAB_dims encodes [M, N, ...].
@@ -335,7 +380,7 @@ mod imp {
                 if nm.starts_with("#") {
                     continue;
                 }
-                let el = load_variable(file, *fa)?;
+                let el = load_variable(file, *fa, walk)?;
                 // For non-scalar struct arrays each field dataset contains numel
                 // packed values; split into one MatArray per struct element.
                 let elements = split_field_elements(el, numel);
@@ -359,7 +404,7 @@ mod imp {
             let mut cells = Vec::with_capacity(sorted.len());
             for child in &sorted {
                 let (_, ca, _) = **child;
-                cells.push(load_variable(file, ca)?);
+                cells.push(load_variable(file, ca, walk)?);
             }
             let n = cells.len();
             Ok(MatArray::Cell(MatCellArray::new(vec![1, n], cells)?))

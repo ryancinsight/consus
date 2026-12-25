@@ -68,7 +68,9 @@ Every variable loaded from a `.mat` file is returned as a `MatArray` variant:
 `MatCharArray::data` holds the UTF-16 code units that MATLAB stores, one per
 element in column-major order, so its length equals the shape product and no
 unit is lost. `to_string_lossy` decodes the characters in that order, and
-`row_to_string_lossy` decodes one row of a character matrix.
+`row_to_string_lossy` decodes one row of a character matrix. A text file whose
+shape counts characters, as scipy writes it, gets a column for each code unit of
+its longest row, and spaces after the shorter rows.
 
 `MatSparseArray` holds the stored elements of the matrix as f64, whatever
 numeric type the file uses. `class` tells `sparse double` from
@@ -94,6 +96,10 @@ The following format features are intentionally unsupported and return
 - MAT v7.3 empty arrays (`MATLAB_empty`)
 - MAT v7.3 object references, which hold cell elements and the fields of struct
   arrays
+
+Resource limits are errors too. Groups and cells nest up to 64 levels, and a
+v7.3 walk lists no more links than the file has bytes, because HDF5 links may
+form cycles. Text that must be widened may take 64 MiB.
 - MAT v7.3 compact and virtual HDF5 dataset layouts
 
 ## Version-specific notes

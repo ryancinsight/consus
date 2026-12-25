@@ -84,10 +84,29 @@ def sparse_matrix(file):
     group["jc"] = np.array([0, 1, 2], "<u8")
 
 
-def write_v73(path, contents):
+def group_cycle(file):
+    """A struct group with a field that is the group itself."""
+    group = file.create_group("s")
+    group.attrs["MATLAB_class"] = np.bytes_("struct")
+    group["self"] = group
+
+
+def shared_groups(file):
+    """Forty groups in a chain, each with two links to the next: 2^40 paths."""
+    groups = [file.create_group("s")]
+    for _ in range(39):
+        groups.append(file.create_group(None))
+    for outer, inner in zip(groups, groups[1:]):
+        outer["a"] = inner
+        outer["b"] = inner
+    for group in groups:
+        group.attrs["MATLAB_class"] = np.bytes_("struct")
+
+
+def write_v73(path, contents, libver="earliest"):
     """An HDF5 file as MATLAB lays it out: a 512-byte user block that starts
     with the MAT header, and arrays with their dimensions reversed."""
-    with h5py.File(path, "w", libver="earliest", userblock_size=512) as file:
+    with h5py.File(path, "w", libver=libver, userblock_size=512) as file:
         contents(file)
     text = b"MATLAB 7.3 MAT-file, Platform: GLNXA64, Created on: Thu Dec 24 00:00:00 2026"
     header = text.ljust(116) + bytes(8) + struct.pack("<H", 0x0200) + b"IM"
@@ -117,6 +136,8 @@ def main():
     write_v73(here / "empty_v73.mat", empty_array)
     write_v73(here / "struct_array_v73.mat", struct_array)
     write_v73(here / "sparse_v73.mat", sparse_matrix)
+    write_v73(here / "group_cycle_v73.mat", group_cycle, "latest")
+    write_v73(here / "shared_groups_v73.mat", shared_groups, "latest")
 
     # The values that reference_files.rs asserts, as the reference reader has them.
     for name in ("struct_array_v5", "sparse_v5", "text_v4", "text_v5"):
