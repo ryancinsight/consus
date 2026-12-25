@@ -59,56 +59,48 @@ fn read_variable_width_uint_empty() {
     assert_eq!(read_variable_width_uint(&[], 0), 0);
 }
 
-#[test]
-fn compute_num_records_width_typical() {
-    // node_size=4096, record_size=8 → usable=4086, max_leaf=510
-    // bits_needed = 10, bytes = 2
-    let h = BTreeV2Header {
+/// Widths of the counts in a child pointer, with 8-byte addresses.
+fn widths(node_size: u32, record_size: u16, depth: u16) -> (usize, usize) {
+    let header = BTreeV2Header {
         record_type: 5,
-        node_size: 4096,
-        record_size: 8,
-        depth: 0,
+        node_size,
+        record_size,
+        depth,
         split_percent: 98,
         merge_percent: 40,
         root_address: 0,
         root_num_records: 0,
         total_records: 0,
     };
-    assert_eq!(compute_num_records_width(&h), 2);
+    child_count_widths(&header, depth, &ParseContext::new(8, 8))
 }
 
+/// `floor(log2(max)) / 8 + 1` bytes for the capacity of a leaf.
 #[test]
-fn compute_num_records_width_small_node() {
-    // node_size=64, record_size=16 → usable=54, max_leaf=3
-    // bits_needed = 2, bytes = 1
-    let h = BTreeV2Header {
-        record_type: 5,
-        node_size: 64,
-        record_size: 16,
-        depth: 0,
-        split_percent: 98,
-        merge_percent: 40,
-        root_address: 0,
-        root_num_records: 0,
-        total_records: 0,
-    };
-    assert_eq!(compute_num_records_width(&h), 1);
+fn child_record_count_width() {
+    // (4096 - 10) / 8 = 510 records.
+    assert_eq!(widths(4096, 8, 1), (2, 0));
+    // (64 - 10) / 16 = 3 records.
+    assert_eq!(widths(64, 16, 1), (1, 0));
+    // 255 records fit one byte, 256 do not.
+    assert_eq!(widths(10 + 255 * 8, 8, 1), (1, 0));
+    assert_eq!(widths(10 + 256 * 8, 8, 1), (2, 0));
+    // Not a valid tree, but the header comes from the file.
+    assert_eq!(widths(4096, 0, 1), (1, 0));
+    assert_eq!(widths(0, 0, u16::MAX), (1, 1));
 }
 
+/// The link-name index that libhdf5 writes: 512-byte nodes, 11-byte records.
+/// A leaf has 45 records, and a node above has (502 - 9) / (11 + 9) = 24 records
+/// and 25 children, so 25 * 45 + 24 = 1149 records take two bytes. The chunk
+/// index of a rank 2 dataset has 2048-byte nodes and 24-byte records: 84 per
+/// leaf, then (2038 - 9) / 33 = 61 records and 62 * 84 + 61 = 5269 in two bytes,
+/// then (2038 - 11) / 35 = 57 and 58 * 5269 + 57 = 305659 in three.
 #[test]
-fn compute_num_records_width_zero_record_size() {
-    let h = BTreeV2Header {
-        record_type: 0,
-        node_size: 4096,
-        record_size: 0,
-        depth: 0,
-        split_percent: 0,
-        merge_percent: 0,
-        root_address: 0,
-        root_num_records: 0,
-        total_records: 0,
-    };
-    assert_eq!(compute_num_records_width(&h), 1);
+fn subtree_record_count_width() {
+    assert_eq!(widths(512, 11, 2), (1, 2));
+    assert_eq!(widths(2048, 24, 2), (1, 2));
+    assert_eq!(widths(2048, 24, 3), (1, 3));
 }
 
 #[cfg(feature = "alloc")]

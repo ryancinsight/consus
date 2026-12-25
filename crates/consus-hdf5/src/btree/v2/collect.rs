@@ -87,7 +87,14 @@ fn collect_records_recursive<R: ReadAt>(
         records.extend(leaf.records);
     } else {
         // Internal node
-        let internal = BTreeV2InternalNode::parse(source, node_address, header, num_records, ctx)?;
+        let internal = BTreeV2InternalNode::parse_at_depth(
+            source,
+            node_address,
+            header,
+            num_records,
+            depth,
+            ctx,
+        )?;
 
         // Interleave: child[0], record[0], child[1], record[1], ..., child[N]
         let n_rec = internal.records.len();
@@ -173,9 +180,15 @@ async fn async_collect_records_recursive<R: AsyncReadAt>(
             BTreeV2LeafNode::async_parse(source, node_address, header, num_records, ctx).await?;
         records.extend(leaf.records);
     } else {
-        let internal =
-            BTreeV2InternalNode::async_parse(source, node_address, header, num_records, ctx)
-                .await?;
+        let internal = BTreeV2InternalNode::async_parse_at_depth(
+            source,
+            node_address,
+            header,
+            num_records,
+            depth,
+            ctx,
+        )
+        .await?;
 
         let n_rec = internal.records.len();
         let n_children = internal.child_addresses.len();
