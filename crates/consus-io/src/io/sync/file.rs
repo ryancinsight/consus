@@ -3,41 +3,89 @@
 //! ## Design
 //!
 //! Implements `ReadAt`, `WriteAt`, `Length`, and `Truncate` for
-//! `std::fs::File`. The `ReadAt` implementation uses `try_clone()` +
-//! `seek()` as a portable approach. Platform-specific `pread`/`pwrite`
-//! optimization is a future enhancement.
+//! `std::fs::File`. `ReadAt` uses the positioned read of the platform:
+//! `pread` on Unix and `ReadFile` with an offset on Windows. `WriteAt` seeks
+//! and writes.
 //!
 //! ## Thread Safety
 //!
-//! `ReadAt::read_at` clones the file descriptor so concurrent reads
-//! from multiple threads do not conflict. `WriteAt` requires `&mut self`
-//! and is therefore single-threaded by Rust's borrow rules.
+//! `ReadAt::read_at` passes the position with each system call and does not
+//! depend on the cursor of the file, so threads may read one `File` at the same
+//! time. A `try_clone` of a file would not give that: the clones share one
+//! cursor. `WriteAt` requires `&mut self` and is therefore single-threaded by
+//! Rust's borrow rules.
+//!
+//! On Unix a read leaves the cursor in place. On Windows it moves the cursor to
+//! the end of what was read, which matters only to code that also uses
+//! [`std::io::Read`] on the file.
 
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::{Seek, Write};
 
 use consus_core::{Error, Result};
 
 use crate::io::traits::{Length, ReadAt, Truncate, WriteAt};
 
 impl ReadAt for File {
-    /// Read bytes at the given offset using a cloned file descriptor.
+    /// Read exactly `buf.len()` bytes at the given offset.
     ///
-    /// The clone ensures concurrent reads do not interfere with each
-    /// other's seek position. Each call performs:
-    /// 1. `try_clone()` — duplicate the OS file handle.
-    /// 2. `seek(Start(pos))` — position the clone's cursor.
-    /// 3. `read_exact(buf)` — read exactly `buf.len()` bytes.
+    /// The result does not depend on other reads of the same file, in this
+    /// thread or another.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`], with the kind
+    /// [`UnexpectedEof`](std::io::ErrorKind::UnexpectedEof) when the file ends
+    /// before `buf` is full.
     fn read_at(&self, pos: u64, buf: &mut [u8]) -> Result<()> {
         if buf.is_empty() {
             return Ok(());
         }
-        let mut file = self.try_clone().map_err(Error::Io)?;
-        file.seek(std::io::SeekFrom::Start(pos))
-            .map_err(Error::Io)?;
-        file.read_exact(buf).map_err(Error::Io)?;
-        Ok(())
+        read_exact_at(self, pos, buf).map_err(Error::Io)
     }
+}
+
+/// Fill `buf` from `pos`, over as many `pread` calls as that takes.
+#[cfg(unix)]
+fn read_exact_at(file: &File, pos: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, pos)
+}
+
+/// Fill `buf` from `pos`. One call may return fewer bytes than asked for, and 0
+/// at the end of the file.
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut pos: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use std::os::windows::fs::FileExt;
+
+    while !buf.is_empty() {
+        match file.seek_read(buf, pos) {
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(read) => {
+                buf = &mut buf[read..];
+                pos = pos
+                    .checked_add(read as u64)
+                    .ok_or(ErrorKind::InvalidInput)?;
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Fill `buf` from `pos` where the standard library has no positioned read.
+///
+/// The cursor is shared, so only one thread at a time may move it and read.
+#[cfg(not(any(unix, windows)))]
+fn read_exact_at(mut file: &File, pos: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    use std::io::{Read, SeekFrom};
+    use std::sync::{Mutex, PoisonError};
+
+    static CURSOR: Mutex<()> = Mutex::new(());
+    let _cursor = CURSOR.lock().unwrap_or_else(PoisonError::into_inner);
+    file.seek(SeekFrom::Start(pos))?;
+    file.read_exact(buf)
 }
 
 impl WriteAt for File {

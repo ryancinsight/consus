@@ -364,6 +364,39 @@ fn repeated_keys_of_shared_nodes_are_rejected() {
     }
 }
 
+/// The `parallel-io` readers of the chunks share one `File`. Positioned reads
+/// through its cursor gave some of them the chunk of another thread, for a
+/// dataset with enough chunks to be divided.
+#[test]
+fn chunks_of_one_file_are_read_in_parallel() {
+    use std::io::Write as _;
+
+    let case = Written {
+        shape: &[32_000],
+        chunks: &[4],
+        unlimited: &[],
+        filters: &[2, 3],
+        compression: Compression::None,
+        version: 4,
+        index: b"FAHD",
+    };
+    let mut source = tempfile::tempfile().expect("temporary file");
+    source
+        .write_all(&write(&case).expect("8000 chunks"))
+        .expect("write");
+    let expected = ramp(32_000, i32::to_le_bytes);
+    let file = Hdf5File::open(source).expect("open");
+    let dataset = file
+        .dataset_at(file.open_path("values").expect("path"))
+        .expect("metadata");
+    for round in 0..20 {
+        let values = file
+            .read_dataset_raw(&dataset, None)
+            .unwrap_or_else(|e| panic!("round {round}: {e:?}"));
+        assert!(values == expected, "round {round}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Writer
 // ---------------------------------------------------------------------------
