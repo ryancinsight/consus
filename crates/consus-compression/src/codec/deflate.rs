@@ -44,13 +44,8 @@ impl Codec for DeflateCodec {
         flate2_decompress::<ZlibFraming>(input, expected_size, &PRODUCIBLE_ONLY)
     }
 
-    fn decompress_into(
-        &self,
-        input: &[u8],
-        expected_size: usize,
-        output: &mut Vec<u8>,
-    ) -> Result<()> {
-        zlib_decompress_into(input, expected_size, output)
+    fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+        zlib_decompress_into(input, limit, output)
     }
 }
 
@@ -96,22 +91,31 @@ mod tests {
         assert!(decoded.capacity() <= compressed.len() * MAX_DEFLATE_EXPANSION);
     }
 
-    /// `decompress_into` gives the result of `decompress`, or its error, for an
-    /// exact, short, long and hostile declaration, and keeps the allocation.
+    /// `decompress_into` gives the result of `decompress` for every limit that
+    /// has room for it, and keeps the allocation. A smaller limit is an error.
     #[test]
-    fn decompress_into_equals_decompress() {
+    fn decompress_into_equals_decompress_up_to_the_limit() {
         let input: Vec<u8> = (0u8..=255).cycle().take(5000).collect();
         let stream = DeflateCodec
             .compress(&input, CompressionLevel(6))
             .expect("compress");
         let mut output = Vec::new();
-        for declared in [5000, 0, 1, 4999, 5001, 9000, usize::MAX] {
+        for limit in [5000, 5001, 9000, usize::MAX] {
             output.clear();
             output.extend_from_slice(b"content of an earlier chunk");
             DeflateCodec
-                .decompress_into(&stream, declared, &mut output)
+                .decompress_into(&stream, limit, &mut output)
                 .expect("decode");
-            assert_eq!(output, input, "declared {declared}");
+            assert_eq!(output, input, "limit {limit}");
+        }
+        for limit in [0, 1, 4999] {
+            let error = DeflateCodec
+                .decompress_into(&stream, limit, &mut output)
+                .expect_err("more than the limit");
+            assert!(
+                matches!(error, consus_core::Error::ResourceLimit { .. }),
+                "limit {limit}: {error:?}"
+            );
         }
 
         let mut reused = Vec::with_capacity(5000);
@@ -135,5 +139,56 @@ mod tests {
                 "got {error:?}"
             );
         }
+    }
+
+    /// A stream of 8 MiB for a result of 100 bytes grows the buffer to no more
+    /// than the limit.
+    #[test]
+    fn a_stream_past_the_limit_is_not_expanded() {
+        let stream = DeflateCodec
+            .compress(&vec![0; 8 << 20], CompressionLevel(9))
+            .expect("compress");
+        let mut output = Vec::new();
+        let error = DeflateCodec
+            .decompress_into(&stream, 100, &mut output)
+            .expect_err("more than 100 bytes");
+        assert!(
+            matches!(error, consus_core::Error::ResourceLimit { limit: 100, .. }),
+            "got {error:?}"
+        );
+        assert!(output.capacity() <= 100, "{} bytes", output.capacity());
+    }
+
+    /// The provided method of the trait has the same limit.
+    #[test]
+    fn the_provided_method_checks_the_limit() {
+        struct Doubling;
+        impl Codec for Doubling {
+            fn name(&self) -> &str {
+                "doubling"
+            }
+            fn hdf5_filter_id(&self) -> Option<u16> {
+                None
+            }
+            fn compress(&self, input: &[u8], _level: CompressionLevel) -> Result<Vec<u8>> {
+                Ok(input.to_vec())
+            }
+            fn decompress(&self, input: &[u8], _expected_size: usize) -> Result<Vec<u8>> {
+                Ok([input, input].concat())
+            }
+        }
+        let mut output = Vec::new();
+        Doubling
+            .decompress_into(b"ab", 4, &mut output)
+            .expect("four bytes");
+        assert_eq!(output, b"abab");
+        assert!(matches!(
+            Doubling.decompress_into(b"ab", 3, &mut output),
+            Err(consus_core::Error::ResourceLimit {
+                requested: 4,
+                limit: 3,
+                ..
+            })
+        ));
     }
 }

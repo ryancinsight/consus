@@ -120,8 +120,10 @@ impl<'r> FilterChain<'r> {
     /// Reverse the filters of the chunk in `buffers.data`, last filter first,
     /// and leave the result there. A set mask bit skips a filter.
     ///
-    /// `decoded_size` is the size of a chunk before the first filter. It is a
-    /// hint: a caller checks the length of the result.
+    /// `decoded_size` is the size of a chunk before the first filter. A codec
+    /// may not produce more than that and what the filters before it add, so a
+    /// small chunk cannot expand to a large buffer. A caller checks the length of
+    /// the result.
     pub(crate) fn decode(
         &self,
         mask: u32,
@@ -145,15 +147,8 @@ impl<'r> FilterChain<'r> {
                     apply_shuffle(FilterDirection::Reverse, data, *width, spare)?;
                 }
                 Stage::Codec(codec) => {
-                    // The checksums appended before this filter are part of
-                    // its output.
-                    let checksums = self.stages[..index]
-                        .iter()
-                        .enumerate()
-                        .filter(|&(i, stage)| matches!(stage, Stage::Fletcher32) && applied(i))
-                        .count();
-                    let expected = decoded_size.saturating_add(checksums * FLETCHER32_BYTES);
-                    codec.decompress_into(data, expected, spare)?;
+                    let limit = self.limit(index, mask, decoded_size);
+                    codec.decompress_into(data, limit, spare)?;
                 }
                 Stage::Unavailable(id) => {
                     return Err(Error::UnsupportedFeature {
@@ -164,6 +159,25 @@ impl<'r> FilterChain<'r> {
             core::mem::swap(data, spare);
         }
         Ok(())
+    }
+
+    /// The most bytes that filter `index` can have had as input, for a chunk of
+    /// `decoded_size` bytes.
+    fn limit(&self, index: usize, mask: u32, decoded_size: usize) -> usize {
+        self.stages[..index]
+            .iter()
+            .enumerate()
+            .filter(|&(before, _)| mask >> before & 1 == 0)
+            .fold(decoded_size, |size, (_, stage)| match stage {
+                Stage::Shuffle(_) => size,
+                Stage::Fletcher32 => size.saturating_add(FLETCHER32_BYTES),
+                // A codec makes data that it cannot compress a little longer:
+                // by 1 in 255 bytes for LZ4 and less for the others, and a
+                // header. An eighth and a page are more than that.
+                Stage::Codec(_) | Stage::Unavailable(_) => {
+                    size.saturating_add(size / 8).saturating_add(4096)
+                }
+            })
     }
 
     /// Apply the filters to the chunk in `buffers.data`, first filter first,
@@ -325,6 +339,38 @@ mod tests {
         chain.decode(0b10, 2, &mut buffers).expect("skipped");
         assert_eq!(buffers.data, [1, 2]);
         assert!(chain.skipped(0b11) && !chain.skipped(0b10));
+    }
+
+    /// A stream that expands to 8 MiB, for a chunk of 100 bytes, alone and with
+    /// a checksum below it. The buffers stay near the size of the stream.
+    #[cfg(feature = "deflate")]
+    #[test]
+    fn a_chunk_cannot_expand_past_its_size() {
+        let registry = DefaultCodecRegistry::new();
+        let codec = registry.get(&CodecId::FilterId(1)).expect("deflate");
+        let stream = codec
+            .compress(&vec![0; 8 << 20], CompressionLevel(9))
+            .expect("compress");
+        for (ids, limit) in [(&[1][..], 100), (&[3, 1], 104), (&[3, 2, 1], 104)] {
+            let chain = FilterChain::from_ids(ids, 4, &registry).expect("resolve");
+            let mut buffers = ChunkBuffers::holding(stream.clone());
+            let error = chain.decode(0, 100, &mut buffers).expect_err("too long");
+            assert!(
+                matches!(error, Error::ResourceLimit { limit: found, .. } if found == limit),
+                "{ids:?}: {error:?}"
+            );
+            assert!(buffers.data.capacity() + buffers.spare.capacity() <= stream.len() + 104);
+        }
+        // Two codecs: what the first makes longer is not an error in the second.
+        let noise: Vec<u8> = (0..100u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        let chain = FilterChain::from_ids(&[1, 1, 1], 4, &registry).expect("resolve");
+        let mut buffers = ChunkBuffers::holding(noise.clone());
+        assert_eq!(chain.encode(CompressionLevel(9), &mut buffers), 0);
+        assert!(buffers.data.len() > 100, "the filters make it longer");
+        chain.decode(0, 100, &mut buffers).expect("decode");
+        assert_eq!(buffers.data, noise);
     }
 
     #[test]

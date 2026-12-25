@@ -76,7 +76,8 @@ pub struct ChunkLocation {
 ///
 /// - `source`: positioned I/O source.
 /// - `location`: on-disk chunk address, size, and filter mask.
-/// - `uncompressed_size`: expected byte count after full decompression.
+/// - `uncompressed_size`: byte count after full decompression. A chunk that
+///   expands to more is an error.
 /// - `filter_ids`: ordered filter IDs from the dataset's filter pipeline
 ///   message. Index 0 is the first filter applied during writes.
 /// - `element_size`: size of one dataset element in bytes, required by the
@@ -102,6 +103,8 @@ pub struct ChunkLocation {
 /// - `Error::CompressionError` if decompression fails.
 /// - `Error::UnsupportedFeature` if the codec is not found in the registry.
 /// - `Error::Corrupted` if a Fletcher32 checksum does not match.
+/// - `Error::ResourceLimit` if the chunk decompresses to more than
+///   `uncompressed_size` bytes.
 #[cfg(feature = "alloc")]
 pub fn read_chunk_raw<R: consus_io::ReadAt>(
     source: &R,

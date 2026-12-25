@@ -104,6 +104,10 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
 
     /// Decode chunks on the Moirai thread pool, and then copy them in order.
     ///
+    /// The decoded chunks wait in memory for the copy. They are taken in batches
+    /// of the byte budget, which is one batch for a dataset of whole chunks. A
+    /// chunk may be far larger than its part in the dataset.
+    ///
     /// The regions of the chunks in the output are disjoint, but the borrow
     /// checker cannot see that for an arbitrary rank, so the copies are serial.
     #[cfg(feature = "parallel-io")]
@@ -115,13 +119,15 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     ) -> Result<()> {
         use moirai::ParallelSlice;
 
-        let decoded: Vec<Result<Vec<u8>>> = chunks.par().map_collect(|chunk| {
-            let mut buffers = ChunkBuffers::default();
-            self.read_chunk(plan, chunk, &mut buffers)?;
-            Ok(buffers.data)
-        });
-        for (chunk, data) in chunks.iter().zip(decoded) {
-            plan.copy(chunk, &data?, out)?;
+        for batch in chunks.chunks(plan.chunks_within_budget()) {
+            let decoded: Vec<Result<Vec<u8>>> = batch.par().map_collect(|chunk| {
+                let mut buffers = ChunkBuffers::default();
+                self.read_chunk(plan, chunk, &mut buffers)?;
+                Ok(buffers.data)
+            });
+            for (chunk, data) in batch.iter().zip(decoded) {
+                plan.copy(chunk, &data?, out)?;
+            }
         }
         Ok(())
     }

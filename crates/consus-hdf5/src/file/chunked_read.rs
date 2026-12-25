@@ -191,6 +191,12 @@ impl<'a> ChunkedRead<'a> {
         self.grid.read(chunk.cell, data, out)
     }
 
+    /// Decoded chunks that fit the byte budget together. At least one does.
+    #[cfg(feature = "parallel-io")]
+    pub(super) fn chunks_within_budget(&self) -> usize {
+        (self.ctx.budget.max_alloc_bytes / self.grid.bytes).max(1)
+    }
+
     /// Whether the chunks have filters, so that decoding them takes longer than
     /// moving them.
     #[cfg(feature = "parallel-io")]

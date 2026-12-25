@@ -161,28 +161,27 @@ pub fn flate2_decompress<F: FlateFraming>(
         })
 }
 
-/// Decompress one zlib stream (RFC 1950) into `output`, replacing its content.
+/// Decompress one zlib stream (RFC 1950) of at most `limit` bytes into `output`,
+/// replacing its content.
 ///
-/// The result is that of [`flate2_decompress`] without a budget. A stream of
-/// exactly `expected_size` bytes, or fewer, decodes in one step straight into
-/// `output`, which keeps its allocation. Any other stream, and any error, goes
-/// through [`flate2_decompress`]. `output` grows by at most
-/// [`MAX_DEFLATE_EXPANSION`] bytes per byte of `input`, whatever is declared.
+/// The stream decodes in one step straight into `output`, which keeps its
+/// allocation. A stream that this cannot decode goes through
+/// [`flate2_decompress`] with `limit` as the budget, for its error. `output`
+/// grows to the smaller of `limit` and [`MAX_DEFLATE_EXPANSION`] bytes for each
+/// byte of `input`, so neither a hostile stream nor a hostile limit allocates
+/// more than the other allows.
 ///
 /// # Errors
 ///
-/// Those of [`flate2_decompress`].
-pub fn zlib_decompress_into(
-    input: &[u8],
-    expected_size: usize,
-    output: &mut Vec<u8>,
-) -> Result<()> {
-    let declared = expected_size.min(producible(input.len()));
+/// Those of [`flate2_decompress`]: [`Error::ResourceLimit`] when the stream has
+/// more than `limit` bytes.
+pub fn zlib_decompress_into(input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+    let most = limit.min(producible(input.len()));
     if output
-        .try_reserve(declared.saturating_sub(output.len()))
+        .try_reserve_exact(most.saturating_sub(output.len()))
         .is_ok()
     {
-        output.resize(declared, 0);
+        output.resize(most, 0);
         let mut stream = flate2::Decompress::new(true);
         let status = stream.decompress(input, output, flate2::FlushDecompress::Finish);
         if matches!(status, Ok(flate2::Status::StreamEnd))
@@ -192,7 +191,12 @@ pub fn zlib_decompress_into(
             return Ok(());
         }
     }
-    *output = flate2_decompress::<ZlibFraming>(input, expected_size, &PRODUCIBLE_ONLY)?;
+    let budget = ParseBudget::new(
+        limit,
+        ParseBudget::DEFAULT.max_elements,
+        ParseBudget::DEFAULT.max_depth,
+    );
+    *output = flate2_decompress::<ZlibFraming>(input, limit, &budget)?;
     Ok(())
 }
 
