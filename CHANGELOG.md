@@ -9,7 +9,10 @@
   returns `&[u16]`, and `to_string_lossy` gives the former string.
   `row_to_string_lossy` decodes one row of a character matrix, whose surrogate
   pairs column-major order splits. `shape` counts code units, so a character
-  outside the Basic Multilingual Plane takes two elements, as in MATLAB
+  outside the Basic Multilingual Plane takes two elements, as in MATLAB. A file
+  whose shape counts characters, as scipy writes it, gains columns, and shorter
+  rows are padded with spaces. `to_string_lossy` then gives the former string
+  followed by that padding
   ([#312](https://github.com/ryancinsight/consus/issues/312)).
 - [minor] `consus-mat`: `MatSparseArray` has a new public field, `class`, that
   tells `sparse double` from `sparse logical`. `new` still builds a double
@@ -132,6 +135,9 @@
 - [patch] `consus-mat` keeps surrogate pairs in MAT v5 and v7.3 text, where each
   half became U+FFFD, and accepts UTF-8 text whose shape counts UTF-16 code units
   ([#312](https://github.com/ryancinsight/consus/issues/312)).
+- [patch] `consus-mat` bounds the walk through the groups of a MAT v7.3 file. A
+  group that links to itself overflowed the stack, and a chain of groups that
+  link twice to the next had no practical end. Both are now errors.
 - [patch] `consus-mat` copies each MAT v5 matrix once less, and decodes text,
   sparse indices, and big-endian values in loops compiled for the stored type. A
   dense array of 2 million doubles loads in half the time and memory, a sparse
