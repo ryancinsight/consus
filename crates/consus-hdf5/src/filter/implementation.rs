@@ -105,8 +105,8 @@ impl Hdf5FilterPipeline {
     /// Parse version 2 filter pipeline.
     ///
     /// Version 2 omits the reserved region, name padding, and client
-    /// data padding. Names are omitted entirely for predefined filters
-    /// (ID < 256) when name length is 0.
+    /// data padding. Predefined filters (ID < 256) have neither a name nor a
+    /// name length.
     fn parse_v2(data: &[u8], num_filters: usize) -> Result<Self> {
         let mut cursor = V2_PIPELINE_HEADER_SIZE;
         let mut filters = Vec::with_capacity(num_filters);

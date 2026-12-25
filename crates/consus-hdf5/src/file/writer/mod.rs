@@ -59,7 +59,8 @@ pub use builder_subgroup::SubGroupBuilder;
 pub(crate) use chunk_data::{write_chunked_data, write_chunked_data_with_element_size};
 #[cfg(feature = "alloc")]
 pub(crate) use chunk_index::{
-    ChunkIndexEntry, write_chunk_btree_v1, write_chunk_btree_v2, write_chunk_farray,
+    WrittenIndex, fixed_array_length, write_chunk_btree_v1, write_chunk_btree_v2,
+    write_chunk_farray,
 };
 #[cfg(feature = "alloc")]
 pub use dataset::{write_contiguous_data, write_dataset_header};
@@ -73,6 +74,8 @@ pub(crate) use filters::{dataset_filter_ids, encode_filter_pipeline};
 pub(crate) use group::{encode_group_info, encode_link_info};
 #[cfg(feature = "alloc")]
 pub use group::{write_group_header, write_local_heap, write_v1_group_header};
+#[cfg(feature = "alloc")]
+pub(crate) use layout::encode_dataset_layout;
 #[cfg(feature = "alloc")]
 pub use layout::{encode_layout, encode_layout_with_chunk_index};
 #[cfg(feature = "alloc")]

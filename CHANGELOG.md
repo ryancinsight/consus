@@ -65,6 +65,24 @@
 
 ### Added
 
+- [minor] `consus-hdf5` reads every chunk index of data layout versions 3, 4, and
+  5: a version 1 B-tree of any depth, a single chunk, an implicit index, a fixed
+  array with or without pages, an extensible array, and a version 2 B-tree. HDF5
+  2.0 writes version 5 for filtered datasets with `libver='latest'`. The arrays
+  number the chunks over the maximum extent, so a dataset below it reads
+  correctly too, and chunks that `H5D_CHUNK_DONT_FILTER_PARTIAL_CHUNKS` leaves
+  without filters are read as such. The checksum of each index block is verified
+  ([#275](https://github.com/ryancinsight/consus/issues/275),
+  [#277](https://github.com/ryancinsight/consus/issues/277)).
+- [minor] `consus-hdf5` writes fixed arrays of more than 1,024 chunks for layout
+  version 4, in pages.
+- [minor] `consus-hdf5`: `BTreeV2InternalNode::parse_at_depth` and
+  `async_parse_at_depth` parse a node at any depth. `parse` and `async_parse`
+  stay for a node whose children are leaves.
+- [minor] `consus-compression`: `Codec::decompress_into` and
+  `ShuffleFilter::apply_into` reuse the buffer of the caller. `decompress_into`
+  takes the most bytes that the result may have, and a stream with more is
+  `ResourceLimit`. The deflate codec decodes in one step and stops at that limit.
 - [minor] `consus-hdf5`: `Hdf5File::addressed_source` and
   `AsyncHdf5File::addressed_source` read the source at the addresses that the
   file stores, which count from the superblock. Pass it to
@@ -103,6 +121,59 @@
 
 ### Fixed
 
+- [patch] `consus-compression`: `Fletcher32` is the checksum of libhdf5. It sums
+  big-endian words, puts an odd last byte in the high half of a word, and keeps
+  `0xFFFF` for a multiple of 65535. It gave another value for nearly every input,
+  so `consus-hdf5` rejected the chunks that libhdf5 writes with this filter.
+  libhdf5 read those of Consus only through its fallback for HDF5 1.6.2, which
+  does not cover a multiple of 65535. `consus-hdf5` accepts the values of both
+  libraries, and those of its own earlier versions. The result no longer depends
+  on how the input is divided over `update` calls
+  ([#271](https://github.com/ryancinsight/consus/issues/271)).
+- [patch] `consus-hdf5` gives elements without storage the fill value of the
+  dataset. In a partly written dataset with a version 1 B-tree they were zero
+  ([#273](https://github.com/ryancinsight/consus/issues/273)), and a dataset that
+  was never written failed with `Overflow`, also through `consus-netcdf`,
+  `consus-mat`, and the Python binding
+  ([#338](https://github.com/ryancinsight/consus/issues/338)). With the fill time
+  "never" they are zero, as in h5py. A dataset with raw data in external files is
+  `UnsupportedFeature`.
+- [patch] `consus-hdf5` rejects a chunk B-tree whose keys do not increase. A node
+  that several parents share gave the same chunks once for each parent, so a file
+  of 84 kB kept a read busy for more than a minute
+  ([#277](https://github.com/ryancinsight/consus/issues/277)).
+- [patch] `consus-hdf5` stops a filtered chunk that expands past its declared
+  size, with `ResourceLimit`. A deflate stream of 2.6 MB for a chunk of 100 bytes
+  took 2.6 GB of memory before it was rejected. `read_chunk_raw` had returned such
+  a chunk, and has the same limit now. With `parallel-io` the decoded chunks that
+  wait for the copy stay within the byte budget, or are one chunk.
+- [patch] `consus-io`: `ReadAt` for `std::fs::File` reads at the position with one
+  system call on Unix and Windows. It moved the cursor that all users of the file
+  share, so threads that read one file got the bytes of each other, or an end of
+  file. `consus-hdf5` with `parallel-io` could return wrong values for that reason
+  ([#320](https://github.com/ryancinsight/consus/issues/320)).
+- [patch] `consus-hdf5`: `read_fill_value` and `fill_value_at` find the value in
+  version 1 and 2 messages, which every file with `libver='earliest'` has, and in
+  the old fill value message. They took a "defined" field of 2 for granted, where
+  libhdf5 writes 1.
+- [patch] `consus-hdf5` writes chunk indexes that libhdf5 reads. A filtered
+  dataset with layout version 4 did not open, for a missing part of the layout
+  message and records of the wrong size; it now has a fixed array, as libhdf5
+  gives it. A dataset with an unlimited dimension has a version 2 B-tree, where a
+  fixed array put the chunks in the wrong places. A shuffle filter has the
+  element width as its parameter, without which libhdf5 fails to read a chunk.
+  Files from earlier versions stay readable by Consus
+  ([#275](https://github.com/ryancinsight/consus/issues/275),
+  [#277](https://github.com/ryancinsight/consus/issues/277)).
+- [patch] `consus-hdf5` reads version 2 B-trees with two or more levels of
+  internal nodes. A group with more than about 1,150 links, or fewer with some
+  insertion orders, failed to list with `BufferTooSmall`
+  ([#362](https://github.com/ryancinsight/consus/issues/362)).
+- [patch] `consus-hdf5` resolves the filters of a dataset once, and reuses two
+  buffers for all chunks. An unfiltered chunk whose rows are adjacent in the
+  dataset is read straight into the result. Of 48 MB datasets, one with deflate and
+  shuffle reads in less than half the time, and unfiltered ones in about two
+  thirds.
 - [patch] `consus-hdf5` reads files with a user block. It found the superblock at
   512, 1024, or 2048 but then read every address from byte 0, so each such file
   failed at the root group. It also finds a superblock at any later power of two

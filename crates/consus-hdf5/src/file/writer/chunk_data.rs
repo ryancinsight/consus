@@ -1,35 +1,23 @@
-//! Chunk coordinate math, byte extraction, and chunked dataset data emission.
+//! Byte extraction and chunked dataset data emission.
 
 #[cfg(feature = "alloc")]
 use super::{
-    ChunkIndexEntry, DatasetCreationProps, WriteState, dataset_filter_ids, write_chunk_btree_v1,
-    write_chunk_btree_v2, write_chunk_farray,
+    DatasetCreationProps, WriteState, WrittenIndex, dataset_filter_ids, fixed_array_length,
+    write_chunk_btree_v1, write_chunk_btree_v2, write_chunk_farray,
 };
 #[cfg(feature = "alloc")]
-use crate::dataset::chunk::{ChunkLocation, write_chunk_raw};
+use crate::dataset::{
+    chunk::{ChunkLocation, write_filtered},
+    pipeline::{ChunkBuffers, FilterChain},
+};
 #[cfg(feature = "alloc")]
-use alloc::{string::String, vec, vec::Vec};
+use crate::file::{chunk_grid::ChunkGrid, chunk_index::RecordFormat};
+#[cfg(feature = "alloc")]
+use alloc::{string::String, vec::Vec};
 #[cfg(feature = "alloc")]
 use consus_core::{Datatype, Error, Result, Shape};
 #[cfg(feature = "alloc")]
 use consus_io::WriteAt;
-
-#[cfg(feature = "alloc")]
-fn increment_chunk_coord(coord: &mut [usize], grid_dims: &[usize]) -> bool {
-    if coord.is_empty() {
-        return false;
-    }
-
-    for dim in (0..coord.len()).rev() {
-        coord[dim] += 1;
-        if coord[dim] < grid_dims[dim] {
-            return true;
-        }
-        coord[dim] = 0;
-    }
-
-    false
-}
 
 #[cfg(feature = "alloc")]
 pub(crate) fn write_chunked_data<W: WriteAt>(
@@ -65,12 +53,7 @@ pub(crate) fn write_chunked_data_with_element_size<W: WriteAt>(
         })?;
 
     let dataset_dims = shape.current_dims();
-    let grid = crate::file::chunk_grid::ChunkGrid::new(
-        &state.ctx,
-        &dataset_dims,
-        chunk_dims,
-        element_size,
-    )?;
+    let grid = ChunkGrid::new(&state.ctx, &dataset_dims, chunk_dims, element_size)?;
     if props
         .fill_value
         .as_ref()
@@ -95,79 +78,84 @@ pub(crate) fn write_chunked_data_with_element_size<W: WriteAt>(
         });
     }
 
-    let count = grid
-        .counts
-        .iter()
-        .try_fold(1usize, |n, &d| n.checked_mul(d))
-        .ok_or(Error::Overflow)?;
+    let count = grid.cells;
     if count == 0 {
         return Err(Error::UnsupportedFeature {
             feature: "empty chunk index".into(),
         });
     }
-    if props.layout_version != Some(4) && count > super::chunk_index::LEAF_CAPACITY {
+    let index = WrittenIndex::of(props, shape);
+    if index == WrittenIndex::BTreeV1 && count > super::chunk_index::LEAF_CAPACITY {
         return Err(Error::UnsupportedFeature {
             feature: "multi-level v1 chunk B-tree writes".into(),
         });
     }
-    let filter_ids = dataset_filter_ids(props);
     let registry = consus_compression::DefaultCodecRegistry::new();
-    let fixed_index = if props.layout_version == Some(4) && filter_ids.is_empty() {
-        Some(write_chunk_farray(sink, state, count, grid.bytes)?)
-    } else {
-        None
-    };
-    let mut entries = Vec::new();
+    let filters = FilterChain::from_ids(&dataset_filter_ids(props), element_size, &registry)?;
+    let has_filters = !filters.is_empty();
+    let format = RecordFormat::v4(&state.ctx, has_filters, grid.bytes);
 
-    let mut chunk_coord = vec![0; grid.counts.len()];
-    let mut chunk_bytes = state.ctx.budget.zeroed(
-        u64::try_from(grid.bytes).map_err(|_| Error::Overflow)?,
-        "chunk write buffer",
-    )?;
-    loop {
+    // Unfiltered payload lengths are known up front. Emit a fixed array before
+    // the packed chunks, without buffering their locations or backpatching.
+    let index_first = index == WrittenIndex::FixedArray && !has_filters;
+    let mut address = 0;
+    if index_first {
+        address = allocate_fixed_array(state, format, count)?;
+        let bytes = grid.bytes as u64;
+        let data = state.eof;
+        let end = bytes
+            .checked_mul(count as u64)
+            .and_then(|length| length.checked_add(data))
+            .ok_or(Error::Overflow)?;
+        state.check_end(end)?;
+        let chunks = (0..count).map(|cell| ChunkLocation {
+            address: data + cell as u64 * bytes,
+            size: bytes,
+            filter_mask: 0,
+        });
+        write_chunk_farray(sink, state, address, format, has_filters, chunks)?;
+    }
+
+    let mut chunks = Vec::new();
+    let mut buffers = ChunkBuffers::default();
+    state
+        .ctx
+        .budget
+        .checked_bytes(grid.bytes as u64, "chunk write buffer")?;
+    for cell in 0..count {
+        buffers.data.resize(grid.bytes, 0);
         grid.write(
-            &chunk_coord,
+            cell,
             raw_data,
-            &mut chunk_bytes,
+            &mut buffers.data,
             props.fill_value.as_deref(),
         )?;
-        let location: ChunkLocation = write_chunk_raw(
-            sink,
-            state.eof,
-            &chunk_bytes,
-            &filter_ids,
-            element_size,
-            &registry,
-        )?;
-        state.allocate(location.size);
-        if fixed_index.is_none() {
-            let chunk_offsets: Vec<u64> = chunk_coord
-                .iter()
-                .zip(chunk_dims.iter())
-                .map(|(&coord, &dim)| {
-                    let elem_offset = coord.checked_mul(dim).ok_or(Error::Overflow)?;
-                    u64::try_from(elem_offset).map_err(|_| Error::Overflow)
-                })
-                .collect::<Result<Vec<u64>>>()?;
-
-            entries.push(ChunkIndexEntry {
-                chunk_offsets,
-                filter_mask: location.filter_mask,
-                chunk_size: u32::try_from(location.size).map_err(|_| Error::Overflow)?,
-                chunk_address: location.address,
-            });
-        }
-        if !increment_chunk_coord(&mut chunk_coord, &grid.counts) {
-            break;
+        let chunk = write_filtered(sink, state.eof, &filters, &mut buffers)?;
+        state.allocate(chunk.size);
+        if !index_first {
+            chunks.push(chunk);
         }
     }
 
-    let has_filters = !filter_ids.is_empty();
-    if let Some(address) = fixed_index {
-        Ok(address)
-    } else if props.layout_version == Some(4) {
-        write_chunk_btree_v2(sink, state, chunk_dims, &entries, has_filters)
-    } else {
-        write_chunk_btree_v1(sink, state, chunk_dims, &entries, element_size)
+    match index {
+        WrittenIndex::BTreeV1 => write_chunk_btree_v1(sink, state, &grid, &chunks, element_size),
+        WrittenIndex::BTreeV2 => {
+            write_chunk_btree_v2(sink, state, &grid, format, &chunks, has_filters)
+        }
+        WrittenIndex::FixedArray => {
+            if !index_first {
+                address = allocate_fixed_array(state, format, count)?;
+                let chunks = chunks.iter().copied();
+                write_chunk_farray(sink, state, address, format, has_filters, chunks)?;
+            }
+            Ok(address)
+        }
     }
+}
+
+/// Allocate the bytes of a fixed array, and return its address.
+#[cfg(feature = "alloc")]
+fn allocate_fixed_array(state: &mut WriteState, format: RecordFormat, count: usize) -> Result<u64> {
+    let length = fixed_array_length(state, format, count)?;
+    Ok(state.allocate_aligned(length as u64))
 }

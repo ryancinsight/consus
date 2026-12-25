@@ -20,8 +20,8 @@
 //! | 15     | 1    | Merge percent                      |
 //! | 16     | S    | Root node address (offset_size)    |
 //! | 16+S   | 2    | Number of records in root node     |
-//! | 18+S   | S    | Total number of records in tree    |
-//! | 18+2S  | 4    | Checksum                           |
+//! | 18+S   | L    | Total number of records in tree    |
+//! | 18+S+L | 4    | Checksum                           |
 //!
 //! ### B-tree v2 Record Types
 //!
@@ -47,8 +47,12 @@
 //! | 4      | 1    | Version (0)                        |
 //! | 5      | 1    | Type                               |
 //! | 6      | var  | Records (record_count × record_size) |
-//! | var    | var  | Child pointers and record counts   |
+//! | var    | var  | Child pointers (record_count + 1)  |
 //! | var    | 4    | Checksum                           |
+//!
+//! A child pointer is an address(S), the number of records in the child node,
+//! and, if the child is an internal node, the number of records in the child
+//! and below. `child_count_widths` gives the widths of the two counts.
 //!
 //! ### B-tree v2 Leaf Node Layout (signature "BTLF")
 //!
@@ -95,4 +99,4 @@ pub use huge::{HugeObjectLocation, find_huge_object_record};
 pub use internal::BTreeV2InternalNode;
 #[cfg(feature = "alloc")]
 pub use leaf::{BTreeV2LeafNode, BTreeV2Record};
-pub(crate) use util::{compute_num_records_width, read_variable_width_uint};
+pub(crate) use util::{child_count_widths, read_variable_width_uint};

@@ -106,7 +106,8 @@ pub fn build_variable(
 ///
 /// - `variable.object_header_address` must be present.
 /// - The referenced HDF5 dataset must use a fixed-size datatype.
-/// - Contiguous datasets are read directly from their data address.
+/// - Contiguous datasets are read directly from their data address. One that was
+///   never written has no storage, and gives the HDF5 fill value.
 /// - Chunked datasets are assembled through the HDF5 chunk reader.
 /// - Compact and virtual datasets are rejected until a real bridge exists.
 #[cfg(feature = "std")]
@@ -138,6 +139,9 @@ where
             let data_address = dataset.data_address.ok_or_else(|| Error::InvalidFormat {
                 message: String::from("contiguous HDF5 dataset is missing its data address"),
             })?;
+            if data_address == consus_hdf5::constants::UNDEFINED_ADDRESS {
+                return file.read_dataset_raw(&dataset, None);
+            }
             let total_bytes = dataset.shape.num_elements() * element_size;
             let mut buf = vec![0u8; total_bytes];
             file.read_contiguous_dataset_bytes(data_address, 0, &mut buf)?;
@@ -357,5 +361,34 @@ mod tests {
             }
             other => panic!("expected InvalidFormat, got {other:?}"),
         }
+    }
+
+    /// A variable that was defined and never written. libhdf5 gives it storage
+    /// with the first write.
+    #[test]
+    fn read_variable_bytes_without_storage() {
+        let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+        let address = builder
+            .add_virtual_dataset(
+                "late",
+                &i32_dt(),
+                &Shape::fixed(&[3]),
+                consus_hdf5::constants::UNDEFINED_ADDRESS,
+                &DatasetCreationProps::default(),
+            )
+            .expect("dataset without storage");
+        let bytes = builder.finish().expect("file");
+        let file = Hdf5File::open(SliceReader::new(&bytes)).expect("open");
+        let dataset = file.dataset_at(address).expect("metadata");
+        let variable = build_variable(
+            String::from("late"),
+            &dataset,
+            None,
+            vec![String::from("x")],
+            &[] as &[Hdf5Attribute],
+            Some(address),
+        );
+        let values = read_variable_bytes(&file, &variable).expect("zeros");
+        assert_eq!(values, [0; 12]);
     }
 }

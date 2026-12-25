@@ -62,6 +62,35 @@ pub trait Codec: Send + Sync {
     /// codec or cannot be allocated.
     #[cfg(feature = "alloc")]
     fn decompress(&self, input: &[u8], expected_size: usize) -> Result<Vec<u8>>;
+
+    /// Decompress `input` into `output`, replacing its content, if the result
+    /// has at most `limit` bytes.
+    ///
+    /// Unlike the size that [`decompress`](Self::decompress) takes, `limit` is
+    /// not a hint. It is for a caller that knows the size of the result, and
+    /// whose input may expand to more. A codec that overrides this reuses the
+    /// allocation of `output`, for a caller that decodes many streams in turn,
+    /// and stops at the limit. The provided method checks the length of what
+    /// `decompress` returns.
+    ///
+    /// The content of `output` is unspecified after an error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`decompress`](Self::decompress), and `Error::ResourceLimit` when
+    /// the result has more than `limit` bytes.
+    #[cfg(feature = "alloc")]
+    fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+        *output = self.decompress(input, limit)?;
+        if output.len() > limit {
+            return Err(consus_core::Error::ResourceLimit {
+                what: "decompressed output",
+                requested: output.len() as u64,
+                limit: limit as u64,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Identifies a codec by either its HDF5 filter ID or a string name.

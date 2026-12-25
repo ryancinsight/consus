@@ -66,7 +66,6 @@
 )]
 
 #[cfg(feature = "alloc")]
-#[macro_use]
 extern crate alloc;
 
 pub mod address;

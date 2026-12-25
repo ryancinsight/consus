@@ -1,7 +1,11 @@
 //! Data layout message encoders: contiguous, compact, chunked v3, and the v4 chunked indices.
 
 #[cfg(feature = "alloc")]
-use super::{DatasetCreationProps, dataset_filter_ids, write_offset};
+use super::{
+    DatasetCreationProps, WrittenIndex,
+    chunk_index::{TREE_MERGE_PERCENT, TREE_NODE_BYTES, TREE_SPLIT_PERCENT},
+    write_offset,
+};
 #[cfg(feature = "alloc")]
 use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
@@ -11,7 +15,7 @@ use alloc::{string::String, vec, vec::Vec};
 #[cfg(feature = "alloc")]
 use byteorder::{ByteOrder, LittleEndian};
 #[cfg(feature = "alloc")]
-use consus_core::{Error, Result};
+use consus_core::{Error, Result, Shape};
 
 // ---------------------------------------------------------------------------
 // Layout encoding
@@ -49,6 +53,9 @@ pub fn encode_layout(
     encode_layout_with_chunk_index(data_address, props, ctx, None, None)
 }
 
+/// Encode a data layout message for a dataset with fixed dimensions.
+///
+/// A version 4 chunked layout names a fixed array at `chunk_index_address`.
 #[cfg(feature = "alloc")]
 pub fn encode_layout_with_chunk_index(
     data_address: u64,
@@ -56,6 +63,45 @@ pub fn encode_layout_with_chunk_index(
     ctx: &ParseContext,
     chunk_index_address: Option<u64>,
     chunk_element_size: Option<u32>,
+) -> Result<Vec<u8>> {
+    encode_with_index(
+        data_address,
+        props,
+        ctx,
+        chunk_index_address,
+        chunk_element_size,
+        WrittenIndex::FixedArray,
+    )
+}
+
+/// Encode the data layout message of a chunked dataset of this shape, with the
+/// index that [`WrittenIndex::of`] selects at `index_address`.
+#[cfg(feature = "alloc")]
+pub(crate) fn encode_dataset_layout(
+    index_address: u64,
+    props: &DatasetCreationProps,
+    ctx: &ParseContext,
+    shape: &Shape,
+    element_size: usize,
+) -> Result<Vec<u8>> {
+    encode_with_index(
+        index_address,
+        props,
+        ctx,
+        Some(index_address),
+        Some(u32::try_from(element_size).map_err(|_| Error::Overflow)?),
+        WrittenIndex::of(props, shape),
+    )
+}
+
+#[cfg(feature = "alloc")]
+fn encode_with_index(
+    data_address: u64,
+    props: &DatasetCreationProps,
+    ctx: &ParseContext,
+    chunk_index_address: Option<u64>,
+    chunk_element_size: Option<u32>,
+    index: WrittenIndex,
 ) -> Result<Vec<u8>> {
     let s = ctx.offset_bytes();
 
@@ -86,7 +132,6 @@ pub fn encode_layout_with_chunk_index(
                         "chunked layout requires chunk_dims in DatasetCreationProps",
                     ),
                 })?;
-            // V4 layout (FARRAY for unfiltered, BT2 for filtered)
             if props.layout_version == Some(4) {
                 let index_address = chunk_index_address.ok_or_else(|| Error::InvalidFormat {
                     message: String::from(
@@ -96,12 +141,11 @@ pub fn encode_layout_with_chunk_index(
                 let element_size = chunk_element_size.ok_or_else(|| Error::InvalidFormat {
                     message: String::from("v4 chunked layout requires a resolved element size"),
                 })?;
-                let has_filters = !dataset_filter_ids(props).is_empty();
                 return encode_layout_v4_chunked(
                     chunk_dims,
                     element_size,
                     index_address,
-                    has_filters,
+                    index == WrittenIndex::BTreeV2,
                     ctx,
                 );
             }
@@ -137,9 +181,9 @@ pub fn encode_layout_with_chunk_index(
     }
 }
 
-/// Encode a v4 chunked layout message with B-tree v2 index reference.
+/// Encode a v4 chunked layout message.
 ///
-/// ## V4 Layout Message Format (HDF5 spec §IV.A.2.l)
+/// ## V4 Layout Message Format (HDF5 spec §IV.A.2.i)
 ///
 /// | Field | Size | Value |
 /// |-------|------|-------|
@@ -149,16 +193,15 @@ pub fn encode_layout_with_chunk_index(
 /// | Dimensionality | 1 | rank + 1 (extra element-size dimension) |
 /// | Encoded dim size | 1 | min bytes to hold max dim value (1–4) |
 /// | Chunk dimensions | (rank+1) × enc_size | spatial dims ++ element_size |
-/// | Chunk index type | 1 | 4 (B-tree v2, H5D_CHUNK_IDX_BT2) |
-/// | Index address | offset_size | B-tree v2 header address |
-///
-/// Total size = 6 + (rank+1) * enc_size + offset_size
+/// | Chunk index type | 1 | 3 (fixed array) or 5 (B-tree v2) |
+/// | Creation parameters | 1 or 6 | page bits, or node size, split and merge percent |
+/// | Index address | offset_size | address of the index header |
 #[cfg(feature = "alloc")]
 fn encode_layout_v4_chunked(
     chunk_dims: &[usize],
     element_size: u32,
     index_address: u64,
-    has_filters: bool,
+    is_tree: bool,
     ctx: &ParseContext,
 ) -> Result<Vec<u8>> {
     let s = ctx.offset_bytes();
@@ -180,13 +223,9 @@ fn encode_layout_v4_chunked(
     } else {
         4
     };
-    // For FARRAY (no filters): 5 header + ndims*enc + idx_type(1) + param(1) + addr
-    // For BT2 (filtered): 5 header + ndims*enc + idx_type(1) + addr
-    let total = if has_filters {
-        6 + ndims * enc_size + s
-    } else {
-        7 + ndims * enc_size + s
-    };
+    // One creation parameter byte for a fixed array, six for a B-tree.
+    let parameters = if is_tree { 6 } else { 1 };
+    let total = 6 + ndims * enc_size + parameters + s;
     let mut buf = vec![0u8; total];
 
     buf[0] = 4; // version 4
@@ -207,22 +246,21 @@ fn encode_layout_v4_chunked(
     buf[pos..pos + enc_size].copy_from_slice(&bytes[..enc_size]);
     pos += enc_size;
 
-    if has_filters {
-        // Index type 5 (H5D_CHUNK_IDX_BT2): B-tree v2, used for filtered datasets.
-        buf[pos] = 5; // chunk index type = BT2
-        pos += 1;
-        write_offset(&mut buf[pos..], s, index_address);
+    let (index, address) = buf[pos..].split_at_mut(1 + parameters);
+    if is_tree {
+        // Index type 5 (H5D_CHUNK_IDX_BT2). The node size is that of an index
+        // that a library creates for this dataset. The header of an existing
+        // index has its own.
+        index[0] = 5;
+        LittleEndian::write_u32(&mut index[1..5], TREE_NODE_BYTES as u32);
+        index[5] = TREE_SPLIT_PERCENT;
+        index[6] = TREE_MERGE_PERCENT;
     } else {
-        // Index type 3 (H5D_CHUNK_IDX_FARRAY): Fixed Array chunk index, used by
-        // libhdf5 for fixed-dimension datasets without filters.  The layout stores
-        // one parameter byte (H5D_FARRAY_MAX_NELMTS_BITS = 10, hard-coded by
-        // libhdf5) followed by the address of the Fixed Array header (FAHD).
-        buf[pos] = 3; // chunk index type = FARRAY
-        pos += 1;
-        buf[pos] = crate::file::fixed_array::PAGE_BITS;
-        pos += 1;
-        write_offset(&mut buf[pos..], s, index_address); // FAHD address
+        // Index type 3 (H5D_CHUNK_IDX_FARRAY).
+        index[0] = 3;
+        index[1] = crate::file::chunk_index::PAGE_BITS;
     }
+    write_offset(address, s, index_address);
 
     Ok(buf)
 }

@@ -90,3 +90,29 @@ pub fn parse_dataspace(data: &[u8], _offset_size: u8) -> consus_core::Result<Sha
 
     Ok(Shape::new(&extents))
 }
+
+/// The maximum extent of each axis in the message that [`parse_dataspace`] read
+/// `current` from, or `None` for an unlimited axis.
+///
+/// A [`Shape`] does not have the maximum of a fixed axis, which may be above the
+/// current extent. The array chunk indexes number the chunks by it. A message
+/// without maximum extents has the current ones.
+#[cfg(feature = "alloc")]
+pub(crate) fn max_dims<'a>(
+    data: &'a [u8],
+    current: &'a [usize],
+) -> impl Iterator<Item = Option<u64>> + 'a {
+    use byteorder::{ByteOrder, LittleEndian};
+
+    let header = if data.first() == Some(&1) { 8 } else { 4 };
+    let stored = data
+        .get(header + 8 * current.len()..)
+        .filter(|_| data[2] & 0x01 != 0)
+        .unwrap_or_default();
+    current.iter().enumerate().map(move |(axis, &extent)| {
+        match stored.get(8 * axis..8 * axis + 8) {
+            Some(max) => Some(LittleEndian::read_u64(max)).filter(|&max| max != UNLIMITED_DIM),
+            None => Some(extent as u64),
+        }
+    })
+}

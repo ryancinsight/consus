@@ -32,10 +32,10 @@
 //! | Offset | Size  | Field                                                      |
 //! |--------|-------|------------------------------------------------------------|
 //! | 0      | 2     | Filter identification value                                |
-//! | 2      | 2     | Name length (0 for predefined filters with ID < 256)       |
-//! | 4      | 2     | Flags                                                      |
-//! | 6      | 2     | Number of client data values (N)                           |
-//! | 8      | var   | Name (if name length > 0; NOT padded)                      |
+//! | 2      | 0 or 2 | Name length (absent for predefined filters, ID < 256)     |
+//! | var    | 2     | Flags                                                      |
+//! | var    | 2     | Number of client data values (N)                           |
+//! | var    | var   | Name (if name length > 0; NOT padded)                      |
 //! | var    | 4 × N | Client data (little-endian u32 values)                     |
 //!
 //! ### Standard HDF5 Filter IDs
@@ -223,6 +223,30 @@ mod tests {
             assert_eq!(pipeline.filters[1].filter_id, filter_ids::DEFLATE);
             assert!(pipeline.filters[1].name.is_none());
             assert_eq!(pipeline.filters[1].client_data, &[4]);
+        }
+
+        /// The message that h5py 3.16 / libhdf5 2.0.0 wrote with
+        /// `libver=('v110', 'v110')`, `shuffle=True`, `compression='gzip'`,
+        /// `compression_opts=4` and `fletcher32=True` for 4-byte elements.
+        #[test]
+        fn parse_v2_of_libhdf5() {
+            let data = [
+                2u8, 3, 2, 0, 1, 0, 1, 0, 4, 0, 0, 0, 1, 0, 1, 0, 1, 0, 4, 0, 0, 0, 3, 0, 0, 0, 0,
+                0,
+            ];
+            let pipeline = Hdf5FilterPipeline::parse(&data).unwrap();
+            let filters: alloc::vec::Vec<_> = pipeline
+                .filters
+                .iter()
+                .map(|f| (f.filter_id, f.flags, f.client_data.as_slice()))
+                .collect();
+            assert_eq!(filters, [(2, 1, &[4][..]), (1, 1, &[4]), (3, 0, &[])]);
+            for length in 0..data.len() {
+                assert!(
+                    Hdf5FilterPipeline::parse(&data[..length]).is_err(),
+                    "{length} bytes"
+                );
+            }
         }
 
         /// Version 2 with a user-defined named filter (ID >= 256).

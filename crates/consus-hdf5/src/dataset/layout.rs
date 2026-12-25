@@ -40,31 +40,41 @@
 //! The extra dimension in chunked layout stores the dataset element
 //! size as the innermost (fastest-varying) chunk dimension.
 //!
-//! ### Version 4 Layout
+//! ### Version 4 and 5 Layout
 //!
 //! | Offset | Size           | Field |
 //! |--------|----------------|-------|
-//! | 0      | 1              | Version (4) |
+//! | 0      | 1              | Version (4 or 5) |
 //! | 1      | 1              | Layout class |
 //! | 2      | var            | Class-specific data |
 //!
-//! #### Chunked Layout (class 2, version 4)
+//! Compact and contiguous storage are encoded as in version 3.
 //!
-//! | Offset | Size              | Field |
-//! |--------|-------------------|-------|
-//! | 2      | 1                 | Flags |
-//! | 3      | 1                 | Dimensionality (rank) |
-//! | 4      | 1                 | Encoded size of filtered chunk (bytes) |
-//! | 5      | 4 × rank          | Chunk dimension sizes (u32 each) |
-//! | var    | 1                 | Chunk indexing type |
-//! | var    | var               | Index-type-specific data |
+//! #### Chunked Layout (class 2, versions 4 and 5)
 //!
-//! Chunk indexing types:
-//! - 1: Single Chunk
-//! - 2: Implicit (no index needed, all chunks allocated)
-//! - 3: Fixed Array
-//! - 4: Extensible Array
-//! - 5: Version 2 B-tree
+//! | Offset | Size | Field |
+//! |--------|------|-------|
+//! | 2      | 1    | Flags: bit 0, partial edge chunks are not filtered; bit 1, a single chunk is filtered |
+//! | 3      | 1    | Dimensionality (rank + 1) |
+//! | 4      | 1    | Encoded size W of a chunk dimension (1 to 8 bytes) |
+//! | 5      | W × dimensionality | Chunk dimension sizes, then the element size |
+//! | var    | 1    | Chunk indexing type |
+//! | var    | var  | Index creation parameters |
+//! | var    | S    | Address of the index, or of the chunks when there is no index |
+//!
+//! | Type | Index | Creation parameters |
+//! |------|-------|---------------------|
+//! | 1 | Single chunk | filtered only: stored size (L), filter mask (4) |
+//! | 2 | Implicit | none |
+//! | 3 | Fixed array | page bits (1) |
+//! | 4 | Extensible array | max bits, index elements, min pointers, min elements, page bits (1 each) |
+//! | 5 | Version 2 B-tree | node size (4), split percent (1), merge percent (1) |
+//!
+//! The creation parameters are repeated in the header of the index, which is
+//! what a reader uses. Version 5, written by HDF5 2.0, has the same encoding.
+//! It differs in the index records, which store the size of a filtered chunk in
+//! L bytes, where version 4 uses the fewest bytes for the size of the chunk,
+//! and one more.
 
 #[cfg(feature = "alloc")]
 use alloc::{format, string::String, vec::Vec};
@@ -102,7 +112,7 @@ pub mod chunk_index_type {
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 pub struct DataLayout {
-    /// Layout message version (3 or 4).
+    /// Layout message version (3, 4 or 5).
     pub version: u8,
     /// Storage class.
     pub layout: StorageLayout,
@@ -119,16 +129,17 @@ pub struct DataLayout {
     pub compact_data: Option<Vec<u8>>,
     /// B-tree address for chunked storage.
     ///
-    /// For version 3: address of B-tree v1.
-    /// For version 4 with B-tree v2 indexing: address of B-tree v2 header.
+    /// For version 3: address of B-tree v1. Later versions use
+    /// [`chunk_index_address`](Self::chunk_index_address).
     pub chunk_btree_address: Option<u64>,
     /// Chunk dimensions (one entry per dataset dimension).
     ///
-    /// For version 3: the dimensionality field includes an extra element
-    /// for the dataset element size. This field strips that extra element,
-    /// returning only the spatial chunk dimensions.
+    /// The dimensionality field includes an extra element for the dataset
+    /// element size. For version 3 this field strips that extra element,
+    /// returning only the spatial chunk dimensions. For later versions it is
+    /// the last element.
     pub chunk_dims: Option<Vec<u32>>,
-    /// Chunk indexing type (version 4 only).
+    /// Chunk indexing type (versions 4 and 5).
     ///
     /// See [`chunk_index_type`] module for constants.
     pub chunk_index_type: Option<u8>,
@@ -137,11 +148,12 @@ pub struct DataLayout {
     /// The last dimension in the v3 chunked dimensionality encodes the
     /// element size. Stored here for downstream verification.
     pub chunk_element_size: Option<u32>,
-    /// Single-chunk filter info for v4 single-chunk indexing.
+    /// Stored size of the chunk, for a filtered single chunk.
     pub single_chunk_filtered_size: Option<u64>,
-    /// Single-chunk filter mask for v4 single-chunk indexing.
+    /// Filter mask of the chunk, for a filtered single chunk.
     pub single_chunk_filter_mask: Option<u32>,
-    /// Index address for v4 chunked layouts (extensible array, fixed array, B-tree v2).
+    /// Address of the chunk index for versions 4 and 5. A single chunk and an
+    /// implicit index have no index structure: it is the address of the chunks.
     pub chunk_index_address: Option<u64>,
 }
 
@@ -169,7 +181,7 @@ impl DataLayout {
         let version = data[0];
         match version {
             3 => Self::parse_v3(data, ctx),
-            4 => Self::parse_v4(data, ctx),
+            4 | 5 => Self::parse_v4(data, ctx),
             _ => Err(Error::InvalidFormat {
                 message: format!("unsupported data layout message version: {version}"),
             }),
@@ -182,11 +194,11 @@ impl DataLayout {
 
         match layout_class {
             // Compact
-            0 => Self::parse_v3_compact(data),
+            0 => Self::parse_compact(data),
             // Contiguous
-            1 => Self::parse_v3_contiguous(data, ctx),
+            1 => Self::parse_contiguous(data, ctx),
             // Chunked
-            2 => Self::parse_v3_chunked(data, ctx),
+            2 => Self::parse_chunked(data, ctx),
             // Virtual - return typed marker; consumers decide whether to reject.
             3 => Ok(Self {
                 version: 3,
@@ -208,10 +220,10 @@ impl DataLayout {
         }
     }
 
-    /// Parse version 3 compact layout.
+    /// Parse a compact layout of version 3 or later.
     ///
     /// Data is stored inline in the layout message.
-    fn parse_v3_compact(data: &[u8]) -> Result<Self> {
+    fn parse_compact(data: &[u8]) -> Result<Self> {
         if data.len() < 4 {
             return Err(Error::InvalidFormat {
                 message: String::from("compact layout message truncated at data size"),
@@ -235,7 +247,7 @@ impl DataLayout {
         };
 
         Ok(Self {
-            version: 3,
+            version: data[0],
             layout: StorageLayout::Compact,
             data_address: None,
             data_size: Some(data_size),
@@ -250,8 +262,8 @@ impl DataLayout {
         })
     }
 
-    /// Parse version 3 contiguous layout.
-    fn parse_v3_contiguous(data: &[u8], ctx: &ParseContext) -> Result<Self> {
+    /// Parse a contiguous layout of version 3 or later.
+    fn parse_contiguous(data: &[u8], ctx: &ParseContext) -> Result<Self> {
         let s = ctx.offset_bytes();
         let l = ctx.length_bytes();
         let min_size = 2 + s + l;
@@ -269,7 +281,7 @@ impl DataLayout {
         let data_size = ctx.read_length(&data[2 + s..]);
 
         Ok(Self {
-            version: 3,
+            version: data[0],
             layout: StorageLayout::Contiguous,
             data_address: Some(data_address),
             data_size: Some(data_size),
@@ -284,81 +296,56 @@ impl DataLayout {
         })
     }
 
-    /// Parse version 3 chunked layout.
-    ///
-    /// The dimensionality field is `rank + 1`; the extra dimension
-    /// encodes the dataset element size.
-    fn parse_v3_chunked(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        if data.len() < 3 {
-            return Err(Error::InvalidFormat {
-                message: String::from("chunked layout message truncated at dimensionality"),
-            });
-        }
-
-        let ndims = data[2] as usize;
-        if ndims == 0 {
-            return Err(Error::InvalidFormat {
-                message: String::from("chunked layout dimensionality must be >= 1"),
-            });
-        }
-
-        let s = ctx.offset_bytes();
-        let btree_offset = 3;
-        let dims_offset = btree_offset + s;
-        let min_size = dims_offset + 4 * ndims;
-
-        if data.len() < min_size {
-            return Err(Error::InvalidFormat {
-                message: format!(
-                    "chunked layout message truncated: need {min_size} bytes, have {}",
-                    data.len()
-                ),
-            });
-        }
-
-        let btree_address = ctx.read_offset(&data[btree_offset..]);
-
-        let mut all_dims = Vec::with_capacity(ndims);
-        for i in 0..ndims {
-            let off = dims_offset + i * 4;
-            all_dims.push(LittleEndian::read_u32(&data[off..off + 4]));
-        }
-
-        // Last dimension is the element size, not a spatial dimension.
-        let element_size = all_dims.pop();
-        let chunk_dims = all_dims;
-        if chunk_dims.contains(&0) {
-            return Err(Error::InvalidFormat {
-                message: String::from("chunk dimension must be strictly positive"),
-            });
-        }
-
-        Ok(Self {
-            version: 3,
+    /// Parse a chunked layout of any version.
+    fn parse_chunked(data: &[u8], ctx: &ParseContext) -> Result<Self> {
+        let chunked = ChunkedLayout::parse(data, ctx)?;
+        let mut layout = Self {
+            version: chunked.version,
             layout: StorageLayout::Chunked,
             data_address: None,
             data_size: None,
             compact_data: None,
-            chunk_btree_address: Some(btree_address),
-            chunk_dims: Some(chunk_dims),
+            chunk_btree_address: None,
+            chunk_dims: None,
             chunk_index_type: None,
-            chunk_element_size: element_size,
+            chunk_element_size: None,
             single_chunk_filtered_size: None,
             single_chunk_filter_mask: None,
             chunk_index_address: None,
-        })
+        };
+        let mut dims = chunked.dims;
+        layout.chunk_index_type = match chunked.index {
+            ChunkIndex::BTreeV1 => {
+                layout.chunk_element_size = dims.pop();
+                layout.chunk_dims = Some(dims);
+                layout.chunk_btree_address = Some(chunked.address);
+                return Ok(layout);
+            }
+            ChunkIndex::Single { filtered } => {
+                layout.single_chunk_filtered_size = filtered.map(|(size, _)| size);
+                layout.single_chunk_filter_mask = filtered.map(|(_, mask)| mask);
+                Some(chunk_index_type::SINGLE_CHUNK)
+            }
+            ChunkIndex::Implicit => Some(chunk_index_type::IMPLICIT),
+            ChunkIndex::FixedArray => Some(chunk_index_type::FIXED_ARRAY),
+            ChunkIndex::ExtensibleArray => Some(chunk_index_type::EXTENSIBLE_ARRAY),
+            ChunkIndex::BTreeV2 => Some(chunk_index_type::BTREE_V2),
+        };
+        layout.chunk_dims = Some(dims);
+        layout.chunk_index_address = Some(chunked.address);
+        Ok(layout)
     }
 
-    /// Parse version 4 layout message.
+    /// Parse a layout message of version 4 or 5.
     fn parse_v4(data: &[u8], ctx: &ParseContext) -> Result<Self> {
         let layout_class = data[1];
 
         match layout_class {
-            0 => Self::parse_v3_compact(data),
-            1 => Self::parse_v3_contiguous(data, ctx),
-            2 => Self::parse_v4_chunked(data, ctx),
+            0 => Self::parse_compact(data),
+            1 => Self::parse_contiguous(data, ctx),
+            2 => Self::parse_chunked(data, ctx),
             3 => Ok(Self {
-                version: 4,
+                version: data[0],
                 layout: StorageLayout::Virtual,
                 data_address: None,
                 data_size: None,
@@ -376,122 +363,184 @@ impl DataLayout {
             }),
         }
     }
+}
 
-    /// Parse version 4 chunked layout.
+/// The chunk index that a chunked layout message names.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChunkIndex {
+    /// Version 1 B-tree, the only index of layout version 3.
+    BTreeV1,
+    /// No index: the one chunk is at the index address.
+    Single {
+        /// Stored size and filter mask of a filtered chunk.
+        filtered: Option<(u64, u32)>,
+    },
+    /// No index: every chunk is stored, in order, from the index address.
+    Implicit,
+    FixedArray,
+    ExtensibleArray,
+    BTreeV2,
+}
+
+/// A chunked layout message of any version.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone)]
+pub(crate) struct ChunkedLayout {
+    pub(crate) version: u8,
+    /// Chunk dimensions, then the element size. No dimension is zero.
+    pub(crate) dims: Vec<u32>,
+    pub(crate) index: ChunkIndex,
+    /// Address of the index as stored, which may be undefined.
+    pub(crate) address: u64,
+    /// Whether a chunk that extends past the dataset is stored without filters.
+    pub(crate) partial_unfiltered: bool,
+}
+
+#[cfg(feature = "alloc")]
+impl ChunkedLayout {
+    /// Flag bit 0: `H5D_CHUNK_DONT_FILTER_PARTIAL_CHUNKS`.
+    const PARTIAL_UNFILTERED: u8 = 0x01;
+    /// Flag bit 1: the single chunk has a stored size and a filter mask.
+    const SINGLE_FILTERED: u8 = 0x02;
+
+    /// Parse a message whose class is chunked.
     ///
-    /// Version 4 uses a different encoding from v3: the dimensionality
-    /// does NOT include an extra element-size dimension, and the chunk
-    /// indexing type is explicitly specified.
-    fn parse_v4_chunked(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        if data.len() < 5 {
+    /// ## Errors
+    ///
+    /// [`Error::InvalidFormat`] if the message is truncated, or a field has a
+    /// value that the format does not define.
+    pub(crate) fn parse(data: &[u8], ctx: &ParseContext) -> Result<Self> {
+        let mut fields = Fields { data, position: 2 };
+        match data[0] {
+            3 => Self::parse_v3(&mut fields, ctx),
+            4 | 5 => Self::parse_v4(&mut fields, ctx),
+            version => Err(Error::InvalidFormat {
+                message: format!("unsupported data layout message version: {version}"),
+            }),
+        }
+    }
+
+    fn parse_v3(fields: &mut Fields<'_>, ctx: &ParseContext) -> Result<Self> {
+        let count = usize::from(fields.byte()?);
+        let address = ctx.read_offset(fields.take(ctx.offset_bytes())?);
+        Ok(Self {
+            version: 3,
+            dims: fields.dims(count, 4)?,
+            index: ChunkIndex::BTreeV1,
+            address,
+            partial_unfiltered: false,
+        })
+    }
+
+    fn parse_v4(fields: &mut Fields<'_>, ctx: &ParseContext) -> Result<Self> {
+        let version = fields.data[0];
+        let flags = fields.byte()?;
+        if flags & !(Self::PARTIAL_UNFILTERED | Self::SINGLE_FILTERED) != 0 {
             return Err(Error::InvalidFormat {
-                message: String::from("v4 chunked layout message truncated"),
+                message: format!("unknown chunked layout flags: {flags:#04x}"),
             });
         }
-
-        let flags = data[2];
-        let ndims = data[3] as usize;
-        let encoded_size_width = data[4] as usize;
-
-        let dims_offset = 5;
-        // Bytes per dimension: the spec uses 1-4; legacy test data uses 0 to mean 4.
-        let bytes_per_dim = if encoded_size_width == 0 {
-            4
-        } else {
-            encoded_size_width
-        };
-        let index_type_offset = dims_offset + bytes_per_dim * ndims;
-
-        if data.len() < index_type_offset + 1 {
+        let count = usize::from(fields.byte()?);
+        let width = usize::from(fields.byte()?);
+        if !(1..=8).contains(&width) {
             return Err(Error::InvalidFormat {
-                message: String::from("v4 chunked layout truncated at chunk dimensions"),
+                message: format!("chunk dimension size of {width} bytes, expected 1 to 8"),
             });
         }
-
-        let mut chunk_dims = Vec::with_capacity(ndims);
-        for i in 0..ndims {
-            let off = dims_offset + i * bytes_per_dim;
-            let mut val = 0u32;
-            for b in 0..bytes_per_dim {
-                val |= (data[off + b] as u32) << (b * 8);
-            }
-            chunk_dims.push(val);
-        }
-        if chunk_dims.contains(&0) {
-            return Err(Error::InvalidFormat {
-                message: String::from("chunk dimension must be strictly positive"),
-            });
-        }
-
-        let indexing_type = data[index_type_offset];
-        let index_data_offset = index_type_offset + 1;
-
-        // Parse index-type-specific fields.
-        let mut index_address = None;
-        let mut single_filtered_size = None;
-        let mut single_filter_mask = None;
-
-        match indexing_type {
-            chunk_index_type::SINGLE_CHUNK => {
-                // Single chunk: optional filtered chunk size + filter mask + address
-                if flags & 0x01 != 0 {
-                    // Filtered single chunk
-                    let needed = index_data_offset + encoded_size_width + 4;
-                    if data.len() >= needed {
-                        let size_bytes =
-                            &data[index_data_offset..index_data_offset + encoded_size_width];
-                        let mut size = 0u64;
-                        for (i, &b) in size_bytes.iter().enumerate() {
-                            size |= (b as u64) << (i * 8);
-                        }
-                        single_filtered_size = Some(size);
-                        single_filter_mask = Some(LittleEndian::read_u32(
-                            &data[index_data_offset + encoded_size_width..],
-                        ));
-                    }
-                }
-                // No index address for single chunk (data address is in a separate field
-                // or derived from the filtered chunk info). Callers use contiguous semantics.
-            }
-            chunk_index_type::IMPLICIT => {
-                // Implicit: no additional index data.
-            }
+        let dims = fields.dims(count, width)?;
+        let index = match fields.byte()? {
+            chunk_index_type::SINGLE_CHUNK => ChunkIndex::Single {
+                filtered: if flags & Self::SINGLE_FILTERED == 0 {
+                    None
+                } else {
+                    let size = ctx.read_length(fields.take(ctx.length_bytes())?);
+                    Some((size, LittleEndian::read_u32(fields.take(4)?)))
+                },
+            },
+            chunk_index_type::IMPLICIT => ChunkIndex::Implicit,
             chunk_index_type::FIXED_ARRAY => {
-                // Fixed Array: one creation-parameter byte precedes the FAHD address.
-                let s = ctx.offset_bytes();
-                let addr_start = index_data_offset + 1; // skip the parameter byte
-                if data.len() >= addr_start + s {
-                    index_address = Some(ctx.read_offset(&data[addr_start..]));
-                }
+                fields.take(1)?;
+                ChunkIndex::FixedArray
             }
-            chunk_index_type::EXTENSIBLE_ARRAY | chunk_index_type::BTREE_V2 => {
-                // These indexing types store an address to their header structure.
-                let s = ctx.offset_bytes();
-                if data.len() >= index_data_offset + s {
-                    index_address = Some(ctx.read_offset(&data[index_data_offset..]));
-                }
+            chunk_index_type::EXTENSIBLE_ARRAY => {
+                fields.take(5)?;
+                ChunkIndex::ExtensibleArray
             }
-            _ => {
+            chunk_index_type::BTREE_V2 => {
+                // Consus up to 0.6.2 wrote the address without the parameters
+                // that precede it, in a message of exactly that length. No
+                // message with the parameters is that short.
+                if fields.remaining() != ctx.offset_bytes() {
+                    fields.take(6)?;
+                }
+                ChunkIndex::BTreeV2
+            }
+            other => {
                 return Err(Error::InvalidFormat {
-                    message: format!("unknown chunk indexing type: {indexing_type}"),
+                    message: format!("unknown chunk indexing type: {other}"),
                 });
             }
-        }
-
+        };
         Ok(Self {
-            version: 4,
-            layout: StorageLayout::Chunked,
-            data_address: None,
-            data_size: None,
-            compact_data: None,
-            chunk_btree_address: None,
-            chunk_dims: Some(chunk_dims),
-            chunk_index_type: Some(indexing_type),
-            chunk_element_size: None,
-            single_chunk_filtered_size: single_filtered_size,
-            single_chunk_filter_mask: single_filter_mask,
-            chunk_index_address: index_address,
+            version,
+            dims,
+            index,
+            address: ctx.read_offset(fields.take(ctx.offset_bytes())?),
+            partial_unfiltered: flags & Self::PARTIAL_UNFILTERED != 0,
         })
+    }
+}
+
+/// The fields of a message, taken in order.
+#[cfg(feature = "alloc")]
+struct Fields<'a> {
+    data: &'a [u8],
+    position: usize,
+}
+
+#[cfg(feature = "alloc")]
+impl<'a> Fields<'a> {
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.position)
+    }
+
+    fn take(&mut self, length: usize) -> Result<&'a [u8]> {
+        let field = self
+            .data
+            .get(self.position..)
+            .and_then(|rest| rest.get(..length))
+            .ok_or_else(|| Error::InvalidFormat {
+                message: format!(
+                    "chunked layout message truncated: need {length} bytes at offset {}, have {}",
+                    self.position,
+                    self.data.len()
+                ),
+            })?;
+        self.position += length;
+        Ok(field)
+    }
+
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    /// Chunk dimensions and the element size, each `width` bytes.
+    fn dims(&mut self, count: usize, width: usize) -> Result<Vec<u32>> {
+        if count == 0 {
+            return Err(Error::InvalidFormat {
+                message: String::from("chunked layout dimensionality must be >= 1"),
+            });
+        }
+        self.take(count * width)?
+            .chunks_exact(width)
+            .map(|dim| match LittleEndian::read_uint(dim, width) {
+                0 => Err(Error::InvalidFormat {
+                    message: String::from("chunk dimension must be strictly positive"),
+                }),
+                dim => u32::try_from(dim).map_err(|_| Error::Overflow),
+            })
+            .collect()
     }
 }
 
@@ -594,56 +643,146 @@ mod tests {
             assert_eq!(layout.chunk_element_size, Some(8));
         }
 
+        /// The chunked layout messages that h5py 3.16 / libhdf5 2.0.0 wrote for
+        /// `create_dataset(shape, '<i4', chunks=..., maxshape=...)`, printed by
+        /// `tests/data/generate_chunk_index_fixtures.py --layouts`.
+        ///
+        /// They replace messages without the creation parameters and without the
+        /// element size, which no HDF5 library writes.
         #[test]
-        fn parse_v4_chunked_btree_v2() {
-            // version=4, class=2, flags=0, ndims=2, encoded_size=0
-            // chunk_dims=[64, 64], indexing_type=5 (B-tree v2), address=0x4000
-            let mut data = vec![4u8, 2, 0, 2, 0]; // version, class, flags, ndims, enc_size
-            data.extend_from_slice(&64u32.to_le_bytes()); // dim 0
-            data.extend_from_slice(&64u32.to_le_bytes()); // dim 1
-            data.push(chunk_index_type::BTREE_V2); // indexing type
-            data.extend_from_slice(&0x4000u64.to_le_bytes()); // index address
+        fn parse_libhdf5_chunk_indexes() {
+            use chunk_index_type::{
+                BTREE_V2, EXTENSIBLE_ARRAY, FIXED_ARRAY, IMPLICIT, SINGLE_CHUNK,
+            };
+            // Message, index type, chunk dimensions, index address.
+            let cases: [(&[u8], u8, &[u32], u64); 8] = [
+                (
+                    &[4, 2, 0, 3, 1, 4, 5, 4, 1, 0, 8, 0, 0, 0, 0, 0, 0],
+                    SINGLE_CHUNK,
+                    &[4, 5, 4],
+                    0x800,
+                ),
+                (
+                    &[
+                        4, 2, 2, 3, 1, 4, 5, 4, 1, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0,
+                        0, 0, 0, 0,
+                    ],
+                    SINGLE_CHUNK,
+                    &[4, 5, 4],
+                    0x800,
+                ),
+                (
+                    &[4, 2, 0, 3, 1, 3, 2, 4, 2, 0, 8, 0, 0, 0, 0, 0, 0],
+                    IMPLICIT,
+                    &[3, 2, 4],
+                    0x800,
+                ),
+                (
+                    &[4, 2, 0, 3, 1, 3, 2, 4, 3, 10, 0xBF, 1, 0, 0, 0, 0, 0, 0],
+                    FIXED_ARRAY,
+                    &[3, 2, 4],
+                    0x1BF,
+                ),
+                (
+                    &[
+                        4, 2, 0, 3, 1, 3, 2, 4, 4, 32, 4, 4, 16, 10, 0xBF, 1, 0, 0, 0, 0, 0, 0,
+                    ],
+                    EXTENSIBLE_ARRAY,
+                    &[3, 2, 4],
+                    0x1BF,
+                ),
+                (
+                    &[
+                        4, 2, 0, 3, 1, 3, 2, 4, 5, 0, 8, 0, 0, 100, 40, 0xBF, 1, 0, 0, 0, 0, 0, 0,
+                    ],
+                    BTREE_V2,
+                    &[3, 2, 4],
+                    0x1BF,
+                ),
+                (
+                    &[
+                        5, 2, 2, 3, 1, 4, 5, 4, 1, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0,
+                        0, 0, 0, 0,
+                    ],
+                    SINGLE_CHUNK,
+                    &[4, 5, 4],
+                    0x800,
+                ),
+                (
+                    &[
+                        5, 2, 0, 3, 1, 3, 2, 4, 5, 0, 8, 0, 0, 100, 40, 0xBF, 1, 0, 0, 0, 0, 0, 0,
+                    ],
+                    BTREE_V2,
+                    &[3, 2, 4],
+                    0x1BF,
+                ),
+            ];
+            for (data, index, dims, address) in cases {
+                let layout = DataLayout::parse(data, &ctx8()).expect("libhdf5 layout");
+                assert_eq!(layout.version, data[0]);
+                assert_eq!(layout.layout, StorageLayout::Chunked);
+                assert_eq!(layout.chunk_index_type, Some(index), "{data:02x?}");
+                assert_eq!(layout.chunk_dims.as_deref(), Some(dims));
+                assert_eq!(layout.chunk_index_address, Some(address), "{data:02x?}");
+                assert_eq!(layout.chunk_btree_address, None);
+                let filtered = index == SINGLE_CHUNK && data[2] == 2;
+                assert_eq!(layout.single_chunk_filtered_size.is_some(), filtered);
+                assert_eq!(layout.single_chunk_filter_mask, filtered.then_some(0));
 
-            let layout = DataLayout::parse(&data, &ctx8()).unwrap();
-            assert_eq!(layout.version, 4);
-            assert_eq!(layout.layout, StorageLayout::Chunked);
-            assert_eq!(layout.chunk_dims.as_ref().unwrap(), &[64, 64]);
-            assert_eq!(layout.chunk_index_type, Some(chunk_index_type::BTREE_V2));
+                // No prefix of a message is a message.
+                for length in 0..data.len() {
+                    // One: the length that Consus gave a B-tree message.
+                    if index == BTREE_V2 && length + 6 == data.len() {
+                        continue;
+                    }
+                    assert!(
+                        matches!(
+                            DataLayout::parse(&data[..length], &ctx8()),
+                            Err(Error::InvalidFormat { .. })
+                        ),
+                        "{length} of {data:02x?}"
+                    );
+                }
+            }
+        }
+
+        /// Consus up to 0.6.2 left the node size, split percent, and merge
+        /// percent of a B-tree index out.
+        #[test]
+        fn parse_btree_v2_without_parameters() {
+            let mut data = vec![4u8, 2, 0, 3, 1, 5, 5, 4, chunk_index_type::BTREE_V2];
+            data.extend_from_slice(&0x4000u64.to_le_bytes());
+            let layout = DataLayout::parse(&data, &ctx8()).expect("legacy layout");
             assert_eq!(layout.chunk_index_address, Some(0x4000));
+            for extra in 1..6 {
+                data.push(0);
+                assert!(
+                    matches!(
+                        DataLayout::parse(&data, &ctx8()),
+                        Err(Error::InvalidFormat { .. })
+                    ),
+                    "{extra} bytes more"
+                );
+            }
         }
 
         #[test]
-        fn parse_v4_chunked_implicit() {
-            // version=4, class=2, flags=0, ndims=1, encoded_size=0
-            // chunk_dims=[1024], indexing_type=2 (Implicit)
-            let mut data = vec![4u8, 2, 0, 1, 0];
-            data.extend_from_slice(&1024u32.to_le_bytes());
-            data.push(chunk_index_type::IMPLICIT);
-
-            let layout = DataLayout::parse(&data, &ctx8()).unwrap();
-            assert_eq!(layout.chunk_index_type, Some(chunk_index_type::IMPLICIT));
-            assert!(layout.chunk_index_address.is_none());
-        }
-
-        #[test]
-        fn parse_v4_chunked_single_chunk_filtered() {
-            // version=4, class=2, flags=0x01 (filtered), ndims=2, encoded_size=4
-            // chunk_dims=[100, 100], indexing_type=1 (Single Chunk)
-            // filtered_size=512 (4 bytes LE), filter_mask=0
-            let mut data = vec![4u8, 2, 0x01, 2, 4]; // flags bit 0 = filtered
-            data.extend_from_slice(&100u32.to_le_bytes());
-            data.extend_from_slice(&100u32.to_le_bytes());
-            data.push(chunk_index_type::SINGLE_CHUNK);
-            data.extend_from_slice(&512u32.to_le_bytes()); // filtered size (4 bytes)
-            data.extend_from_slice(&0u32.to_le_bytes()); // filter mask
-
-            let layout = DataLayout::parse(&data, &ctx8()).unwrap();
-            assert_eq!(
-                layout.chunk_index_type,
-                Some(chunk_index_type::SINGLE_CHUNK)
-            );
-            assert_eq!(layout.single_chunk_filtered_size, Some(512));
-            assert_eq!(layout.single_chunk_filter_mask, Some(0));
+        fn reject_undefined_v4_fields() {
+            let valid = [4u8, 2, 0, 2, 1, 3, 4, 2, 0, 1, 0, 0, 0, 0, 0, 0];
+            DataLayout::parse(&valid, &ctx8()).expect("implicit index");
+            // Unknown flag, no dimension, dimension widths of 0 and 9 bytes, a
+            // zero dimension, and indexing types 0 and 6.
+            for (offset, value) in [(2, 4), (3, 0), (4, 0), (4, 9), (5, 0), (7, 0), (7, 6)] {
+                let mut data = valid;
+                data[offset] = value;
+                assert!(
+                    matches!(
+                        DataLayout::parse(&data, &ctx8()),
+                        Err(Error::InvalidFormat { .. })
+                    ),
+                    "byte {offset} = {value}"
+                );
+            }
         }
 
         #[test]
@@ -663,7 +802,8 @@ mod tests {
 
         #[test]
         fn reject_unknown_version() {
-            let data = [5u8, 0]; // version=5
+            // Version 5 was here. HDF5 2.0 writes it.
+            let data = [6u8, 0]; // version=6
             let err = DataLayout::parse(&data, &ctx8()).unwrap_err();
             match err {
                 Error::InvalidFormat { .. } => {}

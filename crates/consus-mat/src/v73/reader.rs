@@ -204,6 +204,10 @@ mod imp {
                         "v7.3: contiguous dataset has no data address",
                     ))
                 })?;
+                if da == consus_hdf5::constants::UNDEFINED_ADDRESS {
+                    // Never written, so without storage: the fill value.
+                    return file.read_dataset_raw(ds, None).map_err(MatError::from);
+                }
                 // The last byte must exist before `n` sizes the buffer.
                 if let Some(last) = n.checked_sub(1) {
                     let last = u64::try_from(last).map_err(|_| consus_core::Error::Overflow)?;

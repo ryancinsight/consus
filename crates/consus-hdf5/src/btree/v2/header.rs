@@ -52,60 +52,9 @@ impl BTreeV2Header {
     /// - [`Error::InvalidFormat`] if the version is not 0.
     /// - [`Error::InvalidFormat`] if the data is truncated.
     pub fn parse<R: ReadAt>(source: &R, address: u64, ctx: &ParseContext) -> Result<Self> {
-        let s = ctx.offset_bytes();
-        // Minimum size: signature(4) + version(1) + type(1) + node_size(4) +
-        //   record_size(2) + depth(2) + split%(1) + merge%(1) +
-        //   root_addr(S) + root_nrec(2) + total_records(S) + checksum(4)
-        let min_size = 4 + 1 + 1 + 4 + 2 + 2 + 1 + 1 + s + 2 + s + 4;
-
-        let mut buf = vec![0u8; min_size];
+        let mut buf = vec![0u8; Self::encoded_len(ctx)];
         source.read_at(address, &mut buf)?;
-
-        // Validate signature
-        if buf[0..4] != BTREE_V2_SIGNATURE {
-            return Err(Error::InvalidFormat {
-                message: format!(
-                    "expected B-tree v2 header signature 'BTHD' at offset {:#x}, \
-                     found [{:#04x}, {:#04x}, {:#04x}, {:#04x}]",
-                    address, buf[0], buf[1], buf[2], buf[3],
-                ),
-            });
-        }
-
-        // Validate version
-        let version = buf[4];
-        if version != 0 {
-            return Err(Error::InvalidFormat {
-                message: format!("unsupported B-tree v2 header version: {version}, expected 0"),
-            });
-        }
-
-        let record_type = buf[5];
-        let node_size = u32::from_le_bytes([buf[6], buf[7], buf[8], buf[9]]);
-        let record_size = u16::from_le_bytes([buf[10], buf[11]]);
-        let depth = u16::from_le_bytes([buf[12], buf[13]]);
-        let split_percent = buf[14];
-        let merge_percent = buf[15];
-
-        let mut pos = 16;
-        let root_address = ctx.read_offset(&buf[pos..]);
-        pos += s;
-        let root_num_records = u16::from_le_bytes([buf[pos], buf[pos + 1]]);
-        pos += 2;
-        let total_records = ctx.read_length(&buf[pos..]);
-        // pos += s; // next would be checksum, which we skip for now
-
-        Ok(Self {
-            record_type,
-            node_size,
-            record_size,
-            depth,
-            split_percent,
-            merge_percent,
-            root_address,
-            root_num_records,
-            total_records,
-        })
+        Self::decode(&buf, address, ctx)
     }
 
     /// Parse a B-tree v2 header from an async I/O source.
@@ -115,15 +64,23 @@ impl BTreeV2Header {
         address: u64,
         ctx: &ParseContext,
     ) -> Result<Self> {
-        let s = ctx.offset_bytes();
-        let min_size = 4 + 1 + 1 + 4 + 2 + 2 + 1 + 1 + s + 2 + s + 4;
-
-        let mut buf = vec![0u8; min_size];
+        let mut buf = vec![0u8; Self::encoded_len(ctx)];
         source
             .read_at(address, &mut buf)
             .await
             .map_err(Error::from)?;
+        Self::decode(&buf, address, ctx)
+    }
 
+    /// Bytes of a header: signature(4) + version(1) + type(1) + node_size(4) +
+    /// record_size(2) + depth(2) + split%(1) + merge%(1) + root_addr(S) +
+    /// root_nrec(2) + total_records(L) + checksum(4).
+    pub(crate) const fn encoded_len(ctx: &ParseContext) -> usize {
+        22 + ctx.offset_bytes() + ctx.length_bytes()
+    }
+
+    /// Decode the [`encoded_len`](Self::encoded_len) bytes read at `address`.
+    pub(crate) fn decode(buf: &[u8], address: u64, ctx: &ParseContext) -> Result<Self> {
         if buf[0..4] != BTREE_V2_SIGNATURE {
             return Err(Error::InvalidFormat {
                 message: format!(
@@ -141,30 +98,17 @@ impl BTreeV2Header {
             });
         }
 
-        let record_type = buf[5];
-        let node_size = u32::from_le_bytes([buf[6], buf[7], buf[8], buf[9]]);
-        let record_size = u16::from_le_bytes([buf[10], buf[11]]);
-        let depth = u16::from_le_bytes([buf[12], buf[13]]);
-        let split_percent = buf[14];
-        let merge_percent = buf[15];
-
-        let mut pos = 16;
-        let root_address = ctx.read_offset(&buf[pos..]);
-        pos += s;
-        let root_num_records = u16::from_le_bytes([buf[pos], buf[pos + 1]]);
-        pos += 2;
-        let total_records = ctx.read_length(&buf[pos..]);
-
+        let s = ctx.offset_bytes();
         Ok(Self {
-            record_type,
-            node_size,
-            record_size,
-            depth,
-            split_percent,
-            merge_percent,
-            root_address,
-            root_num_records,
-            total_records,
+            record_type: buf[5],
+            node_size: u32::from_le_bytes([buf[6], buf[7], buf[8], buf[9]]),
+            record_size: u16::from_le_bytes([buf[10], buf[11]]),
+            depth: u16::from_le_bytes([buf[12], buf[13]]),
+            split_percent: buf[14],
+            merge_percent: buf[15],
+            root_address: ctx.read_offset(&buf[16..]),
+            root_num_records: u16::from_le_bytes([buf[16 + s], buf[17 + s]]),
+            total_records: ctx.read_length(&buf[18 + s..]),
         })
     }
 }

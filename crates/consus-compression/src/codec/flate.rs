@@ -161,6 +161,45 @@ pub fn flate2_decompress<F: FlateFraming>(
         })
 }
 
+/// Decompress one zlib stream (RFC 1950) of at most `limit` bytes into `output`,
+/// replacing its content.
+///
+/// The stream decodes in one step straight into `output`, which keeps its
+/// allocation. A stream that this cannot decode goes through
+/// [`flate2_decompress`] with `limit` as the budget, for its error. `output`
+/// grows to the smaller of `limit` and [`MAX_DEFLATE_EXPANSION`] bytes for each
+/// byte of `input`, so neither a hostile stream nor a hostile limit allocates
+/// more than the other allows.
+///
+/// # Errors
+///
+/// Those of [`flate2_decompress`]: [`Error::ResourceLimit`] when the stream has
+/// more than `limit` bytes.
+pub fn zlib_decompress_into(input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+    let most = limit.min(producible(input.len()));
+    if output
+        .try_reserve_exact(most.saturating_sub(output.len()))
+        .is_ok()
+    {
+        output.resize(most, 0);
+        let mut stream = flate2::Decompress::new(true);
+        let status = stream.decompress(input, output, flate2::FlushDecompress::Finish);
+        if matches!(status, Ok(flate2::Status::StreamEnd))
+            && let Ok(length) = usize::try_from(stream.total_out())
+        {
+            output.truncate(length);
+            return Ok(());
+        }
+    }
+    let budget = ParseBudget::new(
+        limit,
+        ParseBudget::DEFAULT.max_elements,
+        ParseBudget::DEFAULT.max_depth,
+    );
+    *output = flate2_decompress::<ZlibFraming>(input, limit, &budget)?;
+    Ok(())
+}
+
 /// Compress `input` into one zlib stream (RFC 1950).
 ///
 /// `level` is clamped to `[0, 9]`. The stream is `CMF FLG <DEFLATE> ADLER32`

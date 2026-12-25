@@ -38,13 +38,13 @@
 //! | 6 | ScaleOffset | Integer/float scaling |
 
 #[cfg(feature = "alloc")]
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 
 #[cfg(feature = "alloc")]
-use consus_compression::{Checksum, Filter, FilterDirection};
+use consus_core::{ParseBudget, Result};
 
 #[cfg(feature = "alloc")]
-use consus_core::{Error, ParseBudget, Result};
+use super::pipeline::{ChunkBuffers, FilterChain};
 
 /// Address and size of a single chunk in the file.
 ///
@@ -68,11 +68,16 @@ pub struct ChunkLocation {
 
 /// Read raw chunk data from the file, applying the decompression pipeline.
 ///
+/// This resolves the filters and allocates for the one chunk.
+/// [`Hdf5File::read_dataset_raw`](crate::file::Hdf5File::read_dataset_raw) does
+/// so once for all chunks of a dataset.
+///
 /// # Arguments
 ///
 /// - `source`: positioned I/O source.
 /// - `location`: on-disk chunk address, size, and filter mask.
-/// - `uncompressed_size`: expected byte count after full decompression.
+/// - `uncompressed_size`: byte count after full decompression. A chunk that
+///   expands to more is an error.
 /// - `filter_ids`: ordered filter IDs from the dataset's filter pipeline
 ///   message. Index 0 is the first filter applied during writes.
 /// - `element_size`: size of one dataset element in bytes, required by the
@@ -88,14 +93,18 @@ pub struct ChunkLocation {
 ///    - If the corresponding bit in `filter_mask` is set, skip it.
 ///    - Filter ID 2 (shuffle): inverse byte-plane transpose over
 ///      `element_size`-byte elements.
-///    - Filter ID 3 (Fletcher32): strip the trailing 4-byte checksum.
+///    - Filter ID 3 (Fletcher32): verify and strip the trailing 4-byte
+///      checksum.
 ///    - All other IDs: look up the codec by `FilterId` and decompress.
 ///
 /// # Errors
 ///
 /// - I/O errors from `source.read_at`.
 /// - `Error::CompressionError` if decompression fails.
-/// - `Error::InvalidFormat` if the codec is not found in the registry.
+/// - `Error::UnsupportedFeature` if the codec is not found in the registry.
+/// - `Error::Corrupted` if a Fletcher32 checksum does not match.
+/// - `Error::ResourceLimit` if the chunk decompresses to more than
+///   `uncompressed_size` bytes.
 #[cfg(feature = "alloc")]
 pub fn read_chunk_raw<R: consus_io::ReadAt>(
     source: &R,
@@ -109,58 +118,67 @@ pub fn read_chunk_raw<R: consus_io::ReadAt>(
     let budget = ParseBudget::DEFAULT;
 
     // Uninitialized chunk: address is undefined (chunk not yet written).
-    // Return a buffer filled with the fill value pattern, or zeros if no fill value.
     if location.address == crate::constants::UNDEFINED_ADDRESS {
-        // `uncompressed_size` is the product of the layout message's chunk
-        // dimensions, all attacker-chosen; no read follows on this branch, so
-        // the budget is the only thing standing between the header and the
-        // allocator.
-        let mut buf = budget.zeroed(uncompressed_size as u64, "chunk uncompressed size")?;
-        if let Some(fv) = fill_value
-            && !fv.is_empty()
-        {
-            // Tile the fill value pattern across the buffer.
-            // Invariant: element_size divides uncompressed_size.
-            for chunk in buf.chunks_mut(fv.len()) {
-                let copy_len = chunk.len().min(fv.len());
-                chunk[..copy_len].copy_from_slice(&fv[..copy_len]);
-            }
-        }
-        return Ok(buf);
+        return unallocated_chunk(uncompressed_size, fill_value, &budget);
     }
 
-    // 1. Read raw on-disk data. `location.size` comes from a chunk B-tree
-    //    record, so the buffer grows only as far as reads confirm.
-    let compressed = consus_io::read_at_bounded(
+    // `location.size` comes from a chunk B-tree record, so the buffer grows only
+    // as far as reads confirm.
+    let data = consus_io::read_at_bounded(
         source,
         location.address,
         location.size,
         &budget,
         "chunk on-disk size",
     )?;
+    let mut buffers = ChunkBuffers::holding(data);
+    FilterChain::from_ids(filter_ids, element_size, registry)?.decode(
+        location.filter_mask,
+        uncompressed_size,
+        &mut buffers,
+    )?;
+    Ok(buffers.data)
+}
 
-    // 2. No filters → return raw bytes.
-    if filter_ids.is_empty() {
-        return Ok(compressed);
+/// The content of a chunk that has no storage: the fill value, or zeros.
+///
+/// `uncompressed_size` is the product of the layout message's chunk dimensions,
+/// all attacker-chosen. No read follows, so the budget is the only thing
+/// standing between the header and the allocator.
+#[cfg(feature = "alloc")]
+fn unallocated_chunk(
+    uncompressed_size: usize,
+    fill_value: Option<&[u8]>,
+    budget: &ParseBudget,
+) -> Result<Vec<u8>> {
+    let mut chunk = budget.zeroed(uncompressed_size as u64, "chunk uncompressed size")?;
+    if let Some(value) = fill_value {
+        tile(&mut chunk, value);
     }
+    Ok(chunk)
+}
 
-    // 3. Apply filters in reverse order.
-    let mut data = compressed;
-    let n_filters = filter_ids.len();
+/// Repeat `value` over the zeroed `output`. The last copy is cut at its end.
+#[cfg(feature = "alloc")]
+pub(crate) fn tile(output: &mut [u8], value: &[u8]) {
+    /// Bytes of the block that is copied over the rest of the output.
+    const BLOCK: usize = 16 * 1024;
 
-    for reverse_idx in 0..n_filters {
-        let pipeline_idx = n_filters - 1 - reverse_idx;
-        let filter_id = filter_ids[pipeline_idx];
-
-        // Check filter mask: bit set means this filter was NOT applied.
-        if (location.filter_mask >> pipeline_idx) & 1 != 0 {
-            continue;
-        }
-
-        data = apply_reverse_filter(filter_id, data, uncompressed_size, element_size, registry)?;
+    if output.is_empty() || value.iter().all(|&byte| byte == 0) {
+        return;
     }
-
-    Ok(data)
+    // Copies of the value are doubled up to a block of whole values.
+    let mut filled = value.len().min(output.len());
+    output[..filled].copy_from_slice(&value[..filled]);
+    while filled < BLOCK && filled < output.len() {
+        let next = filled.min(output.len() - filled);
+        output.copy_within(..next, filled);
+        filled += next;
+    }
+    let (block, rest) = output.split_at_mut(filled);
+    for copy in rest.chunks_mut(filled) {
+        copy.copy_from_slice(&block[..copy.len()]);
+    }
 }
 
 /// Read raw chunk data from the file asynchronously, applying the decompression pipeline.
@@ -179,19 +197,10 @@ pub async fn async_read_chunk_raw<R: moirai_async::io::AsyncReadAt>(
     let budget = ParseBudget::DEFAULT;
 
     if location.address == crate::constants::UNDEFINED_ADDRESS {
-        let mut buf = budget.zeroed(uncompressed_size as u64, "chunk uncompressed size")?;
-        if let Some(fv) = fill_value
-            && !fv.is_empty()
-        {
-            for chunk in buf.chunks_mut(fv.len()) {
-                let copy_len = chunk.len().min(fv.len());
-                chunk[..copy_len].copy_from_slice(&fv[..copy_len]);
-            }
-        }
-        return Ok(buf);
+        return unallocated_chunk(uncompressed_size, fill_value, &budget);
     }
 
-    let compressed = crate::file::async_reader::read_at_bounded(
+    let data = crate::file::async_reader::read_at_bounded(
         source,
         location.address,
         location.size,
@@ -199,26 +208,13 @@ pub async fn async_read_chunk_raw<R: moirai_async::io::AsyncReadAt>(
         "chunk on-disk size",
     )
     .await?;
-
-    if filter_ids.is_empty() {
-        return Ok(compressed);
-    }
-
-    let mut data = compressed;
-    let n_filters = filter_ids.len();
-
-    for reverse_idx in 0..n_filters {
-        let pipeline_idx = n_filters - 1 - reverse_idx;
-        let filter_id = filter_ids[pipeline_idx];
-
-        if (location.filter_mask >> pipeline_idx) & 1 != 0 {
-            continue;
-        }
-
-        data = apply_reverse_filter(filter_id, data, uncompressed_size, element_size, registry)?;
-    }
-
-    Ok(data)
+    let mut buffers = ChunkBuffers::holding(data);
+    FilterChain::from_ids(filter_ids, element_size, registry)?.decode(
+        location.filter_mask,
+        uncompressed_size,
+        &mut buffers,
+    )?;
+    Ok(buffers.data)
 }
 
 /// Write chunk data to the file, applying the compression pipeline.
@@ -261,172 +257,30 @@ pub fn write_chunk_raw<W: consus_io::WriteAt>(
         });
     }
 
-    let mut processed = data.to_vec();
-    let mut filter_mask = 0u32;
+    let chain = FilterChain::from_ids(filter_ids, element_size, registry)?;
+    let mut buffers = ChunkBuffers::holding(data.to_vec());
+    write_filtered(sink, offset, &chain, &mut buffers)
+}
 
-    // Apply filters in forward order.
-    //
-    // Filter failures are recorded in the mask and the chunk is encoded
-    // with the remaining filters only. This preserves chunk integrity and
-    // keeps the on-disk size equal to the final encoded payload size.
-    for (i, &filter_id) in filter_ids.iter().enumerate() {
-        match apply_forward_filter(filter_id, &processed, element_size, registry) {
-            Ok(output) => {
-                processed = output;
-            }
-            Err(_) => {
-                filter_mask |= 1 << i;
-            }
-        }
-    }
-
-    sink.write_at(offset, &processed)?;
+/// Filter the chunk in `buffers.data` and write it at `offset`.
+///
+/// Filter failures are recorded in the mask and the chunk is encoded with the
+/// remaining filters only.
+#[cfg(feature = "alloc")]
+pub(crate) fn write_filtered<W: consus_io::WriteAt>(
+    sink: &mut W,
+    offset: u64,
+    chain: &FilterChain<'_>,
+    buffers: &mut ChunkBuffers,
+) -> Result<ChunkLocation> {
+    let level = consus_compression::CompressionLevel::default();
+    let filter_mask = chain.encode(level, buffers);
+    sink.write_at(offset, &buffers.data)?;
     Ok(ChunkLocation {
         address: offset,
-        size: processed.len() as u64,
+        size: buffers.data.len() as u64,
         filter_mask,
     })
-}
-
-/// Apply a single filter in the reverse (read/decompress) direction.
-///
-/// # Standard Filters
-///
-/// | ID | Reverse Action |
-/// |----|----------------|
-/// | 1 | Deflate decompression via codec registry |
-/// | 2 | Shuffle reverse (inverse byte-plane transpose) |
-/// | 3 | Fletcher32 checksum strip (remove trailing 4 bytes) |
-/// | 4 | Szip decompression via codec registry |
-/// | ≥5 | Generic codec registry lookup |
-#[cfg(feature = "alloc")]
-fn apply_reverse_filter(
-    filter_id: u16,
-    data: Vec<u8>,
-    uncompressed_size: usize,
-    element_size: usize,
-    registry: &dyn consus_compression::CompressionRegistry,
-) -> Result<Vec<u8>> {
-    match filter_id {
-        // Shuffle (ID 2): inverse byte-plane transpose.
-        2 => apply_shuffle(FilterDirection::Reverse, &data, element_size),
-
-        // Fletcher32 (ID 3): strip trailing 4-byte checksum.
-        3 => {
-            if data.len() < 4 {
-                return Err(Error::InvalidFormat {
-                    #[cfg(feature = "alloc")]
-                    message: String::from(
-                        "Fletcher32 filter: chunk data too short to contain checksum",
-                    ),
-                });
-            }
-            let payload_len = data.len() - 4;
-            // Optionally verify the checksum.
-            let stored = u32::from_le_bytes([
-                data[payload_len],
-                data[payload_len + 1],
-                data[payload_len + 2],
-                data[payload_len + 3],
-            ]);
-            let computed = consus_compression::Fletcher32::compute(&data[..payload_len]);
-            if stored != computed {
-                return Err(Error::Corrupted {
-                    #[cfg(feature = "alloc")]
-                    message: alloc::format!(
-                        "Fletcher32 checksum mismatch: stored 0x{:08x}, computed 0x{:08x}",
-                        stored,
-                        computed,
-                    ),
-                });
-            }
-            Ok(data[..payload_len].to_vec())
-        }
-
-        // All other filters: use the codec registry.
-        _ => {
-            let codec_id = consus_compression::CodecId::FilterId(filter_id);
-            let codec = registry.get(&codec_id)?;
-            codec.decompress(&data, uncompressed_size)
-        }
-    }
-}
-
-/// Apply a single filter in the forward (write/compress) direction.
-///
-/// # Standard Filters
-///
-/// | ID | Forward Action |
-/// |----|----------------|
-/// | 1 | Deflate compression via codec registry |
-/// | 2 | Shuffle forward (byte-plane transpose) |
-/// | 3 | Fletcher32 checksum append (4 bytes) |
-/// | 4 | Szip compression via codec registry |
-/// | ≥5 | Generic codec registry lookup |
-#[cfg(feature = "alloc")]
-fn apply_forward_filter(
-    filter_id: u16,
-    data: &[u8],
-    element_size: usize,
-    registry: &dyn consus_compression::CompressionRegistry,
-) -> Result<Vec<u8>> {
-    match filter_id {
-        // Shuffle (ID 2): byte-plane transpose.
-        2 => apply_shuffle(FilterDirection::Forward, data, element_size),
-
-        // Fletcher32 (ID 3): append 4-byte checksum.
-        3 => {
-            use consus_compression::Checksum;
-            let checksum = consus_compression::Fletcher32::compute(data);
-            let mut output = Vec::with_capacity(data.len() + 4);
-            output.extend_from_slice(data);
-            output.extend_from_slice(&checksum.to_le_bytes());
-            Ok(output)
-        }
-
-        // All other filters: use the codec registry.
-        _ => {
-            let codec_id = consus_compression::CodecId::FilterId(filter_id);
-            let codec = registry.get(&codec_id)?;
-            let level = consus_compression::CompressionLevel::default();
-            codec.compress(data, level)
-        }
-    }
-}
-
-/// Apply the HDF5 byte-shuffle transform (filter ID 2) in one direction.
-///
-/// The permutation itself is owned by [`consus_compression::ShuffleFilter`],
-/// the canonical description of the transform: for `m` elements of
-/// `element_size` bytes, byte `j` of element `i` moves to position
-/// `j * m + i`, and the reverse direction inverts it.
-///
-/// This wrapper adds the one framing rule the filter does not model: HDF5
-/// transposes only whole elements. When the buffer is not a whole multiple
-/// of `element_size`, the leading `element_size * (len / element_size)`
-/// bytes are transposed and the trailing partial element is copied verbatim
-/// at the tail, in both directions. That keeps the pair an involution on
-/// buffers of any length.
-///
-/// An `element_size` of 0 or 1 has no byte planes to transpose, so the
-/// transform is the identity.
-///
-/// # Errors
-///
-/// Propagates `Error::InvalidFormat` from the filter. The aligned prefix is
-/// divisible by `element_size` by construction, so the divisibility check
-/// cannot fire here.
-#[cfg(feature = "alloc")]
-fn apply_shuffle(direction: FilterDirection, data: &[u8], element_size: usize) -> Result<Vec<u8>> {
-    if element_size <= 1 {
-        return Ok(data.to_vec());
-    }
-
-    let aligned_len = data.len() - data.len() % element_size;
-    let filter = consus_compression::ShuffleFilter::new(element_size);
-    let mut output = filter.apply(direction, &data[..aligned_len])?;
-    output.extend_from_slice(&data[aligned_len..]);
-    Ok(output)
 }
 
 /// Compute the uncompressed size of a chunk in bytes.
@@ -560,43 +414,15 @@ mod tests {
 
     #[cfg(feature = "alloc")]
     #[test]
-    fn fletcher32_reverse_strips_checksum() {
-        use consus_compression::Checksum;
-        let payload = b"hello world";
-        let checksum = consus_compression::Fletcher32::compute(payload);
-        let mut data = Vec::from(&payload[..]);
-        data.extend_from_slice(&checksum.to_le_bytes());
-
-        let registry = consus_compression::DefaultCodecRegistry::new();
-        let result = apply_reverse_filter(3, data, payload.len(), 1, &registry).unwrap();
-        assert_eq!(result, payload);
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn fletcher32_reverse_rejects_bad_checksum() {
-        let mut data = Vec::from(b"hello world" as &[u8]);
-        // Append garbage checksum.
-        data.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
-
-        let registry = consus_compression::DefaultCodecRegistry::new();
-        let err = apply_reverse_filter(3, data, 11, 1, &registry).unwrap_err();
-        match err {
-            Error::Corrupted { .. } => {}
-            other => panic!("expected Corrupted, got: {other:?}"),
+    fn tile_repeats_the_value_and_cuts_the_last_copy() {
+        for value in [&[7u8][..], &[1, 2, 3], &[0, 0, 5, 0], &[0; 4]] {
+            for length in [0, 1, 2, 3, 4, 10, 100, 16_384, 40_000] {
+                let mut output = vec![0u8; length];
+                tile(&mut output, value);
+                let expected: Vec<u8> = value.iter().copied().cycle().take(length).collect();
+                assert_eq!(output, expected, "{value:?} over {length} bytes");
+            }
         }
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn fletcher32_forward_appends_checksum() {
-        let payload = b"test data";
-        let registry = consus_compression::DefaultCodecRegistry::new();
-        let result = apply_forward_filter(3, payload, 1, &registry).unwrap();
-        assert_eq!(result.len(), payload.len() + 4);
-        // Verify round-trip.
-        let round_trip = apply_reverse_filter(3, result, payload.len(), 1, &registry).unwrap();
-        assert_eq!(round_trip, payload);
     }
 
     #[cfg(feature = "alloc")]
