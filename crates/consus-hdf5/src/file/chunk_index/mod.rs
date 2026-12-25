@@ -23,6 +23,13 @@
 //! asks for add up to at most [`INDEX_BYTES_FACTOR`] times the byte budget. That
 //! bounds a tree that contains itself, and many pointers to one block, and it
 //! bounds the memory for the blocks still to read.
+//!
+//! No chunk comes twice, so a reader decodes at most one chunk for each cell of
+//! the grid. The keys of a tree have to increase strictly
+//! ([`push_key`](IndexWalk::push_key)). An array has no keys: a chunk is the
+//! element with its number, and the walk gives each number to one element, since
+//! the blocks and pages of an array cover disjoint ranges wherever their
+//! pointers lead.
 
 mod extensible_array;
 mod fixed_array;
@@ -137,8 +144,8 @@ pub(super) struct IndexWalk<'a> {
     pending: Vec<Block>,
     unread: u64,
     records: Vec<ChunkRecord>,
-    /// Whether no cell has come twice.
-    distinct: bool,
+    /// Cell of the last key of a tree.
+    last_key: Option<usize>,
 }
 
 impl<'a> IndexWalk<'a> {
@@ -157,7 +164,7 @@ impl<'a> IndexWalk<'a> {
             pending: Vec::new(),
             unread: (ctx.budget.max_alloc_bytes as u64).saturating_mul(INDEX_BYTES_FACTOR),
             records: Vec::new(),
-            distinct: true,
+            last_key: None,
         };
         // An index is created with the first chunk.
         if grid.cells == 0 || ctx.is_undefined(layout.address) {
@@ -233,7 +240,7 @@ impl<'a> IndexWalk<'a> {
     /// The chunks, once [`next_block`](Self::next_block) has returned `None`.
     pub(super) fn finish(self) -> ChunkList {
         ChunkList {
-            complete: self.distinct && self.records.len() == self.grid.cells,
+            complete: self.records.len() == self.grid.cells,
             records: self.records,
         }
     }
@@ -286,15 +293,23 @@ impl<'a> IndexWalk<'a> {
         Ok(())
     }
 
-    /// Record a chunk of a tree, whose keys are in increasing order.
+    /// Record a chunk of a tree.
     ///
-    /// An equal or lower key in a damaged tree may hide that a chunk is missing.
+    /// Both B-trees order their keys by the grid coordinate, the first axis
+    /// first, and have each coordinate once: `H5D__btree_cmp2`, `H5D__btree_cmp3`
+    /// and `H5D__bt2_compare` are all `H5VM_vector_cmp_u` on the coordinates. That
+    /// is the order of the cells. In a tree with shared nodes a key repeats, and
+    /// each repetition would cost a decoding of the chunk.
     fn push_key(&mut self, record: ChunkRecord) -> Result<()> {
+        if self.last_key.is_some_and(|last| last >= record.cell) {
+            return Err(Error::InvalidFormat {
+                message: "chunk index B-tree keys do not increase".into(),
+            });
+        }
+        self.last_key = Some(record.cell);
         if self.ctx.is_undefined(record.address) {
             return Ok(());
         }
-        let last = self.records.last();
-        self.distinct &= last.is_none_or(|last| last.cell < record.cell);
         self.push(record)
     }
 

@@ -338,6 +338,32 @@ fn version_1_tree_cycles_end() {
     }
 }
 
+/// Files of h5py with another chunk index put in. Its nodes are shared, so that
+/// one chunk of 8 MB has many records:
+///
+/// - version 1: a node of 1000 pointers to one leaf, which has 1000 times the
+///   same key;
+/// - version 2, with valid checksums: 50 pointers to two leaves with 63 records
+///   each, 3199 in all.
+///
+/// Each record costs a decoding of the chunk, so a reader that takes all of them
+/// is busy for minutes. The keys of a tree increase strictly, which ends the walk
+/// at the second record.
+#[test]
+fn repeated_keys_of_shared_nodes_are_rejected() {
+    let files: [(&str, &[u8]); 2] = [
+        ("version 1", include_bytes!("data/shared_nodes_v1.h5")),
+        ("version 2", include_bytes!("data/shared_nodes_v2.h5")),
+    ];
+    for (version, bytes) in files {
+        let result = read(bytes, "d").map(|values| values.len());
+        assert!(
+            matches!(result, Err(Error::InvalidFormat { .. })),
+            "{version}: {result:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Writer
 // ---------------------------------------------------------------------------

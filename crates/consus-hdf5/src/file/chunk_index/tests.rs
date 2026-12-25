@@ -176,9 +176,9 @@ fn extensible_array_parameters_are_checked() {
 }
 
 /// A tree of 61 nodes, each the two children of the one above, has 2^60 paths.
-/// The bytes read end the walk.
+/// The second leaf repeats the key of the first.
 #[test]
-fn tree_v2_with_shared_nodes_ends_at_the_byte_limit() {
+fn tree_v2_with_shared_nodes_ends_at_the_second_key() {
     let budget = ParseBudget::new(4096, 1024, 64);
     let ctx = ParseContext::with_budget(8, 8, budget);
     let grid = grid(&ctx, &[2]);
@@ -200,9 +200,11 @@ fn tree_v2_with_shared_nodes_ends_at_the_byte_limit() {
     let mut walk =
         IndexWalk::new(&layout(ChunkIndex::BTreeV2), &grid, &limits(&[None]), &ctx).expect("walk");
     let error = loop {
+        // A record of an internal node is taken here.
         let next = match walk.next_block() {
             Ok(Some(next)) => next,
-            other => panic!("ended without an error: {other:?}"),
+            Ok(None) => panic!("ended without an error"),
+            Err(error) => break error,
         };
         let leaf = 6 + 16 + 4;
         let content = if next.address == ROOT {
@@ -223,16 +225,7 @@ fn tree_v2_with_shared_nodes_ends_at_the_byte_limit() {
             break error;
         }
     };
-    assert!(
-        matches!(
-            error,
-            Error::ResourceLimit {
-                what: "chunk index bytes",
-                ..
-            }
-        ),
-        "{error:?}"
-    );
+    assert!(matches!(error, Error::InvalidFormat { .. }), "{error:?}");
 
     let next = first_block(
         ChunkIndex::BTreeV2,
@@ -244,29 +237,92 @@ fn tree_v2_with_shared_nodes_ends_at_the_byte_limit() {
     assert!(matches!(next, Err(Error::ResourceLimit { .. })), "{next:?}");
 }
 
-/// A record twice, in a tree or not in order, does not make up for a missing
-/// chunk.
+/// The same tree in version 1, with leaves that have no entry and so no key to
+/// repeat. The bytes read end the walk.
 #[test]
-fn a_repeated_key_does_not_complete_the_grid() {
-    let ctx = ParseContext::new(8, 8);
+fn tree_v1_with_shared_nodes_ends_at_the_byte_limit() {
+    let budget = ParseBudget::new(4096, 1024, 64);
+    let ctx = ParseContext::with_budget(8, 8, budget);
     let grid = grid(&ctx, &[2]);
-    let complete = |cells: &[usize]| {
+    let index = layout(ChunkIndex::BTreeV1);
+    let mut walk = IndexWalk::new(&index, &grid, &limits(&[None]), &ctx).expect("walk");
+    let mut read = 0;
+    let error = loop {
+        let next = walk.next_block().expect("no key").expect("more nodes");
+        read += next.length;
+        // Two children of each node, at the address of the next level.
+        let content = match next.content {
+            Content::TreeV1Node { level } => {
+                let level = level.unwrap_or(60);
+                let count = if level == 0 { 0 } else { 2 };
+                [&b"TREE"[..], &[1, level, count, 0], &[0xFF; 16]].concat()
+            }
+            Content::TreeV1Entries { count, .. } => {
+                let entry = [&[0; 24][..], &0x200u64.to_le_bytes()].concat();
+                [&entry.repeat(count.into())[..], &[0; 24]].concat()
+            }
+            other => panic!("not a node of this tree: {other:?}"),
+        };
+        assert_eq!(next.length, content.len());
+        if let Err(error) = walk.accept(&next, &content) {
+            break error;
+        }
+    };
+    assert!(
+        matches!(
+            error,
+            Error::ResourceLimit {
+                what: "chunk index bytes",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(read as u64 <= 4096 * INDEX_BYTES_FACTOR, "{read} bytes");
+}
+
+/// A key that repeats or goes back is an error, also between keys without an
+/// address. Such a key is no chunk.
+#[test]
+fn tree_keys_increase_strictly() {
+    let ctx = ParseContext::new(8, 8);
+    let grid = grid(&ctx, &[3]);
+    let walk = |keys: &[(usize, u64)]| {
         let index = layout(ChunkIndex::BTreeV1);
         let mut walk = IndexWalk::new(&index, &grid, &limits(&[None]), &ctx).expect("walk");
-        for &cell in cells {
+        for &(cell, address) in keys {
             walk.push_key(ChunkRecord {
                 cell,
-                address: 0,
+                address,
                 size: 1,
                 mask: 0,
-            })
-            .expect("record");
+            })?;
         }
-        walk.finish().complete
+        Ok(walk.finish())
     };
-    assert!(complete(&[0, 1]));
-    for cells in [&[][..], &[0], &[1], &[0, 0], &[1, 1], &[0, 1, 1]] {
-        assert!(!complete(cells), "{cells:?}");
+    const NONE: u64 = u64::MAX;
+    for (keys, chunks) in [
+        (&[(0, 1), (1, 1), (2, 1)][..], 3),
+        (&[(0, 1), (2, 1)], 2),
+        (&[(0, 1), (1, NONE), (2, 1)], 2),
+        (&[], 0),
+    ] {
+        let list = walk(keys).expect("increasing keys");
+        assert_eq!(list.records.len(), chunks, "{keys:?}");
+        assert_eq!(list.complete, chunks == 3, "{keys:?}");
+    }
+    for keys in [
+        [(0, 1), (0, 1)],
+        [(1, 1), (0, 1)],
+        [(1, NONE), (1, 1)],
+        [(1, 1), (1, NONE)],
+        [(2, NONE), (1, NONE)],
+    ] {
+        let result: Result<ChunkList> = walk(&keys);
+        assert!(
+            matches!(result, Err(Error::InvalidFormat { .. })),
+            "{keys:?}"
+        );
     }
 }
 

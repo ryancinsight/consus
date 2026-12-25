@@ -7,8 +7,8 @@
 //! ```
 //!
 //! Key `i` describes the chunk at child `i` of a leaf, at level 0. In a node
-//! above, child `i` is a node of the next lower level. The nodes have no
-//! checksum.
+//! above, child `i` is a node of the next lower level. The keys increase
+//! strictly through the whole tree. The nodes have no checksum.
 
 use super::{ChunkRecord, Content, IndexWalk};
 use crate::{
@@ -66,16 +66,12 @@ impl IndexWalk<'_> {
             return Ok(());
         }
         for entry in entries {
-            let address = self.ctx.read_offset(&entry[key..]);
-            if self.ctx.is_undefined(address) {
-                continue;
-            }
             let cell = self
                 .grid
                 .cell_at(entry[8..key].chunks_exact(8).map(LittleEndian::read_u64))?;
             self.push_key(ChunkRecord {
                 cell,
-                address,
+                address: self.ctx.read_offset(&entry[key..]),
                 size: LittleEndian::read_u32(entry).into(),
                 mask: LittleEndian::read_u32(&entry[4..]),
             })?;
