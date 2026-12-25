@@ -1,22 +1,15 @@
 //! miMATRIX element parser for MAT v5.
-// Explicit `for f in 0..nfields` loops index parallel field arrays; reviewed-policy allow.
-#![expect(
-    clippy::needless_range_loop,
-    reason = "explicit `for f in 0..nfields` loops index parallel field arrays"
-)]
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec, vec::Vec};
 
-use super::element::{decode_i32_vec, normalize_endian};
-use super::numeric::normalize_payload;
-use super::tag::{
-    MiType, element_slice, read_element_bytes, read_subelement_bytes, read_tag, subelement_slice,
-};
+use super::element::decode_i32_vec;
+use super::numeric::{normalize_payload, normalize_sparse_values};
+use super::tag::{MiType, element_slice, read_subelement_bytes, read_tag, subelement_slice};
 use crate::endian::{byte_order, decode_vec};
 use crate::error::MatError;
 use crate::model::{
     MatArray, MatCellArray, MatCharArray, MatLogicalArray, MatNumericArray, MatNumericClass,
-    MatSparseArray, MatStructArray,
+    MatSparseArray, MatSparseClass, MatStructArray,
 };
 const MX_CELL_CLASS: u8 = 1;
 const MX_STRUCT_CLASS: u8 = 2;
@@ -189,20 +182,15 @@ fn parse_matrix_depth(
         MX_SPARSE_CLASS => {
             let nrows = shape.first().copied().unwrap_or(0);
             let ncols = shape.get(1).copied().unwrap_or(0);
-            let (_it, ir_b): (MiType, Vec<u8>) =
-                read_subelement_bytes(payload, &mut pos, big_endian)?;
-            let row_indices = decode_i32_vec(&ir_b, big_endian)?;
-            // Invariant: ir must contain exactly nzmax elements (the allocated non-zero buffer).
-            if row_indices.len() != nzmax {
+            let mut row_indices = read_sparse_index(payload, &mut pos, big_endian, "ir")?;
+            if row_indices.len() > nzmax {
                 return Err(MatError::ShapeError(alloc::format!(
-                    "sparse: ir.len() {} != nzmax {}",
+                    "sparse: ir.len() {} > nzmax {}",
                     row_indices.len(),
                     nzmax
                 )));
             }
-            let (_jt, jc_b): (MiType, Vec<u8>) =
-                read_subelement_bytes(payload, &mut pos, big_endian)?;
-            let col_ptrs = decode_i32_vec(&jc_b, big_endian)?;
+            let col_ptrs = read_sparse_index(payload, &mut pos, big_endian, "jc")?;
             // Invariant: jc must contain exactly ncols+1 elements.
             if col_ptrs.len() != ncols + 1 {
                 return Err(MatError::ShapeError(alloc::format!(
@@ -211,24 +199,39 @@ fn parse_matrix_depth(
                     ncols + 1
                 )));
             }
-            let (_pt, pr_b): (MiType, Vec<u8>) =
-                read_subelement_bytes(payload, &mut pos, big_endian)?;
-            let real_data = normalize_endian(pr_b, 8, big_endian);
-            let imag_data = if is_complex {
-                let (_pit, pi_b): (MiType, Vec<u8>) =
-                    read_subelement_bytes(payload, &mut pos, big_endian)?;
-                Some(normalize_endian(pi_b, 8, big_endian))
+            // jc[ncols] counts the stored elements. nzmax is only the capacity
+            // of ir, pr, and pi, whose tail beyond that count has no meaning.
+            let nnz = usize::try_from(col_ptrs[ncols])
+                .ok()
+                .filter(|&nnz| nnz <= row_indices.len())
+                .ok_or_else(|| {
+                    MatError::ShapeError(alloc::format!(
+                        "sparse: ir.len() {} does not hold jc[ncols] {} elements",
+                        row_indices.len(),
+                        col_ptrs[ncols]
+                    ))
+                })?;
+            let capacity = row_indices.len();
+            row_indices.truncate(nnz);
+            let class = if is_logical && !is_complex {
+                MatSparseClass::Logical
             } else {
-                None
+                MatSparseClass::Double
             };
-            MatArray::Sparse(MatSparseArray::new(
-                nrows,
-                ncols,
-                row_indices,
-                col_ptrs,
-                real_data,
-                imag_data,
-            )?)
+            let mut read_values = || {
+                let (stored, bytes) = subelement_slice(payload, &mut pos, big_endian)?;
+                normalize_sparse_values(bytes, stored, class, nnz, capacity, big_endian, budget)
+            };
+            let real_data = read_values()?;
+            MatArray::Sparse(match class {
+                MatSparseClass::Double => {
+                    let imag_data = is_complex.then(read_values).transpose()?;
+                    MatSparseArray::new(nrows, ncols, row_indices, col_ptrs, real_data, imag_data)?
+                }
+                MatSparseClass::Logical => {
+                    MatSparseArray::new_logical(nrows, ncols, row_indices, col_ptrs, real_data)?
+                }
+            })
         }
         MX_CELL_CLASS => {
             let available_element_bytes = payload.len().saturating_sub(pos);
@@ -296,17 +299,21 @@ fn parse_matrix_depth(
             }
             let mut field_data: Vec<Vec<MatArray>> =
                 (0..nfields).map(|_| Vec::with_capacity(numel)).collect();
-            for f in 0..nfields {
-                for _ in 0..numel {
+            // The file holds every field of element 1, then every field of
+            // element 2, and so on. Without fields there is nothing to read,
+            // and the dimensions, which no record backs, may be any size.
+            let elements = if nfields == 0 { 0 } else { numel };
+            for _ in 0..elements {
+                for values in &mut field_data {
                     let ftag = read_tag(payload, &mut pos, big_endian)?;
                     if ftag.mi_type != MiType::Matrix {
                         return Err(MatError::InvalidFormat(String::from(
                             "mxSTRUCT_CLASS: expected miMATRIX",
                         )));
                     }
-                    let fp = read_element_bytes(payload, &mut pos, &ftag)?;
+                    let fp = element_slice(payload, &mut pos, &ftag)?;
                     let next_depth = budget.descend(depth, "mat v5 struct-array nesting")?;
-                    let arr = match parse_matrix_depth(&fp, big_endian, next_depth, budget, None)? {
+                    let arr = match parse_matrix_depth(fp, big_endian, next_depth, budget, None)? {
                         Some((_, a)) => a,
                         None => MatArray::Numeric(MatNumericArray {
                             class: MatNumericClass::Double,
@@ -315,14 +322,10 @@ fn parse_matrix_depth(
                             imag_data: None,
                         }),
                     };
-                    field_data[f].push(arr);
+                    values.push(arr);
                 }
             }
-            let data: Vec<(String, Vec<MatArray>)> = field_names
-                .iter()
-                .zip(field_data)
-                .map(|(n, v)| (n.clone(), v))
-                .collect();
+            let data = field_names.into_iter().zip(field_data).collect();
             MatArray::Struct(MatStructArray::new(shape, data)?)
         }
         MX_OBJECT_CLASS => {
@@ -333,6 +336,24 @@ fn parse_matrix_depth(
         other => return Err(MatError::InvalidClass(other)),
     };
     Ok(Some((name, array)))
+}
+
+/// Read the `ir` or `jc` indices of a sparse matrix.
+fn read_sparse_index(
+    payload: &[u8],
+    pos: &mut usize,
+    big_endian: bool,
+    name: &str,
+) -> Result<Vec<i32>, MatError> {
+    let (stored, bytes) = subelement_slice(payload, pos, big_endian)?;
+    // The format stores both as miINT32. Another width would decode to other
+    // indices, and the unused capacity of `ir` can hide the wrong count.
+    if !bytes.is_empty() && !matches!(stored, MiType::Int32 | MiType::Uint32) {
+        return Err(MatError::InvalidFormat(alloc::format!(
+            "sparse: {name} is stored as {stored:?}, not as 32-bit integers"
+        )));
+    }
+    decode_i32_vec(bytes, big_endian)
 }
 
 #[cfg(all(test, feature = "alloc"))]

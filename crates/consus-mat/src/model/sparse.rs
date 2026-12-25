@@ -1,10 +1,22 @@
 //! MATLAB sparse matrix model (CSC format).
 
 #[cfg(feature = "alloc")]
-use alloc::{format, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 #[cfg(feature = "alloc")]
 use crate::error::MatError;
+
+/// Class of the values of a sparse matrix.
+///
+/// MATLAB has no other sparse class in a Level 5 file: `mxSPARSE_CLASS` holds
+/// doubles, or logicals when the logical array flag is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MatSparseClass {
+    /// `sparse double`, real or complex.
+    Double,
+    /// `sparse logical`.
+    Logical,
+}
 
 /// MATLAB sparse matrix in CSC (compressed sparse column) format.
 ///
@@ -14,6 +26,8 @@ use crate::error::MatError;
 /// - `row_indices.len() == col_ptrs[ncols] as usize` (number of stored non-zeros).
 /// - `real_data.len() == row_indices.len() * 8` (f64, 8 bytes per non-zero).
 /// - `imag_data`, when present, has the same length as `real_data`.
+/// - When `class` is [`MatSparseClass::Logical`], `imag_data` is `None`. The
+///   reader stores each logical value as the f64 1.0 or 0.0.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatSparseArray {
@@ -21,6 +35,8 @@ pub struct MatSparseArray {
     pub nrows: usize,
     /// Number of columns.
     pub ncols: usize,
+    /// Class of the values.
+    pub class: MatSparseClass,
     /// Row index of each stored element (0-based, CSC `ir` array).
     pub row_indices: Vec<i32>,
     /// Column start pointers (CSC `jc` array); length = `ncols + 1`.
@@ -33,7 +49,8 @@ pub struct MatSparseArray {
 
 #[cfg(feature = "alloc")]
 impl MatSparseArray {
-    /// Construct a sparse array after validating CSC and payload invariants.
+    /// Construct a `sparse double` array after validating CSC and payload
+    /// invariants.
     pub fn new(
         nrows: usize,
         ncols: usize,
@@ -45,6 +62,7 @@ impl MatSparseArray {
         let array = Self {
             nrows,
             ncols,
+            class: MatSparseClass::Double,
             row_indices,
             col_ptrs,
             real_data,
@@ -52,6 +70,24 @@ impl MatSparseArray {
         };
         array.validate()?;
         Ok(array)
+    }
+
+    /// Construct a `sparse logical` array after validating CSC and payload
+    /// invariants.
+    ///
+    /// `real_data` holds the f64 bytes of 1.0 or 0.0 for each stored element.
+    pub fn new_logical(
+        nrows: usize,
+        ncols: usize,
+        row_indices: Vec<i32>,
+        col_ptrs: Vec<i32>,
+        real_data: Vec<u8>,
+    ) -> Result<Self, MatError> {
+        let double = Self::new(nrows, ncols, row_indices, col_ptrs, real_data, None)?;
+        Ok(Self {
+            class: MatSparseClass::Logical,
+            ..double
+        })
     }
 
     /// Validate structural and byte-length invariants.
@@ -107,6 +143,12 @@ impl MatSparseArray {
             )));
         }
 
+        if self.class == MatSparseClass::Logical && self.imag_data.is_some() {
+            return Err(MatError::ShapeError(String::from(
+                "sparse: a logical matrix has no imaginary part",
+            )));
+        }
+
         for (idx, &row) in self.row_indices.iter().enumerate() {
             if row < 0 {
                 return Err(MatError::ShapeError(format!(
@@ -147,6 +189,11 @@ impl MatSparseArray {
     /// Number of stored non-zero elements.
     pub fn nnz(&self) -> usize {
         self.row_indices.len()
+    }
+
+    /// Whether the values are logical.
+    pub fn is_logical(&self) -> bool {
+        self.class == MatSparseClass::Logical
     }
 
     /// Whether the sparse array has an imaginary component.
@@ -197,6 +244,24 @@ mod tests {
         )
         .unwrap();
         assert!(sa.is_complex());
+    }
+
+    #[test]
+    fn new_logical_sets_the_class_and_rejects_an_imaginary_part() {
+        let ones = [1.0f64.to_le_bytes(); 2].concat();
+        let sa =
+            MatSparseArray::new_logical(3, 3, vec![0, 2], vec![0, 1, 1, 2], ones.clone()).unwrap();
+        assert!(sa.is_logical());
+        assert!(!valid_sparse().is_logical());
+
+        let complex = MatSparseArray {
+            imag_data: Some(ones),
+            ..sa
+        };
+        assert_rejects(
+            &complex.validate(),
+            "shape error: sparse: a logical matrix has no imaginary part",
+        );
     }
 
     #[test]
