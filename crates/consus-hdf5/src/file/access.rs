@@ -1,6 +1,6 @@
 //! Object navigation and top-level accessors for `Hdf5File` (open, root group, contexts).
 
-use super::{Hdf5File, reader};
+use super::{AddressedSource, Hdf5File, reader};
 use crate::address::ParseContext;
 use crate::group::Hdf5Group;
 use crate::object_header::ObjectHeader;
@@ -15,13 +15,16 @@ use consus_io::ReadAt;
 impl<R: ReadAt + Sync> Hdf5File<R> {
     /// Open an HDF5 file from a positioned I/O source.
     ///
-    /// Locates and parses the superblock. Returns an error if the source
-    /// does not contain a valid HDF5 file.
+    /// Locates and parses the superblock, after a user block if the file has
+    /// one. Returns an error if the source does not contain a valid HDF5 file.
+    ///
+    /// Every address that the methods of this type take or return is an HDF5
+    /// address, which counts from the superblock.
     pub fn open(source: R) -> Result<Self> {
         let superblock = Superblock::read_from(&source)?;
         let ctx = ParseContext::new(superblock.offset_size, superblock.length_size);
         Ok(Self {
-            source,
+            source: AddressedSource::new(source, superblock.offset),
             superblock,
             ctx,
         })
@@ -30,8 +33,14 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     pub fn superblock(&self) -> &Superblock {
         &self.superblock
     }
-    /// Access the underlying I/O source.
+    /// Access the underlying I/O source, positioned from its own byte 0.
+    ///
+    /// Use [`Self::addressed_source`] to read at an address from the file.
     pub fn source(&self) -> &R {
+        self.source.get_ref()
+    }
+    /// Access the I/O source through the addresses that the file stores.
+    pub fn addressed_source(&self) -> &AddressedSource<R> {
         &self.source
     }
     /// Access the parsing context derived from the superblock.

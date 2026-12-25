@@ -10,6 +10,7 @@ use consus_hdf5::dataset::StorageLayout;
 use consus_hdf5::file::Hdf5File;
 use consus_hdf5::file::async_file::AsyncHdf5File;
 use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps, Hdf5FileBuilder};
+use consus_hdf5::superblock::superblock_offsets;
 use consus_io::MemCursor;
 use moirai_async::{AsyncExecutor, AsyncMemReader};
 
@@ -159,4 +160,36 @@ fn async_open_rejects_non_hdf5_and_empty_sources() {
         );
         assert!(AsyncHdf5File::open(AsyncMemReader::new()).await.is_err());
     });
+}
+
+/// The fixtures of tests/user_block.rs, and the same files after a user block
+/// of each size up to 64 KiB, read alike through both readers.
+#[test]
+fn async_reads_past_a_user_block() {
+    let fixtures: [(&[u8], usize); 2] = [
+        (include_bytes!("data/user_block_v0.h5"), 512),
+        (include_bytes!("data/user_block_v3.h5"), 4096),
+    ];
+    for (file, block) in fixtures {
+        for offset in superblock_offsets().take_while(|&offset| offset <= 1 << 16) {
+            let mut bytes = vec![0xA5; usize::try_from(offset).expect("small offset")];
+            bytes.extend_from_slice(&file[block..]);
+            let address = dataset_addr_sync(&bytes, "chunked");
+            run_async(async move {
+                let file = AsyncHdf5File::open(AsyncMemReader::from_bytes(bytes))
+                    .await
+                    .expect("open past the user block");
+                assert_eq!(file.superblock().offset, offset);
+                assert_eq!(
+                    file.read_bytes(0, 8).await.expect("signature"),
+                    b"\x89HDF\r\n\x1a\n"
+                );
+                let raw = file
+                    .read_chunked_dataset_all_bytes(address)
+                    .await
+                    .expect("chunks");
+                assert_eq!(raw, [0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
+            });
+        }
+    }
 }

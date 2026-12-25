@@ -228,7 +228,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
             }),
         }
     }
-    /// Read raw bytes from a specific file offset.
+    /// Read raw bytes at a file address, which counts from the superblock.
     ///
     /// Low-level utility for format parsing code.
     pub fn read_bytes(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
