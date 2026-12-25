@@ -4,6 +4,17 @@
 
 ### Breaking
 
+- [minor] `consus-mat`: `MatCharArray::data` is `Vec<u16>`, the UTF-16 code units
+  that MATLAB stores, where it was a `String`. `new` takes the units, `data()`
+  returns `&[u16]`, and `to_string_lossy` gives the former string.
+  `row_to_string_lossy` decodes one row of a character matrix, whose surrogate
+  pairs column-major order splits. `shape` counts code units, so a character
+  outside the Basic Multilingual Plane takes two elements, as in MATLAB
+  ([#312](https://github.com/ryancinsight/consus/issues/312)).
+- [minor] `consus-mat`: `MatSparseArray` has a new public field, `class`, that
+  tells `sparse double` from `sparse logical`. `new` still builds a double
+  matrix, and `new_logical` builds a logical one
+  ([#299](https://github.com/ryancinsight/consus/issues/299)).
 - [minor] `consus-fits`: `FitsColumnValue` has a new variant, `Undefined`, for a
   value that `TNULLn` marks as undefined. Exhaustive matches need an arm for it.
   It covers a `B`, `I`, `J`, or `K` element equal to the integer sentinel, and
@@ -51,6 +62,13 @@
 
 ### Added
 
+- [minor] `consus-hdf5`: `Hdf5File::addressed_source` and
+  `AsyncHdf5File::addressed_source` read the source at the addresses that the
+  file stores, which count from the superblock. Pass it to
+  `heap::resolve_vl_references` and the functions of `file::reader` in place of
+  `source()`, which stays positioned from byte 0. The two differ only for a file
+  with a user block. `superblock::superblock_offsets` yields every offset at
+  which a superblock may start.
 - [minor] `consus-fits`: `BinaryTform` is the parse of a binary-table `TFORMn`,
   with the element type and `emax` of a `P` or `Q` column, and
   `binary_field_width` is the width of a field in bytes.
@@ -82,6 +100,43 @@
 
 ### Fixed
 
+- [patch] `consus-hdf5` reads files with a user block. It found the superblock at
+  512, 1024, or 2048 but then read every address from byte 0, so each such file
+  failed at the root group. It also finds a superblock at any later power of two
+  ([#301](https://github.com/ryancinsight/consus/issues/301)).
+- [patch] `consus-mat` detects and loads MAT v7.3 files as MATLAB writes them, with
+  the MAT header in a 512-byte HDF5 user block. They were taken for v4 files. The
+  `compress` feature, on by default, now covers deflated HDF5 chunks, which
+  needed another crate to enable them
+  ([#301](https://github.com/ryancinsight/consus/issues/301)).
+- [patch] `consus-mat` returns `UnsupportedFeature` for MAT v7.3 empty arrays,
+  object references, and sparse groups. Read as plain datasets they gave the
+  dimensions, the reference addresses, or a cell array of index vectors
+  ([#302](https://github.com/ryancinsight/consus/issues/302) tracks reading the
+  first two).
+- [patch] `consus-mat` reads a MAT v5 struct array element by element. It read
+  field by field, so an array with several elements and fields had its values in
+  the wrong places ([#296](https://github.com/ryancinsight/consus/issues/296)).
+- [patch] `consus-mat` decodes MAT v5 sparse values by their stored numeric type,
+  which includes the bytes of a logical matrix. It took 8-byte doubles for
+  granted, and failed the file or, for int64 storage, returned wrong values
+  ([#299](https://github.com/ryancinsight/consus/issues/299)).
+- [patch] `consus-mat` treats `nzmax` of a MAT v5 sparse matrix as a capacity. An
+  all-zero matrix, or one with unused capacity, no longer fails the file
+  ([#311](https://github.com/ryancinsight/consus/issues/311)).
+- [patch] `consus-mat` decodes MAT v4 text by its precision. Text that scipy
+  writes as bytes loaded as an empty string. A value that is not a character code
+  is now an error ([#300](https://github.com/ryancinsight/consus/issues/300)).
+- [patch] `consus-mat` detects big-endian MAT v4 records, none of which loaded
+  ([#303](https://github.com/ryancinsight/consus/issues/303)).
+- [patch] `consus-mat` keeps surrogate pairs in MAT v5 and v7.3 text, where each
+  half became U+FFFD, and accepts UTF-8 text whose shape counts UTF-16 code units
+  ([#312](https://github.com/ryancinsight/consus/issues/312)).
+- [patch] `consus-mat` copies each MAT v5 matrix once less, and decodes text,
+  sparse indices, and big-endian values in loops compiled for the stored type. A
+  dense array of 2 million doubles loads in half the time and memory, a sparse
+  matrix of 2 million elements in a quarter of the time and half the memory, and
+  UTF-16 text in a ninth of the time.
 - [patch] `consus-fits` opens the multi-extension files that astropy writes, and
   decodes their tables. An HDU with `NAXIS = 0` has no data unit and the shape
   `[0]`, where it claimed one element and moved every later header by a record
