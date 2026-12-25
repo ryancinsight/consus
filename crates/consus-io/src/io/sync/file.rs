@@ -15,9 +15,9 @@
 //! cursor. `WriteAt` requires `&mut self` and is therefore single-threaded by
 //! Rust's borrow rules.
 //!
-//! On Unix a read leaves the cursor in place. On Windows it moves the cursor to
-//! the end of what was read, which matters only to code that also uses
-//! [`std::io::Read`] on the file.
+//! On Unix a read leaves the cursor in place. Elsewhere it moves the cursor,
+//! which matters to code that uses the cursor of the same file at the same time:
+//! [`std::io::Read`], or a `write_at` through a clone.
 
 use std::fs::File;
 use std::io::{Seek, Write};

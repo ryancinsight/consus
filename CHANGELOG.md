@@ -80,8 +80,9 @@
   `async_parse_at_depth` parse a node at any depth. `parse` and `async_parse`
   stay for a node whose children are leaves.
 - [minor] `consus-compression`: `Codec::decompress_into` and
-  `ShuffleFilter::apply_into` reuse the buffer of the caller. The deflate codec
-  decodes in one step into a buffer of the declared size.
+  `ShuffleFilter::apply_into` reuse the buffer of the caller. `decompress_into`
+  takes the most bytes that the result may have, and a stream with more is
+  `ResourceLimit`. The deflate codec decodes in one step and stops at that limit.
 - [minor] `consus-hdf5`: `Hdf5File::addressed_source` and
   `AsyncHdf5File::addressed_source` read the source at the addresses that the
   file stores, which count from the superblock. Pass it to
@@ -137,6 +138,20 @@
   ([#338](https://github.com/ryancinsight/consus/issues/338)). With the fill time
   "never" they are zero, as in h5py. A dataset with raw data in external files is
   `UnsupportedFeature`.
+- [patch] `consus-hdf5` rejects a chunk B-tree whose keys do not increase. A node
+  that several parents share gave the same chunks once for each parent, so a file
+  of 84 kB kept a read busy for more than a minute
+  ([#277](https://github.com/ryancinsight/consus/issues/277)).
+- [patch] `consus-hdf5` stops a filtered chunk that expands past its declared
+  size, with `ResourceLimit`. A deflate stream of 2.6 MB for a chunk of 100 bytes
+  took 2.6 GB of memory before it was rejected. `read_chunk_raw` had returned such
+  a chunk, and has the same limit now. With `parallel-io` the decoded chunks that
+  wait for the copy stay within the byte budget, or are one chunk.
+- [patch] `consus-io`: `ReadAt` for `std::fs::File` reads at the position with one
+  system call on Unix and Windows. It moved the cursor that all users of the file
+  share, so threads that read one file got the bytes of each other, or an end of
+  file. `consus-hdf5` with `parallel-io` could return wrong values for that reason
+  ([#320](https://github.com/ryancinsight/consus/issues/320)).
 - [patch] `consus-hdf5`: `read_fill_value` and `fill_value_at` find the value in
   version 1 and 2 messages, which every file with `libver='earliest'` has, and in
   the old fill value message. They took a "defined" field of 2 for granted, where
