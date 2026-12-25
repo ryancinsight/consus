@@ -3,209 +3,295 @@
 //! For an axis of extent D and chunk size C, a grid coordinate k < ceil(D/C)
 //! gives origin kC < D. Only min(C, D-kC) entries belong to the dataset.
 //! [HDF5](https://support.hdfgroup.org/documentation/hdf5/latest/_l_b_dset_layout.html)
-//! still stores the full rectangle. The last axis is contiguous in both
-//! representations, so one copy per intersecting row suffices in either direction.
+//! still stores the full rectangle.
+//!
+//! A chunk is identified by its cell, the row-major number of its grid
+//! coordinate, so a chunk record holds one integer and needs no allocation.
 
-use super::{ChunkIndexEntry, checked_element_payload_byte_count};
-use crate::{
-    address::ParseContext,
-    dataset::{
-        chunk::{ChunkLocation, edge_chunk_dims},
-        parallel::ChunkTask,
-    },
-};
-use alloc::vec::Vec;
+use super::checked_element_payload_byte_count;
+use crate::{address::ParseContext, dataset::chunk::tile};
 use consus_core::{Error, Result};
 use core::ops::Range;
 
-pub(super) struct ChunkGrid<'a> {
-    dataset: &'a [usize],
-    shape: &'a [usize],
+/// Largest rank of a dataspace, `H5S_MAX_RANK`.
+pub(super) const MAX_RANK: usize = 32;
+
+/// One value for each axis. The values past the rank are unused.
+type Axes = [usize; MAX_RANK];
+
+pub(crate) struct ChunkGrid {
+    rank: usize,
+    dataset: Axes,
+    shape: Axes,
+    counts: Axes,
     width: usize,
-    pub counts: Vec<usize>,
-    pub bytes: usize,
+    /// Bytes of one full chunk.
+    pub(super) bytes: usize,
+    /// Chunks that the current extent of the dataset touches.
+    pub(super) cells: usize,
 }
 
-impl<'a> ChunkGrid<'a> {
-    pub fn new(
+/// Where the elements of one chunk lie in the dataset and in the chunk.
+///
+/// Trailing axes that are complete in both are joined with the axis before
+/// them, so one copy moves a run of `run` bytes, and `outer` axes remain.
+pub(super) struct Placement {
+    valid: Axes,
+    dataset_strides: Axes,
+    chunk_strides: Axes,
+    start: usize,
+    run: usize,
+    outer: usize,
+}
+
+impl Placement {
+    /// The bytes of the dataset that the chunk holds, if they are one run. The
+    /// run starts at the first byte of the chunk.
+    pub(super) fn single_run(&self) -> Option<Range<usize>> {
+        (self.outer == 0).then_some(self.start..self.start + self.run)
+    }
+
+    /// Call `copy` with the ranges of each run in the dataset and in the chunk.
+    fn runs(&self, mut copy: impl FnMut(Range<usize>, Range<usize>)) {
+        let (mut dataset, mut chunk) = (self.start, 0);
+        let mut local = [0; MAX_RANK];
+        loop {
+            copy(dataset..dataset + self.run, chunk..chunk + self.run);
+            let mut axis = self.outer;
+            loop {
+                let Some(next) = axis.checked_sub(1) else {
+                    return;
+                };
+                axis = next;
+                local[axis] += 1;
+                dataset += self.dataset_strides[axis];
+                chunk += self.chunk_strides[axis];
+                if local[axis] < self.valid[axis] {
+                    break;
+                }
+                dataset -= self.dataset_strides[axis] * local[axis];
+                chunk -= self.chunk_strides[axis] * local[axis];
+                local[axis] = 0;
+            }
+        }
+    }
+}
+
+impl ChunkGrid {
+    pub(super) fn new(
         ctx: &ParseContext,
-        dataset: &'a [usize],
-        shape: &'a [usize],
+        dataset: &[usize],
+        shape: &[usize],
         width: usize,
     ) -> Result<Self> {
-        if dataset.len() != shape.len() || shape.contains(&0) || width == 0 {
+        let rank = dataset.len();
+        if rank != shape.len() || rank > MAX_RANK || shape.contains(&0) || width == 0 {
             return Err(Error::ShapeError {
                 message: "invalid chunk rank, extent or element size".into(),
             });
         }
         let bytes = checked_element_payload_byte_count(ctx, shape, width, "full chunk bytes")?;
-        let counts = dataset
-            .iter()
-            .zip(shape)
-            .map(|(&d, &c)| d.div_ceil(c))
-            .collect();
-        Ok(Self {
-            dataset,
-            shape,
+        let mut grid = Self {
+            rank,
+            dataset: [0; MAX_RANK],
+            shape: [0; MAX_RANK],
+            counts: [0; MAX_RANK],
             width,
-            counts,
             bytes,
-        })
-    }
-
-    /// v1 tree keys contain element offsets, v4 keys contain grid coordinates.
-    pub fn task(&self, entry: &ChunkIndexEntry, layout_version: u8) -> Result<ChunkTask> {
-        if entry.dimension_offsets.len() != self.shape.len() {
-            return Err(Error::ShapeError {
-                message: "chunk coordinate rank mismatch".into(),
-            });
-        }
-        let mut chunk_coord = Vec::with_capacity(self.shape.len());
-        for (axis, &value) in entry.dimension_offsets.iter().enumerate() {
-            let mut i = usize::try_from(value).map_err(|_| Error::Overflow)?;
-            if layout_version == 3 {
-                if !i.is_multiple_of(self.shape[axis]) {
-                    return Err(Error::InvalidFormat {
-                        message: "unaligned chunk element offset".into(),
-                    });
-                }
-                i /= self.shape[axis];
-            }
-            if i >= self.counts[axis] {
-                return Err(Error::SelectionOutOfBounds);
-            }
-            chunk_coord.push(i);
-        }
-        let actual_chunk_dims = self.valid(&chunk_coord);
-        let size = match entry.chunk_size {
-            Some(size) => u64::from(size),
-            None => u64::try_from(self.bytes).map_err(|_| Error::Overflow)?,
+            cells: 1,
         };
-        Ok(ChunkTask {
-            chunk_coord,
-            actual_chunk_dims,
-            uncompressed_size: self.bytes,
-            location: ChunkLocation {
-                address: entry.chunk_address,
-                size,
-                filter_mask: entry.filter_mask,
-            },
-        })
-    }
-
-    pub fn ambiguous_array(&self, entries: &[ChunkIndexEntry], header: u64) -> Result<bool> {
-        let mut changed = false;
-        for (i, entry) in entries.iter().enumerate() {
-            let task = self.task(entry, 4)?;
-            let valid = task.actual_chunk_dims;
-            // A shortened axis changes a used stride exactly when at least
-            // two rows in its prefix are present.
-            let mut multiple = false;
-            for (&extent, &size) in valid.iter().zip(self.shape) {
-                changed |= multiple && extent < size;
-                multiple |= extent > 1;
-            }
-            let length = u64::try_from(valid.iter().product::<usize>() * self.width)
-                .map_err(|_| Error::Overflow)?;
-            let next = entry
-                .chunk_address
-                .checked_next_multiple_of(8)
-                .and_then(|v| v.checked_add(length))
+        grid.dataset[..rank].copy_from_slice(dataset);
+        grid.shape[..rank].copy_from_slice(shape);
+        for axis in 0..rank {
+            grid.counts[axis] = dataset[axis].div_ceil(shape[axis]);
+            grid.cells = grid
+                .cells
+                .checked_mul(grid.counts[axis])
                 .ok_or(Error::Overflow)?;
-            if let Some(other) = entries.get(i + 1) {
-                if other.chunk_address != next {
-                    return Ok(false);
-                }
-            } else if next.checked_next_multiple_of(8) != Some(header) {
-                return Ok(false);
-            }
         }
-        Ok(changed)
+        Ok(grid)
     }
 
-    pub fn valid(&self, coord: &[usize]) -> Vec<usize> {
-        edge_chunk_dims(coord, self.shape, self.dataset)
+    /// Extents of a chunk.
+    pub(super) fn shape(&self) -> &[usize] {
+        &self.shape[..self.rank]
     }
 
-    pub fn read(
-        &self,
-        coord: &[usize],
-        valid: &[usize],
-        chunk: &[u8],
-        out: &mut [u8],
-    ) -> Result<()> {
-        self.rows(coord, valid, chunk.len(), |dataset, source| {
-            out[dataset].copy_from_slice(&chunk[source]);
-        })
+    /// Chunks along each axis.
+    pub(super) fn counts(&self) -> &[usize] {
+        &self.counts[..self.rank]
     }
 
-    pub fn write(
-        &self,
-        coord: &[usize],
-        raw: &[u8],
-        chunk: &mut [u8],
-        fill: Option<&[u8]>,
-    ) -> Result<()> {
-        let valid = self.valid(coord);
-        if valid != self.shape {
-            if let Some(value) = fill {
-                for slot in chunk.chunks_exact_mut(self.width) {
-                    slot.copy_from_slice(value);
+    /// Cell of a grid coordinate read from the file.
+    pub(super) fn cell(&self, coordinate: impl Iterator<Item = u64>) -> Result<usize> {
+        self.counts()
+            .iter()
+            .zip(coordinate)
+            .try_fold(0, |cell, (&count, value)| {
+                let value = usize::try_from(value).map_err(|_| Error::Overflow)?;
+                if value >= count {
+                    return Err(Error::SelectionOutOfBounds);
                 }
-            } else {
-                chunk.fill(0);
-            }
-        }
-        self.rows(coord, &valid, chunk.len(), |dataset, target| {
-            chunk[target].copy_from_slice(&raw[dataset]);
-        })
+                Ok(cell * count + value)
+            })
     }
 
-    /// Full payload products are checked before allocation. Every partial
-    /// product and every row end below is bounded by its respective payload.
-    /// The Cartesian product of an empty prefix contains one row.
-    fn rows(
-        &self,
-        coord: &[usize],
-        valid: &[usize],
-        length: usize,
-        mut copy: impl FnMut(Range<usize>, Range<usize>),
-    ) -> Result<()> {
-        // Older Consus tree records stored only the intersection. Its exact
-        // decoded size identifies that convention. An address-only index
-        // always requests a full chunk and must never infer a clipped stride.
+    /// Cell of the chunk whose first element has these offsets in the dataset.
+    pub(super) fn cell_at(&self, offsets: impl Iterator<Item = u64>) -> Result<usize> {
+        let mut aligned = true;
+        let cell = self.cell(self.shape().iter().zip(offsets).map(|(&extent, offset)| {
+            let extent = extent as u64;
+            aligned &= offset.is_multiple_of(extent);
+            offset / extent
+        }));
+        if aligned {
+            cell
+        } else {
+            Err(Error::InvalidFormat {
+                message: "unaligned chunk element offset".into(),
+            })
+        }
+    }
+
+    /// Grid coordinate of a cell.
+    fn coordinate(&self, mut cell: usize) -> Axes {
+        let mut coordinate = [0; MAX_RANK];
+        for axis in (0..self.rank).rev() {
+            coordinate[axis] = cell % self.counts[axis];
+            cell /= self.counts[axis];
+        }
+        coordinate
+    }
+
+    /// Element offsets of the first element of a chunk.
+    pub(super) fn offsets(&self, cell: usize) -> impl Iterator<Item = u64> + '_ {
+        let coordinate = self.coordinate(cell);
+        (0..self.rank).map(move |axis| (coordinate[axis] * self.shape[axis]) as u64)
+    }
+
+    /// Extents of the part of a chunk that lies in the dataset.
+    fn valid(&self, coordinate: &Axes) -> Axes {
+        let mut valid = [0; MAX_RANK];
+        for axis in 0..self.rank {
+            let start = coordinate[axis] * self.shape[axis];
+            valid[axis] = (self.dataset[axis] - start).min(self.shape[axis]);
+        }
+        valid
+    }
+
+    /// Whether a chunk extends past the dataset.
+    pub(super) fn is_partial(&self, cell: usize) -> bool {
+        self.valid(&self.coordinate(cell))[..self.rank] != *self.shape()
+    }
+
+    /// Place a chunk that has `length` bytes before the filters.
+    ///
+    /// The partial products and the end of each run are bounded by the bytes of
+    /// the dataset and of a chunk, which are both checked.
+    ///
+    /// Older Consus tree records stored only the intersection. Its exact size
+    /// identifies that convention. An address-only index always has full chunks
+    /// and must never infer a clipped stride.
+    pub(super) fn place(&self, cell: usize, length: usize) -> Result<Placement> {
+        let coordinate = self.coordinate(cell);
+        let valid = self.valid(&coordinate);
+        let clipped = valid[..self.rank].iter().product::<usize>() * self.width;
         let stored = if length == self.bytes {
-            self.shape
-        } else if length == valid.iter().product::<usize>() * self.width {
-            valid
+            &self.shape
+        } else if length == clipped {
+            &valid
         } else {
             return Err(Error::InvalidFormat {
                 message: "decoded length does not match chunk storage".into(),
             });
         };
-        let Some((&last, prefix)) = valid.split_last() else {
-            copy(0..self.width, 0..self.width);
-            return Ok(());
+
+        let mut place = Placement {
+            valid,
+            dataset_strides: [0; MAX_RANK],
+            chunk_strides: [0; MAX_RANK],
+            start: 0,
+            run: self.width,
+            outer: self.rank,
         };
-        let rank = prefix.len();
-        let row_bytes = last * self.width;
-        let mut local = vec![0; rank];
-        loop {
-            let (mut dataset, mut chunk) = (0, 0);
-            for (i, &p) in local.iter().enumerate() {
-                dataset = dataset * self.dataset[i] + coord[i] * self.shape[i] + p;
-                chunk = chunk * stored[i] + p;
+        let (mut dataset, mut chunk) = (self.width, self.width);
+        let mut joined = true;
+        for axis in (0..self.rank).rev() {
+            place.dataset_strides[axis] = dataset;
+            place.chunk_strides[axis] = chunk;
+            place.start += coordinate[axis] * self.shape[axis] * dataset;
+            dataset *= self.dataset[axis];
+            chunk *= stored[axis];
+            if joined {
+                place.run *= valid[axis];
+                place.outer = axis;
+                joined = valid[axis] == stored[axis] && valid[axis] == self.dataset[axis];
             }
-            let start =
-                (dataset * self.dataset[rank] + coord[rank] * self.shape[rank]) * self.width;
-            let offset = chunk * stored[rank] * self.width;
-            copy(start..start + row_bytes, offset..offset + row_bytes);
-            let Some(axis) = (0..rank).rev().find(|&i| local[i] + 1 < prefix[i]) else {
-                break;
-            };
-            local[axis] += 1;
-            local[axis + 1..].fill(0);
         }
+        Ok(place)
+    }
+
+    /// Copy a decoded chunk to the dataset.
+    pub(super) fn read(&self, cell: usize, chunk: &[u8], out: &mut [u8]) -> Result<()> {
+        self.place(cell, chunk.len())?.runs(|dataset, source| {
+            out[dataset].copy_from_slice(&chunk[source]);
+        });
         Ok(())
+    }
+
+    /// Fill `chunk`, which has the size of a full chunk, from the dataset.
+    pub(super) fn write(
+        &self,
+        cell: usize,
+        raw: &[u8],
+        chunk: &mut [u8],
+        fill: Option<&[u8]>,
+    ) -> Result<()> {
+        if self.is_partial(cell) {
+            chunk.fill(0);
+            if let Some(value) = fill {
+                tile(chunk, value);
+            }
+        }
+        self.place(cell, chunk.len())?.runs(|dataset, target| {
+            chunk[target].copy_from_slice(&raw[dataset]);
+        });
+        Ok(())
+    }
+
+    /// Whether `addresses`, one for each cell in order, are those that Consus up
+    /// to 0.6.1 gave to clipped chunks before an index at `end`, and the strides
+    /// of a clipped chunk differ from those of a full one.
+    pub(super) fn is_clipped_storage(
+        &self,
+        addresses: impl ExactSizeIterator<Item = u64>,
+        end: u64,
+    ) -> Result<bool> {
+        if addresses.len() != self.cells {
+            return Ok(false);
+        }
+        let mut changed = false;
+        let mut previous: Option<u64> = None;
+        for (cell, address) in addresses.enumerate() {
+            if previous.is_some_and(|expected| expected != address) {
+                return Ok(false);
+            }
+            let valid = self.valid(&self.coordinate(cell));
+            // A shortened axis changes a used stride exactly when at least two
+            // rows in its prefix are present.
+            let mut multiple = false;
+            for (&extent, &size) in valid.iter().zip(self.shape()) {
+                changed |= multiple && extent < size;
+                multiple |= extent > 1;
+            }
+            let length = (valid[..self.rank].iter().product::<usize>() * self.width) as u64;
+            previous = Some(
+                address
+                    .checked_next_multiple_of(8)
+                    .and_then(|start| start.checked_add(length))
+                    .ok_or(Error::Overflow)?,
+            );
+        }
+        Ok(changed && previous.and_then(|next| next.checked_next_multiple_of(8)) == Some(end))
     }
 }

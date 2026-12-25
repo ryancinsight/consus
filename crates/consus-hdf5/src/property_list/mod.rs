@@ -163,8 +163,8 @@ pub struct DatasetCreationProps {
     /// Layout message version to emit (3 or 4).
     ///
     /// Version 3 uses a v1 B-tree chunk index.
-    /// Version 4 uses a v2 B-tree chunk index with record type 10 (non-filtered)
-    /// or 11 (filtered).
+    /// Version 4 uses a fixed array chunk index for fixed dimensions, and a v2
+    /// B-tree for a dataset with an unlimited dimension.
     ///
     /// Defaults to `None`, which selects version 3 for compatibility.
     pub layout_version: Option<u8>,

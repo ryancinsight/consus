@@ -2,8 +2,8 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, dataset_filter_ids, encode_dataspace, encode_datatype,
-    encode_filter_pipeline, encode_layout, encode_layout_with_chunk_index, write_object_header_v2,
+    DatasetCreationProps, WriteState, dataset_filter_ids, encode_dataset_layout, encode_dataspace,
+    encode_datatype, encode_filter_pipeline, encode_layout, write_object_header_v2,
 };
 #[cfg(feature = "alloc")]
 use crate::object_header::message_types;
@@ -48,13 +48,7 @@ pub fn write_dataset_header<W: WriteAt>(
                     .ok_or_else(|| Error::UnsupportedFeature {
                         feature: String::from("chunked write requires fixed-size element datatype"),
                     })?;
-            encode_layout_with_chunk_index(
-                data_address,
-                props,
-                &state.ctx,
-                Some(data_address),
-                Some(element_size as u32),
-            )?
+            encode_dataset_layout(data_address, props, &state.ctx, shape, element_size)?
         }
         _ => encode_layout(data_address, props, &state.ctx)?,
     };
@@ -62,7 +56,12 @@ pub fn write_dataset_header<W: WriteAt>(
     let filter_bytes = if filter_ids.is_empty() {
         None
     } else {
-        Some(encode_filter_pipeline(&filter_ids, &props.compression)?)
+        let element_size = datatype.element_size().unwrap_or(1);
+        Some(encode_filter_pipeline(
+            &filter_ids,
+            &props.compression,
+            element_size,
+        )?)
     };
 
     let mut messages: Vec<(u16, Vec<u8>)> = vec![

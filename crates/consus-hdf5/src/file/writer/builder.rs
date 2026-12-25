@@ -5,9 +5,9 @@ use super::attribute_payloads::RootAttributePayloads;
 #[cfg(feature = "alloc")]
 use super::{
     ChildDatasetSpec, ChildGroupSpec, DatasetCreationProps, FileCreationProps, SubGroupBuilder,
-    WriteState, dataset_filter_ids, encode_attribute, encode_dataspace, encode_datatype,
-    encode_filter_pipeline, encode_group_info, encode_hard_link, encode_layout,
-    encode_layout_with_chunk_index, encode_link_info, update_superblock_eof, write_chunked_data,
+    WriteState, dataset_filter_ids, encode_attribute, encode_dataset_layout, encode_dataspace,
+    encode_datatype, encode_filter_pipeline, encode_group_info, encode_hard_link, encode_layout,
+    encode_link_info, update_superblock_eof, write_chunked_data,
     write_chunked_data_with_element_size, write_contiguous_data, write_dataset_header,
     write_group_node, write_object_header_v2, write_superblock, write_v1_group_header,
 };
@@ -162,22 +162,17 @@ impl Hdf5FileBuilder {
         let ds_bytes = encode_dataspace(shape)?;
         let ctx = self.state.ctx;
         let filter_ids = dataset_filter_ids(dcpl);
+        let element_size = if matches!(dt, Datatype::VariableString { .. }) {
+            Some(vlen_ref_size)
+        } else {
+            dt.element_size()
+        };
         let layout_bytes = match dcpl.layout {
             DatasetLayout::Chunked => {
-                let element_size = if matches!(dt, Datatype::VariableString { .. }) {
-                    4 + ctx.offset_bytes() + 4
-                } else {
-                    dt.element_size().ok_or_else(|| Error::UnsupportedFeature {
-                        feature: String::from("chunked write requires fixed-size element datatype"),
-                    })?
-                };
-                encode_layout_with_chunk_index(
-                    data_addr,
-                    dcpl,
-                    &ctx,
-                    Some(data_addr),
-                    Some(element_size as u32),
-                )?
+                let element_size = element_size.ok_or_else(|| Error::UnsupportedFeature {
+                    feature: String::from("chunked write requires fixed-size element datatype"),
+                })?;
+                encode_dataset_layout(data_addr, dcpl, &ctx, shape, element_size)?
             }
             _ => encode_layout(data_addr, dcpl, &ctx)?,
         };
@@ -191,7 +186,7 @@ impl Hdf5FileBuilder {
         if !filter_ids.is_empty() {
             msgs.push((
                 message_types::FILTER_PIPELINE,
-                encode_filter_pipeline(&filter_ids, &dcpl.compression)?,
+                encode_filter_pipeline(&filter_ids, &dcpl.compression, element_size.unwrap_or(1))?,
             ));
         }
 

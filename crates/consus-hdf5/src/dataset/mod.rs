@@ -25,6 +25,7 @@
 //! ├── mod        # StorageLayout, Hdf5Dataset metadata struct
 //! ├── layout     # Data layout message parser (0x0008)
 //! ├── chunk      # Chunk-level I/O with filter pipeline
+//! ├── pipeline   # Filters resolved once for all chunks of a dataset
 //! └── selection  # Selection-to-chunk decomposition
 //! ```
 
@@ -32,7 +33,7 @@ pub mod chunk;
 #[cfg(feature = "alloc")]
 pub mod layout;
 #[cfg(feature = "alloc")]
-pub(crate) mod parallel;
+pub(crate) mod pipeline;
 #[cfg(feature = "alloc")]
 pub mod selection;
 

@@ -56,6 +56,14 @@ impl ParseContext {
         read_length(buf, self.length_size as usize)
     }
 
+    /// Whether an address read with [`read_offset`](Self::read_offset) is the
+    /// undefined address, which has all bits set in the offset size of the file.
+    #[cfg(feature = "alloc")]
+    pub(crate) fn is_undefined(&self, address: u64) -> bool {
+        let unused = u64::BITS.saturating_sub(8 * u32::from(self.offset_size));
+        crate::constants::UNDEFINED_ADDRESS.checked_shr(unused) == Some(address)
+    }
+
     /// Offset size as usize for buffer arithmetic.
     pub const fn offset_bytes(&self) -> usize {
         self.offset_size as usize

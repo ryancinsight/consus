@@ -50,7 +50,8 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// - [`io::ErrorKind::UnexpectedEof`] when the range extends past the end
     ///   of the source ([`Error::BufferTooSmall`]);
     /// - [`io::ErrorKind::InvalidData`] when `data_address + len` overflows
-    ///   `u64` ([`Error::Overflow`]);
+    ///   `u64` ([`Error::Overflow`]), as for a dataset that was never written
+    ///   and has no storage: [`Hdf5File::read_dataset_raw`] gives its fill value;
     /// - the kind of the underlying [`io::Error`] for [`Error::Io`].
     ///
     /// # Examples

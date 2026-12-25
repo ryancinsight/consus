@@ -39,28 +39,6 @@ fn reject_non_hdf5() {
 }
 
 #[test]
-fn fixed_array_entry_count_beyond_budget_is_rejected() {
-    let mut data = make_minimal_hdf5();
-    data.resize(512, 0);
-
-    // FAHD at offset 128: an 8-byte entry size and a hostile element
-    // count. The count must be rejected before the FADB read/allocation.
-    data[128..132].copy_from_slice(b"FAHD");
-    data[134] = 8;
-    data[136..144].copy_from_slice(&u64::MAX.to_le_bytes());
-    data[144..152].copy_from_slice(&256u64.to_le_bytes());
-
-    let file = Hdf5File::open(MemCursor::from_bytes(data)).unwrap();
-    let error = file
-        .read_v4_chunk_farray_entries(
-            128,
-            &super::chunk_grid::ChunkGrid::new(file.context(), &[1], &[1], 1).expect("grid"),
-        )
-        .expect_err("u64::MAX FAHD element count must not be allocated");
-    assert!(matches!(error, consus_core::Error::ResourceLimit { .. }));
-}
-
-#[test]
 fn v1_chunk_btree_record_region_is_budgeted_before_read() {
     let ctx = ParseContext::with_budget(8, 8, consus_core::ParseBudget::new(32, 4, 8));
     let error = checked_v1_chunk_btree_data_size(&ctx, 1, 1)

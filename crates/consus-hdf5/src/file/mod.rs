@@ -21,9 +21,6 @@ pub mod reader;
 #[cfg(feature = "alloc")]
 pub mod writer;
 
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-
 use consus_core::Result;
 use consus_io::ReadAt;
 
@@ -120,27 +117,20 @@ pub(crate) fn checked_v1_chunk_btree_data_size(
 mod access;
 mod addressed;
 #[cfg(feature = "alloc")]
-mod chunk_grid;
-mod chunk_read;
+pub(crate) mod chunk_grid;
+#[cfg(feature = "alloc")]
+pub(crate) mod chunk_index;
+#[cfg(feature = "alloc")]
+mod chunked_read;
 #[cfg(feature = "std")]
 mod contiguous_reader;
 #[cfg(feature = "alloc")]
 mod exact_float;
-#[cfg(feature = "alloc")]
-mod fixed_array;
 pub use addressed::AddressedSource;
 #[cfg(feature = "std")]
 pub use contiguous_reader::ContiguousDatasetReader;
 mod dataset_io;
 mod navigation;
-
-#[derive(Debug)]
-pub(crate) struct ChunkIndexEntry {
-    pub(crate) dimension_offsets: Vec<u64>,
-    pub(crate) filter_mask: u32,
-    pub(crate) chunk_size: Option<u32>,
-    pub(crate) chunk_address: u64,
-}
 
 #[cfg(test)]
 mod tests;

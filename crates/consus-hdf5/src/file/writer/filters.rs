@@ -7,7 +7,7 @@ use alloc::{vec, vec::Vec};
 #[cfg(feature = "alloc")]
 use byteorder::{ByteOrder, LittleEndian};
 #[cfg(feature = "alloc")]
-use consus_core::{Compression, Result};
+use consus_core::{Compression, Error, Result};
 
 #[cfg(feature = "alloc")]
 pub(crate) fn dataset_filter_ids(props: &DatasetCreationProps) -> Vec<u16> {
@@ -48,8 +48,12 @@ pub(crate) fn dataset_filter_ids(props: &DatasetCreationProps) -> Vec<u16> {
 pub(crate) fn encode_filter_pipeline(
     filter_ids: &[u16],
     compression: &Compression,
+    element_size: usize,
 ) -> Result<Vec<u8>> {
-    // Retain version 1 for readers predating the compact v2 pipeline.
+    // Retain version 1 for readers predating the compact v2 pipeline. Version 2
+    // has no name length for filter IDs below 256. An encoder that writes one
+    // moves every later field, and libhdf5 then finds a wrong number of
+    // parameters.
     // Version 1 layout (HDF5 spec §IV.A.2.j):
     //   Header (8 bytes): version(1)=1, nfilters(1)=N, reserved(6)=0
     //   Per-filter entry (each padded to 8-byte boundary):
@@ -80,6 +84,12 @@ pub(crate) fn encode_filter_pipeline(
                     _ => 6u32,
                 };
                 (b"deflate\0", alloc::vec![level], 1u16)
+            }
+            2 => {
+                // Shuffle filter: the one parameter is the element width, and
+                // libhdf5 rejects a chunk of a pipeline without it.
+                let width = u32::try_from(element_size).map_err(|_| Error::Overflow)?;
+                (b"shuffle\0", alloc::vec![width], 1u16)
             }
             _ => (b"", alloc::vec::Vec::new(), 0u16),
         };

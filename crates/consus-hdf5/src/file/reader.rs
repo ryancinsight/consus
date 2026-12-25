@@ -584,7 +584,10 @@ pub fn read_contiguous_raw<R: ReadAt>(
     byte_offset: u64,
     buf: &mut [u8],
 ) -> Result<()> {
-    source.read_at(data_address + byte_offset, buf)
+    let position = data_address
+        .checked_add(byte_offset)
+        .ok_or(consus_core::Error::Overflow)?;
+    source.read_at(position, buf)
 }
 
 // ---------------------------------------------------------------------------
@@ -593,70 +596,84 @@ pub fn read_contiguous_raw<R: ReadAt>(
 
 /// Extract the fill value from an object header, if defined.
 ///
-/// Parses the fill value message (0x0005). Returns `None` if no fill
-/// value message is present or the fill value is marked as undefined.
+/// Parses the fill value message (0x0005), or the old fill value message
+/// (0x0004) of a file without one. Returns `None` if no fill value message is
+/// present, the fill value is marked as undefined, or it is the default, which
+/// is zero.
 ///
-/// ### Fill Value Message Layout (Version 2/3)
+/// ### Fill Value Message Layout (Version 1/2)
 ///
 /// | Offset | Size | Field |
 /// |--------|------|-------|
-/// | 0 | 1 | Version (1, 2, or 3) |
+/// | 0 | 1 | Version (1 or 2) |
 /// | 1 | 1 | Space allocation time |
 /// | 2 | 1 | Fill value write time |
-/// | 3 | 1 | Fill value defined (0=undefined, 1=default, 2=user-defined) |
-/// | 4 | 4 | Fill value size (only if defined == 2) |
+/// | 3 | 1 | Fill value defined (0 = undefined) |
+/// | 4 | 4 | Fill value size, 0 for the default (only if defined) |
 /// | 8 | N | Fill value data |
+///
+/// ### Fill Value Message Layout (Version 3)
+///
+/// | Offset | Size | Field |
+/// |--------|------|-------|
+/// | 0 | 1 | Version (3) |
+/// | 1 | 1 | Bits 0-1: allocation time, bits 2-3: write time, bit 4: undefined, bit 5: value present |
+/// | 2 | 4 | Fill value size (only if present) |
+/// | 6 | N | Fill value data |
 #[cfg(feature = "alloc")]
 pub fn read_fill_value(header: &ObjectHeader) -> Option<Vec<u8>> {
+    fill_message(header).and_then(|(_, value)| value.map(Vec::from))
+}
+
+/// The value of an element that has no storage, or `None` for zero.
+///
+/// It is the fill value, except in a dataset that is never filled. libhdf5
+/// leaves the memory for such an element as it was, and h5py gives it zeros.
+#[cfg(feature = "alloc")]
+pub(crate) fn unallocated_value(header: &ObjectHeader) -> Option<Vec<u8>> {
+    /// `H5D_FILL_TIME_NEVER`.
+    const NEVER: u8 = 1;
+
+    fill_message(header)
+        .filter(|&(write_time, _)| write_time != NEVER)
+        .and_then(|(_, value)| value.map(Vec::from))
+}
+
+/// The write time and the value, if one is stored, of the fill value message.
+#[cfg(feature = "alloc")]
+fn fill_message(header: &ObjectHeader) -> Option<(u8, Option<&[u8]>)> {
     use byteorder::{ByteOrder, LittleEndian};
 
-    let msg = find_message(header, message_types::FILL_VALUE)?;
-    let data = &msg.data;
+    /// `H5D_FILL_TIME_IFSET`, the default.
+    const IF_SET: u8 = 2;
 
-    if data.is_empty() {
-        return None;
+    // A size of 0 is the default value.
+    let sized = |field: &[u8]| -> Option<core::ops::Range<usize>> {
+        let size = usize::try_from(LittleEndian::read_u32(field.get(..4)?)).ok()?;
+        (size != 0 && size <= field.len() - 4).then(|| 4..4 + size)
+    };
+    let value = |data: &'_ [u8], start: usize| {
+        let field = data.get(start..)?;
+        sized(field).map(|range| start + range.start..start + range.end)
+    };
+    if let Some(message) = find_message(header, message_types::FILL_VALUE) {
+        let data = message.data.as_slice();
+        return match *data {
+            [1 | 2, _, write_time, defined, ..] => {
+                let range = value(data, 4).filter(|_| defined != 0);
+                Some((write_time, range.map(|range| &data[range])))
+            }
+            [3, flags, ..] => {
+                let range = value(data, 2).filter(|_| flags & 0x20 != 0);
+                Some((flags >> 2 & 3, range.map(|range| &data[range])))
+            }
+            _ => None,
+        };
     }
-
-    let version = data[0];
-
-    match version {
-        1 | 2 => {
-            // Versions 1 and 2: allocation time (1) + write time (1) +
-            // defined flag (1) + optional size (4) + data.
-            if data.len() < 4 {
-                return None;
-            }
-            let defined = data[3];
-            if defined != 2 || data.len() < 8 {
-                return None;
-            }
-            let size = LittleEndian::read_u32(&data[4..8]) as usize;
-            if size == 0 || data.len() < 8 + size {
-                return None;
-            }
-            Some(Vec::from(&data[8..8 + size]))
-        }
-        3 => {
-            // Version 3 encoding.
-            if data.len() < 2 {
-                return None;
-            }
-            let flags = data[1];
-            let fill_defined = flags & 0x20 != 0;
-            if !fill_defined {
-                return None; // No fill value defined
-            }
-            if data.len() < 6 {
-                return None;
-            }
-            let size = LittleEndian::read_u32(&data[2..6]) as usize;
-            if size == 0 || data.len() < 6 + size {
-                return None;
-            }
-            Some(Vec::from(&data[6..6 + size]))
-        }
-        _ => None,
-    }
+    let data = find_message(header, message_types::FILL_VALUE_OLD)?
+        .data
+        .as_slice();
+    Some((IF_SET, value(data, 0).map(|range| &data[range])))
 }
 
 // ---------------------------------------------------------------------------
@@ -875,37 +892,85 @@ mod tests {
         assert!(read_fill_value(&header).is_none());
     }
 
-    /// `read_fill_value` extracts a v2 user-defined fill value.
     #[cfg(feature = "alloc")]
-    #[test]
-    fn fill_value_v2_user_defined() {
-        use byteorder::{ByteOrder, LittleEndian};
-
-        // Build a version 2 fill value message with 4-byte fill = [0xDE, 0xAD, 0xBE, 0xEF].
-        let mut fv_data = vec![0u8; 12];
-        fv_data[0] = 2; // version
-        fv_data[1] = 1; // alloc time: late
-        fv_data[2] = 0; // fill write time: on allocation
-        fv_data[3] = 2; // defined: user-defined
-        LittleEndian::write_u32(&mut fv_data[4..8], 4); // size = 4
-        fv_data[8] = 0xDE;
-        fv_data[9] = 0xAD;
-        fv_data[10] = 0xBE;
-        fv_data[11] = 0xEF;
-
-        let header = ObjectHeader {
+    fn with_message(message_type: u16, data: &[u8]) -> ObjectHeader {
+        ObjectHeader {
             version: 2,
             messages: vec![HeaderMessage {
-                message_type: message_types::FILL_VALUE,
-                data_size: fv_data.len() as u16,
+                message_type,
+                data_size: data.len() as u16,
                 flags: 0,
-                data: fv_data,
+                data: data.to_vec(),
             }],
-        };
-
-        let fv = read_fill_value(&header).expect("fill value must be present");
-        assert_eq!(fv, vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        }
     }
+
+    /// The messages that libhdf5 2.0.0 wrote for `create_dataset('d', (4,),
+    /// '<i4', fillvalue=..., fill_time=...)` in h5py 3.16, with `libver`
+    /// `'earliest'` (version 2) and `'latest'` (version 3).
+    ///
+    /// The version 2 message has 1, not 2, in the "defined" field. The test here
+    /// had 2, and the parser took only that, so it found no fill value in a file
+    /// from an HDF5 library.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn fill_value_messages_of_libhdf5() {
+        let seven = (-7i32).to_le_bytes().to_vec();
+        // Message, fill value, value of an element without storage.
+        let cases: [(&[u8], Option<&[u8]>, Option<&[u8]>); 6] = [
+            (
+                &[2, 2, 2, 1, 4, 0, 0, 0, 0xF9, 0xFF, 0xFF, 0xFF],
+                Some(&seven),
+                Some(&seven),
+            ),
+            (&[2, 2, 2, 1, 0, 0, 0, 0], None, None),
+            // `fill_time='never'`
+            (
+                &[2, 2, 1, 1, 4, 0, 0, 0, 0xF9, 0xFF, 0xFF, 0xFF],
+                Some(&seven),
+                None,
+            ),
+            (
+                &[3, 0x2A, 4, 0, 0, 0, 0xF9, 0xFF, 0xFF, 0xFF],
+                Some(&seven),
+                Some(&seven),
+            ),
+            (&[3, 0x0A], None, None),
+            (
+                &[3, 0x26, 4, 0, 0, 0, 0xF9, 0xFF, 0xFF, 0xFF],
+                Some(&seven),
+                None,
+            ),
+        ];
+        for (data, value, unallocated) in cases {
+            let header = with_message(message_types::FILL_VALUE, data);
+            assert_eq!(read_fill_value(&header).as_deref(), value, "{data:02x?}");
+            assert_eq!(
+                unallocated_value(&header).as_deref(),
+                unallocated,
+                "{data:02x?}"
+            );
+            for length in 0..data.len() {
+                let header = with_message(message_types::FILL_VALUE, &data[..length]);
+                assert_eq!(read_fill_value(&header), None, "{length} of {data:02x?}");
+            }
+        }
+    }
+
+    /// Specification version 3.0, section IV.A.2.e: size, then value. It is not
+    /// used in a file with the newer message, even if that has no value.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn old_fill_value_message() {
+        let old = [2u8, 0, 0, 0, 0xAB, 0xCD, 0, 0];
+        let mut header = with_message(message_types::FILL_VALUE_OLD, &old);
+        assert_eq!(read_fill_value(&header).as_deref(), Some(&old[4..6]));
+        assert_eq!(unallocated_value(&header).as_deref(), Some(&old[4..6]));
+        let newer = with_message(message_types::FILL_VALUE, &[2, 2, 2, 0]);
+        header.messages.extend(newer.messages);
+        assert_eq!(read_fill_value(&header), None);
+    }
+
     /// Build a minimal valid FractalHeapHeader at offset 0 in .
     ///
     /// Sets signature, version, and heap_id_length. All other fields

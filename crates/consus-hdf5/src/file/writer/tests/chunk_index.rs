@@ -12,17 +12,17 @@ fn write_chunk_btree_v1_leaf_header() {
     let mut state = WriteState::new(props);
     state.eof = 64;
 
-    let entries = vec![ChunkIndexEntry {
-        chunk_offsets: vec![0, 0],
+    let grid = crate::file::chunk_grid::ChunkGrid::new(&state.ctx, &[2, 2], &[2, 2], 4).unwrap();
+    let chunks = [crate::dataset::chunk::ChunkLocation {
+        address: 0x2000,
+        size: 16,
         filter_mask: 0,
-        chunk_size: 16,
-        chunk_address: 0x2000,
     }];
 
     // chunk_dims=[2,2] → ndims=3, key_size=32, K=32, max_entries=64
     // node_size = header(24) + 65*32 + 64*8 = 24 + 2080 + 512 = 2616
     let expected_node_size: usize = 24 + 65 * 32 + 64 * 8;
-    let addr = write_chunk_btree_v1(&mut cursor, &mut state, &[2, 2], &entries, 4).unwrap();
+    let addr = write_chunk_btree_v1(&mut cursor, &mut state, &grid, &chunks, 4).unwrap();
     let bytes = cursor.as_bytes();
     assert_eq!(&bytes[addr as usize..addr as usize + 4], b"TREE");
     assert_eq!(bytes[addr as usize + 4], 1);

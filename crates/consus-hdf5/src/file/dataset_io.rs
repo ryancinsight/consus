@@ -1,8 +1,16 @@
 //! Dataset and attribute read paths for `Hdf5File`.
 
 use super::{Hdf5File, checked_dataset_byte_count, reader};
+#[cfg(feature = "alloc")]
+use super::{
+    chunk_index::ChunkRecord,
+    chunked_read::{ChunkedRead, fill_elements, needs_confirmation, resize},
+};
 use crate::attribute::Hdf5Attribute;
+#[cfg(feature = "alloc")]
+use crate::dataset::pipeline::ChunkBuffers;
 use crate::dataset::{Hdf5Dataset, StorageLayout};
+use crate::object_header::message_types;
 #[cfg(feature = "alloc")]
 use alloc::string::String;
 #[cfg(feature = "alloc")]
@@ -37,10 +45,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     }
     /// Read the full raw byte payload of a chunked dataset.
     ///
-    /// This helper is intended for end-to-end roundtrip verification of the
-    /// current writer path. It supports version-3 chunked layout with a
-    /// single-leaf raw-data chunk B-tree and version-4 chunked layout with
-    /// a fixed array or a B-tree v2 chunk index leaf.
+    /// The layout may have version 3, 4 or 5 and any chunk index of these
+    /// versions. A chunk without storage has the fill value of the dataset, or
+    /// zeros if it has none.
     #[cfg(feature = "alloc")]
     pub fn read_chunked_dataset_all_bytes(&self, object_header_address: u64) -> Result<Vec<u8>> {
         self.read_chunked_dataset_bytes(object_header_address, None)
@@ -53,128 +60,83 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         variable_element_size: Option<usize>,
     ) -> Result<Vec<u8>> {
         let header = reader::read_object_header(&self.source, object_header_address, &self.ctx)?;
-        let dataset = reader::read_dataset_metadata(&header, &self.ctx)?;
-
-        if dataset.layout != crate::dataset::StorageLayout::Chunked {
-            return Err(Error::InvalidFormat {
-                message: String::from("dataset is not chunked"),
-            });
-        }
-
-        let layout_msg =
-            reader::find_message(&header, crate::object_header::message_types::DATA_LAYOUT)
-                .ok_or_else(|| Error::InvalidFormat {
-                    message: String::from("dataset object header missing layout message"),
-                })?;
-        let layout = crate::dataset::layout::DataLayout::parse(&layout_msg.data, &self.ctx)?;
-
-        let chunk_dims_u32 = layout.chunk_dims.ok_or_else(|| Error::InvalidFormat {
-            message: String::from("chunked dataset missing chunk dimensions"),
-        })?;
-        let dataset_dims = dataset.shape.current_dims();
-        // Trim chunk_dims to the spatial rank (v4 layout may carry a trailing
-        // element-size dimension that must be excluded from spatial operations).
-        let chunk_dims: Vec<usize> = chunk_dims_u32
-            .iter()
-            .take(dataset_dims.len())
-            .map(|&d| d as usize)
-            .collect();
-
-        let element_size = dataset
-            .datatype
-            .element_size()
-            .or(variable_element_size)
-            .ok_or_else(|| Error::UnsupportedFeature {
-                feature: String::from("chunked full read requires fixed-size element datatype"),
-            })?;
-        let total_bytes = checked_dataset_byte_count(&self.ctx, &dataset.shape, element_size)?;
-        let mut out = self.ctx.budget.zeroed(
-            u64::try_from(total_bytes).map_err(|_| Error::Overflow)?,
-            "chunked dataset output",
-        )?;
-
-        let fill_value = reader::read_fill_value(&header);
-        let filter_ids = dataset.filters;
         let registry = consus_compression::DefaultCodecRegistry::new();
+        let plan = ChunkedRead::new(&header, &self.ctx, variable_element_size, &registry)?;
 
-        use crate::dataset::layout::chunk_index_type::{BTREE_V2, FIXED_ARRAY};
-        let grid =
-            super::chunk_grid::ChunkGrid::new(&self.ctx, &dataset_dims, &chunk_dims, element_size)?;
-        let entries = match (
-            layout.version,
-            layout.chunk_btree_address,
-            layout.chunk_index_type,
-            layout.chunk_index_address,
-        ) {
-            (3, Some(address), _, _) => {
-                self.read_v1_chunk_btree_leaf_entries(address, chunk_dims.len())?
-            }
-            (4, _, Some(FIXED_ARRAY), Some(address)) => {
-                self.read_v4_chunk_farray_entries(address, &grid)?
-            }
-            (4, _, Some(BTREE_V2), Some(address)) => {
-                self.read_v4_chunk_btree_entries(address, chunk_dims.len())?
-            }
-            _ => {
-                return Err(Error::UnsupportedFeature {
-                    feature: "unsupported chunk index".into(),
-                });
-            }
-        };
-        if dataset_dims.is_empty() && entries.len() != 1 {
-            return Err(Error::InvalidFormat {
-                message: "scalar requires exactly one chunk".into(),
-            });
+        let mut buffers = ChunkBuffers::default();
+        let mut index = plan.index()?;
+        while let Some(block) = index.next_block()? {
+            read_confirmed(&self.source, block.address, block.length, &mut buffers.data)?;
+            index.accept(&block, &buffers.data)?;
         }
-        // Serial reads need only one decoded chunk in memory at a time.
-        #[cfg(not(feature = "parallel-io"))]
-        for entry in &entries {
-            let task = grid.task(entry, layout.version)?;
-            let chunk = crate::dataset::chunk::read_chunk_raw(
-                &self.source,
-                &task.location,
-                task.uncompressed_size,
-                &filter_ids,
-                element_size,
-                &registry,
-                fill_value.as_deref(),
-            )?;
-            grid.read(&task.chunk_coord, &task.actual_chunk_dims, &chunk, &mut out)?;
-        }
+        let chunks = index.finish();
+
+        let mut out = plan.output(&chunks)?;
         #[cfg(feature = "parallel-io")]
-        {
-            let tasks = entries
-                .iter()
-                .map(|e| grid.task(e, layout.version))
-                .collect::<Result<Vec<_>>>()?;
-            let results = crate::dataset::parallel::execute_parallel(
-                &self.source,
-                tasks,
-                &filter_ids,
-                element_size,
-                &registry,
-                fill_value.as_deref(),
-            )?;
-            for result in results {
-                grid.read(
-                    &result.chunk_coord,
-                    &result.actual_chunk_dims,
-                    &result.data,
-                    &mut out,
-                )?;
+        if plan.is_filtered() {
+            self.read_chunks_in_parallel(&plan, &chunks.records, &mut out)?;
+            return Ok(out);
+        }
+        // Only one chunk is in memory at a time.
+        for chunk in &chunks.records {
+            if let Some(target) = plan.direct(chunk, &mut out)? {
+                self.source.read_at(chunk.address, target)?;
+            } else {
+                self.read_chunk(&plan, chunk, &mut buffers)?;
+                plan.copy(chunk, &buffers.data, &mut out)?;
             }
         }
         Ok(out)
+    }
+
+    /// Read and decode one chunk into `buffers.data`.
+    #[cfg(feature = "alloc")]
+    fn read_chunk(
+        &self,
+        plan: &ChunkedRead<'_>,
+        chunk: &ChunkRecord,
+        buffers: &mut ChunkBuffers,
+    ) -> Result<()> {
+        let size = plan.stored_size(chunk)?;
+        read_confirmed(&self.source, chunk.address, size, &mut buffers.data)?;
+        plan.decode(chunk, buffers)
+    }
+
+    /// Decode chunks on the Moirai thread pool, and then copy them in order.
+    ///
+    /// The regions of the chunks in the output are disjoint, but the borrow
+    /// checker cannot see that for an arbitrary rank, so the copies are serial.
+    #[cfg(feature = "parallel-io")]
+    fn read_chunks_in_parallel(
+        &self,
+        plan: &ChunkedRead<'_>,
+        chunks: &[ChunkRecord],
+        out: &mut [u8],
+    ) -> Result<()> {
+        use moirai::ParallelSlice;
+
+        let decoded: Vec<Result<Vec<u8>>> = chunks.par().map_collect(|chunk| {
+            let mut buffers = ChunkBuffers::default();
+            self.read_chunk(plan, chunk, &mut buffers)?;
+            Ok(buffers.data)
+        });
+        for (chunk, data) in chunks.iter().zip(decoded) {
+            plan.copy(chunk, &data?, out)?;
+        }
+        Ok(())
     }
 
     /// Read the full raw byte payload of a dataset, dispatching on its
     /// storage layout.
     ///
     /// This is the single layout-dispatch point shared by the high-level
-    /// format crates (HDMF, NWB): contiguous datasets are read directly from
-    /// their data address, chunked datasets delegate to
+    /// format crates (HDMF, NWB, netCDF): contiguous datasets are read directly
+    /// from their data address, chunked datasets delegate to
     /// [`Self::read_chunked_dataset_all_bytes`], and compact / virtual
     /// layouts fail closed with [`Error::UnsupportedFeature`].
+    ///
+    /// A dataset that was created and never written may have no storage. Its
+    /// elements have the fill value of the dataset, or are zero if it has none.
     ///
     /// For variable-length element types (`VariableString`, `VarLen`) the
     /// element size is unknown; `variable_element_size` supplies the on-disk
@@ -184,7 +146,8 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// ## Errors
     ///
     /// - [`Error::InvalidFormat`] — contiguous dataset has no data address.
-    /// - [`Error::UnsupportedFeature`] — compact or virtual layout.
+    /// - [`Error::UnsupportedFeature`] — compact or virtual layout, or raw data
+    ///   in external files.
     /// - Propagates HDF5 I/O and chunk-index errors.
     #[cfg(feature = "alloc")]
     pub fn read_dataset_raw(
@@ -215,7 +178,12 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
                     u64::try_from(n_bytes).map_err(|_| Error::Overflow)?,
                     "contiguous dataset output",
                 )?;
-                self.read_contiguous_dataset_bytes(data_addr, 0, &mut buf)?;
+                if self.ctx.is_undefined(data_addr) {
+                    let address = dataset.object_header_address;
+                    self.fill_unallocated(address, element_size, &mut buf)?;
+                } else {
+                    self.read_contiguous_dataset_bytes(data_addr, 0, &mut buf)?;
+                }
                 Ok(buf)
             }
             StorageLayout::Chunked => self
@@ -228,10 +196,61 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
             }),
         }
     }
+
+    /// Write the value of a contiguous dataset without storage over zeros.
+    #[cfg(feature = "alloc")]
+    fn fill_unallocated(
+        &self,
+        object_header_address: u64,
+        element_size: usize,
+        out: &mut [u8],
+    ) -> Result<()> {
+        let header = reader::read_object_header(&self.source, object_header_address, &self.ctx)?;
+        // Without a data address, the data may be in other files.
+        if reader::find_message(&header, message_types::EXTERNAL_FILES).is_some() {
+            return Err(Error::UnsupportedFeature {
+                feature: String::from("dataset with raw data in external files"),
+            });
+        }
+        // A null dataspace has no elements, where its shape says one.
+        if reader::find_message(&header, message_types::DATASPACE)
+            .is_some_and(|space| matches!(space.data.as_slice(), [2, _, _, 2, ..]))
+        {
+            return Err(Error::UnsupportedFeature {
+                feature: String::from("dataset with a null dataspace"),
+            });
+        }
+        let value = reader::unallocated_value(&header);
+        fill_elements(out, value.as_deref(), element_size)
+    }
+
     /// Read raw bytes at a file address, which counts from the superblock.
     ///
     /// Low-level utility for format parsing code.
     pub fn read_bytes(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         self.source.read_at(offset, buf)
     }
+}
+
+/// Read `length` bytes into `buffer`, replacing its content and reusing its
+/// allocation.
+///
+/// `length` comes from the file and is within the byte budget. A buffer grows
+/// past [`UNCONFIRMED_BYTES`](super::chunked_read::UNCONFIRMED_BYTES) only when
+/// the source has that many bytes.
+#[cfg(feature = "alloc")]
+fn read_confirmed<R: ReadAt>(
+    source: &R,
+    address: u64,
+    length: usize,
+    buffer: &mut Vec<u8>,
+) -> Result<()> {
+    if needs_confirmation(length, buffer) {
+        let last = address
+            .checked_add(length as u64 - 1)
+            .ok_or(Error::Overflow)?;
+        source.read_at(last, &mut [0])?;
+    }
+    resize(buffer, length)?;
+    source.read_at(address, buffer)
 }
