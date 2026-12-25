@@ -9,7 +9,10 @@ use alloc::{string::String, vec, vec::Vec};
 
 use super::element::{decode_i32_vec, normalize_endian};
 use super::numeric::normalize_payload;
-use super::tag::{MiType, read_element_bytes, read_subelement_bytes, read_tag};
+use super::tag::{
+    MiType, element_slice, read_element_bytes, read_subelement_bytes, read_tag, subelement_slice,
+};
+use crate::endian::{byte_order, decode_vec};
 use crate::error::MatError;
 use crate::model::{
     MatArray, MatCellArray, MatCharArray, MatLogicalArray, MatNumericArray, MatNumericClass,
@@ -162,28 +165,26 @@ fn parse_matrix_depth(
             }
         }
         MX_CHAR_CLASS => {
-            let (cmi, cb): (MiType, Vec<u8>) =
-                read_subelement_bytes(payload, &mut pos, big_endian)?;
-            let data = match cmi {
+            let (stored, bytes) = subelement_slice(payload, &mut pos, big_endian)?;
+            MatArray::Char(match stored {
                 MiType::Uint16 | MiType::Utf16 => {
-                    let norm = normalize_endian(cb, 2, big_endian);
-                    norm.chunks_exact(2)
-                        .map(|b| {
-                            char::from_u32(u16::from_le_bytes([b[0], b[1]]) as u32)
-                                .unwrap_or(char::REPLACEMENT_CHARACTER)
-                        })
-                        .collect::<String>()
+                    let units = decode_vec(bytes, byte_order(big_endian), |unit: u16| unit)
+                        .ok_or_else(|| {
+                            MatError::InvalidFormat(String::from(
+                                "mxCHAR_CLASS: UTF-16 data length is not a multiple of 2",
+                            ))
+                        })?;
+                    MatCharArray::new(shape, units)?
                 }
                 MiType::Utf8 | MiType::Int8 | MiType::Uint8 => {
-                    String::from_utf8_lossy(&cb).into_owned()
+                    MatCharArray::from_utf8_lossy(shape, bytes)?
                 }
                 _ => {
                     return Err(MatError::InvalidFormat(String::from(
                         "mxCHAR_CLASS: unexpected char data element type",
                     )));
                 }
-            };
-            MatArray::Char(MatCharArray::new(shape, data)?)
+            })
         }
         MX_SPARSE_CLASS => {
             let nrows = shape.first().copied().unwrap_or(0);
@@ -244,9 +245,9 @@ fn parse_matrix_depth(
                         "mxCELL_CLASS: expected miMATRIX",
                     )));
                 }
-                let cp = read_element_bytes(payload, &mut pos, &ctag)?;
+                let cp = element_slice(payload, &mut pos, &ctag)?;
                 let next_depth = budget.descend(depth, "mat v5 cell-array nesting")?;
-                let arr = match parse_matrix_depth(&cp, big_endian, next_depth, budget, None)? {
+                let arr = match parse_matrix_depth(cp, big_endian, next_depth, budget, None)? {
                     Some((_, a)) => a,
                     None => MatArray::Numeric(MatNumericArray {
                         class: MatNumericClass::Double,

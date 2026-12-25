@@ -10,7 +10,7 @@ use crate::model::MatArray;
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec::Vec};
 use header::V5FileHeader;
-use tag::{MiType, read_element_bytes, read_tag};
+use tag::{MiType, element_slice, read_tag};
 /// Decode all top-level variables in file order.
 #[cfg(feature = "alloc")]
 pub fn read_mat_v5(data: &[u8]) -> Result<Vec<(String, MatArray)>, MatError> {
@@ -57,8 +57,8 @@ fn visit_matrices<T>(
         let tag = read_tag(data, &mut pos, big_endian)?;
         match tag.mi_type {
             MiType::Matrix if tag.nbytes != 0 => {
-                let payload = read_element_bytes(data, &mut pos, &tag)?;
-                if let Some(value) = visit(&payload, big_endian)? {
+                let payload = element_slice(data, &mut pos, &tag)?;
+                if let Some(value) = visit(payload, big_endian)? {
                     return Ok(Some(value));
                 }
             }
@@ -75,9 +75,8 @@ fn visit_matrices<T>(
                         )));
                     }
                     if inner_tag.nbytes != 0 {
-                        let payload =
-                            read_element_bytes(&decompressed, &mut inner_pos, &inner_tag)?;
-                        if let Some(value) = visit(&payload, big_endian)? {
+                        let payload = element_slice(&decompressed, &mut inner_pos, &inner_tag)?;
+                        if let Some(value) = visit(payload, big_endian)? {
                             return Ok(Some(value));
                         }
                     }
@@ -91,7 +90,7 @@ fn visit_matrices<T>(
                 }
             }
             _ if tag.nbytes != 0 => {
-                read_element_bytes(data, &mut pos, &tag)?;
+                element_slice(data, &mut pos, &tag)?;
             }
             _ => {}
         }

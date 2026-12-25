@@ -1,4 +1,5 @@
 //! MAT v5 read tests -- value-semantic coverage for all supported array classes.
+use consus_core::test_support::assert_rejects;
 use consus_mat::{MatArray, MatNumericClass, MatVersion, loadmat_bytes};
 
 fn u32le(buf: &mut Vec<u8>, v: u32) {
@@ -157,7 +158,7 @@ fn v5_char_array_roundtrip() {
     let (name, arr) = &mat.variables[0];
     assert_eq!(name, "s");
     if let MatArray::Char(ca) = arr {
-        assert_eq!(ca.data, "hello");
+        assert_eq!(ca.to_string_lossy(), "hello");
         assert_eq!(ca.shape, vec![1, 5]);
     } else {
         panic!("expected Char, got {:?}", arr);
@@ -353,6 +354,36 @@ fn v5_sparse_nzmax_mismatch_returns_error() {
     assert!(
         loadmat_bytes(&file).is_err(),
         "nzmax mismatch must return Err"
+    );
+}
+
+/// UTF-16 of U+1F600 is D83D DE00 (RFC 2781 section 2.1), which MATLAB counts
+/// as two characters. The Level 5 format has three encodings of it.
+#[test]
+fn v5_char_array_keeps_surrogate_pairs() {
+    let pair = [0x3D, 0xD8, 0x00, 0xDE];
+    for data in [
+        element(4, &pair),
+        element(17, &pair),
+        element(16, "\u{1F600}".as_bytes()),
+    ] {
+        let payload = matrix_payload(4, 0, 0, &[1, 2], b"ch", &[data]);
+        let file = loadmat_bytes(&v5_file(&[matrix_element(payload)])).expect("char array");
+        let MatArray::Char(array) = &file.variables[0].1 else {
+            panic!("expected Char, got {:?}", file.variables[0].1);
+        };
+        assert_eq!(array.shape, [1, 2]);
+        assert_eq!(array.data, [0xD83D, 0xDE00]);
+        assert_eq!(array.to_string_lossy(), "\u{1F600}");
+    }
+}
+
+#[test]
+fn v5_utf16_data_with_half_a_unit_returns_an_error() {
+    let payload = matrix_payload(4, 0, 0, &[1, 1], b"ch", &[element(4, &[0x41, 0, 0x42])]);
+    assert_rejects(
+        &loadmat_bytes(&v5_file(&[matrix_element(payload)])),
+        "invalid MAT format: mxCHAR_CLASS: UTF-16 data length is not a multiple of 2",
     );
 }
 

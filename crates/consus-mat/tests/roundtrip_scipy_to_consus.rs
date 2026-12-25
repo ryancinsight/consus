@@ -248,7 +248,7 @@ fn scipy_v5_char_array_parsed_by_consus_mat() {
     };
     // MATLAB char row vector of length 5: shape [1, 5].
     assert_eq!(ca.shape, vec![1usize, 5], "shape mismatch");
-    assert_eq!(ca.data, "HELLO", "char data mismatch");
+    assert_eq!(ca.to_string_lossy(), "HELLO", "char data mismatch");
 }
 
 /// scipy.io.savemat writes a MATLAB logical array `logi = [T,F,T,F]`.

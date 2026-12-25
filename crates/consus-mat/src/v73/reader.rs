@@ -3,13 +3,14 @@
 pub use imp::read_mat_v73;
 #[cfg(feature = "v73")]
 mod imp {
+    use crate::endian::decode_vec;
     use crate::error::MatError;
     use crate::model::{
         MatArray, MatCellArray, MatCharArray, MatLogicalArray, MatNumericArray, MatNumericClass,
         MatStructArray,
     };
     use alloc::{format, string::String, vec, vec::Vec};
-    use consus_core::{AttributeValue, ByteOrder, Datatype, NodeType};
+    use consus_core::{AttributeValue, Datatype, NodeType};
     use consus_hdf5::dataset::StorageLayout;
     use consus_hdf5::file::Hdf5File;
     use consus_io::{ReadAt, SliceReader};
@@ -154,36 +155,31 @@ mod imp {
             _ => None,
         }
     }
-    fn decode_char_data(raw: &[u8], datatype: &Datatype) -> Result<String, MatError> {
+    fn decode_char_data(
+        raw: &[u8],
+        datatype: &Datatype,
+        shape: Vec<usize>,
+    ) -> Result<MatCharArray, MatError> {
         match datatype {
             Datatype::Integer {
                 bits,
                 byte_order,
                 signed: false,
             } if bits.get() == 16 => {
-                let mut chars = String::new();
-                for chunk in raw.chunks_exact(2) {
-                    let code_unit = match byte_order {
-                        ByteOrder::LittleEndian => u16::from_le_bytes([chunk[0], chunk[1]]),
-                        ByteOrder::BigEndian => u16::from_be_bytes([chunk[0], chunk[1]]),
-                    };
-                    chars.push(
-                        char::from_u32(code_unit as u32).unwrap_or(char::REPLACEMENT_CHARACTER),
-                    );
-                }
-                if !raw.len().is_multiple_of(2) {
-                    return Err(MatError::InvalidFormat(String::from(
+                let units = decode_vec(raw, *byte_order, |unit: u16| unit).ok_or_else(|| {
+                    MatError::InvalidFormat(String::from(
                         "v7.3 char dataset byte length is not a multiple of 2",
-                    )));
-                }
-                Ok(chars)
+                    ))
+                })?;
+                MatCharArray::new(shape, units)
             }
             Datatype::FixedString { .. } | Datatype::VariableString { .. } => {
-                String::from_utf8(raw.to_vec()).map_err(|_| {
+                let text = core::str::from_utf8(raw).map_err(|_| {
                     MatError::InvalidFormat(String::from(
                         "v7.3 char dataset contains invalid UTF-8 string data",
                     ))
-                })
+                })?;
+                MatCharArray::from_utf8_lossy(shape, text.as_bytes())
             }
             other => Err(MatError::UnsupportedFeature(format!(
                 "v7.3 char dataset datatype is unsupported: {other:?}"
@@ -205,8 +201,7 @@ mod imp {
             }
             "char" => {
                 let raw = raw_bytes(file, addr)?;
-                let s = decode_char_data(&raw, &ds.datatype)?;
-                Ok(MatArray::Char(MatCharArray::new(shape, s)?))
+                Ok(MatArray::Char(decode_char_data(&raw, &ds.datatype, shape)?))
             }
             "sparse" => Err(MatError::UnsupportedFeature(String::from(
                 "v7.3 sparse datasets are not supported",
