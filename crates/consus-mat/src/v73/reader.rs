@@ -10,7 +10,7 @@ mod imp {
         MatStructArray,
     };
     use alloc::{format, string::String, vec, vec::Vec};
-    use consus_core::{AttributeValue, Datatype, NodeType};
+    use consus_core::{AttributeValue, Datatype, NodeType, ParseBudget};
     use consus_hdf5::dataset::{Hdf5Dataset, StorageLayout};
     use consus_hdf5::file::Hdf5File;
     use consus_io::{ReadAt, SliceReader};
@@ -202,6 +202,7 @@ mod imp {
         raw: &[u8],
         datatype: &Datatype,
         shape: Vec<usize>,
+        budget: &ParseBudget,
     ) -> Result<MatCharArray, MatError> {
         match datatype {
             Datatype::Integer {
@@ -222,7 +223,7 @@ mod imp {
                         "v7.3 char dataset contains invalid UTF-8 string data",
                     ))
                 })?;
-                MatCharArray::from_utf8_lossy(shape, text.as_bytes())
+                MatCharArray::from_utf8_lossy(shape, text.as_bytes(), budget)
             }
             other => Err(MatError::UnsupportedFeature(format!(
                 "v7.3 char dataset datatype is unsupported: {other:?}"
@@ -251,7 +252,9 @@ mod imp {
             }
             "char" => {
                 let raw = raw_bytes(file, &ds, numel)?;
-                Ok(MatArray::Char(decode_char_data(&raw, &ds.datatype, shape)?))
+                let budget = &file.context().budget;
+                let array = decode_char_data(&raw, &ds.datatype, shape, budget)?;
+                Ok(MatArray::Char(array))
             }
             "sparse" => Err(MatError::UnsupportedFeature(String::from(
                 "v7.3 sparse datasets are not supported",

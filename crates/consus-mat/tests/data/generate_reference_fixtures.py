@@ -106,7 +106,12 @@ def main():
     )
     scipy.io.savemat(
         here / "text_v5.mat",
-        {"smile": "a\U0001f600", "rows": np.array(["\U0001f600a", "bc"]), "bmp": "h\u00e9\u4e2d"},
+        {
+            "smile": "a\U0001f600",
+            "rows": np.array(["\U0001f600a", "bc"]),
+            "pages": np.array([["\U0001f600a", "bc"], ["d\U0001f601", "\U0001f602f"]]),
+            "bmp": "h\u00e9\u4e2d",
+        },
     )
     write_v73(here / "user_block_v73.mat", supported_arrays)
     write_v73(here / "empty_v73.mat", empty_array)

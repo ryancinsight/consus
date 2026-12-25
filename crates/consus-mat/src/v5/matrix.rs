@@ -170,7 +170,7 @@ fn parse_matrix_depth(
                     MatCharArray::new(shape, units)?
                 }
                 MiType::Utf8 | MiType::Int8 | MiType::Uint8 => {
-                    MatCharArray::from_utf8_lossy(shape, bytes)?
+                    MatCharArray::from_utf8_lossy(shape, bytes, budget)?
                 }
                 _ => {
                     return Err(MatError::InvalidFormat(String::from(

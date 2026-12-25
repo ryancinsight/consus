@@ -163,11 +163,36 @@ fn v5_text_outside_the_basic_multilingual_plane_loads() {
     assert_eq!(rows.shape, [2, 3]);
     assert_eq!(rows.row_to_string_lossy(0).as_deref(), Some("\u{1F600}a"));
     assert_eq!(rows.row_to_string_lossy(1).as_deref(), Some("bc "));
-    assert_eq!(rows.to_string_lossy(), "\u{1F600}bca ");
+    // scipy's characters in column-major order, then the padding of row 1.
+    assert_eq!(rows.to_string_lossy(), "\u{1F600}bac ");
 
     let bmp = text(variable(&variables, "bmp"));
     assert_eq!(bmp.shape, [1, 3]);
     assert_eq!(bmp.to_string_lossy(), "h\u{E9}\u{4E2D}");
+}
+
+/// `[['😀a', 'bc'], ['d😁', '😂f']]`: scipy writes a 2x2x2 array of characters,
+/// whose strings run along the last dimension.
+#[test]
+fn v5_text_in_a_three_dimensional_array_keeps_its_pairs() {
+    let variables = load(TEXT_V5, MatVersion::V5);
+    let pages = text(variable(&variables, "pages"));
+    assert_eq!(pages.shape, [2, 2, 3]);
+    let element = |index: [usize; 3]| pages.data[index[0] + 2 * index[1] + 4 * index[2]];
+    let string = |row, column| {
+        let units: Vec<u16> = (0..3).map(|at| element([row, column, at])).collect();
+        String::from_utf16(&units).expect("whole pairs")
+    };
+    assert_eq!(string(0, 0), "\u{1F600}a");
+    assert_eq!(string(1, 0), "d\u{1F601}");
+    assert_eq!(string(0, 1), "bc ");
+    assert_eq!(string(1, 1), "\u{1F602}f");
+    // numpy: ''.join(chars.flatten(order='F')) of scipy's array, then the padding.
+    assert_eq!(pages.to_string_lossy(), "\u{1F600}db\u{1F602}a\u{1F601}cf ");
+    assert_eq!(
+        pages.row_to_string_lossy(0).as_deref(),
+        Some("\u{1F600}bac ")
+    );
 }
 
 #[cfg(all(feature = "v73", feature = "compress"))]
