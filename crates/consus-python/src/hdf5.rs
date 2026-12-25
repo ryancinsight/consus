@@ -157,6 +157,10 @@ impl PyHdf5File {
                     let data_address = ds.data_address.ok_or_else(|| {
                         PyRuntimeError::new_err("contiguous dataset has no data address")
                     })?;
+                    if data_address == consus_hdf5::constants::UNDEFINED_ADDRESS {
+                        // Never written, so without storage: the fill value.
+                        return file.read_dataset_raw(&ds, None).map_err(from_consus);
+                    }
                     let mut buf = vec![0u8; total];
                     file.read_contiguous_dataset_bytes(data_address, 0, &mut buf)
                         .map_err(from_consus)?;
