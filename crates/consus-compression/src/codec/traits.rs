@@ -62,6 +62,27 @@ pub trait Codec: Send + Sync {
     /// codec or cannot be allocated.
     #[cfg(feature = "alloc")]
     fn decompress(&self, input: &[u8], expected_size: usize) -> Result<Vec<u8>>;
+
+    /// Decompress `input` into `output`, replacing its content.
+    ///
+    /// The result and `expected_size` are those of
+    /// [`decompress`](Self::decompress). A codec that overrides this reuses the
+    /// allocation of `output`, for a caller that decodes many streams in turn.
+    /// The content of `output` is unspecified after an error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`decompress`](Self::decompress).
+    #[cfg(feature = "alloc")]
+    fn decompress_into(
+        &self,
+        input: &[u8],
+        expected_size: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<()> {
+        *output = self.decompress(input, expected_size)?;
+        Ok(())
+    }
 }
 
 /// Identifies a codec by either its HDF5 filter ID or a string name.

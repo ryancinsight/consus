@@ -13,7 +13,9 @@
 
 use alloc::vec::Vec;
 
-use super::flate::{PRODUCIBLE_ONLY, ZlibFraming, flate2_decompress, zlib_compress};
+use super::flate::{
+    PRODUCIBLE_ONLY, ZlibFraming, flate2_decompress, zlib_compress, zlib_decompress_into,
+};
 use super::traits::{Codec, CompressionLevel};
 use consus_core::Result;
 
@@ -40,6 +42,15 @@ impl Codec for DeflateCodec {
 
     fn decompress(&self, input: &[u8], expected_size: usize) -> Result<Vec<u8>> {
         flate2_decompress::<ZlibFraming>(input, expected_size, &PRODUCIBLE_ONLY)
+    }
+
+    fn decompress_into(
+        &self,
+        input: &[u8],
+        expected_size: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<()> {
+        zlib_decompress_into(input, expected_size, output)
     }
 }
 
@@ -83,5 +94,46 @@ mod tests {
             .expect("a hostile declaration is a hint and must not refuse the stream");
         assert_eq!(decoded, vec![7u8; 8192]);
         assert!(decoded.capacity() <= compressed.len() * MAX_DEFLATE_EXPANSION);
+    }
+
+    /// `decompress_into` gives the result of `decompress`, or its error, for an
+    /// exact, short, long and hostile declaration, and keeps the allocation.
+    #[test]
+    fn decompress_into_equals_decompress() {
+        let input: Vec<u8> = (0u8..=255).cycle().take(5000).collect();
+        let stream = DeflateCodec
+            .compress(&input, CompressionLevel(6))
+            .expect("compress");
+        let mut output = Vec::new();
+        for declared in [5000, 0, 1, 4999, 5001, 9000, usize::MAX] {
+            output.clear();
+            output.extend_from_slice(b"content of an earlier chunk");
+            DeflateCodec
+                .decompress_into(&stream, declared, &mut output)
+                .expect("decode");
+            assert_eq!(output, input, "declared {declared}");
+        }
+
+        let mut reused = Vec::with_capacity(5000);
+        let allocation = reused.as_ptr();
+        for _ in 0..3 {
+            DeflateCodec
+                .decompress_into(&stream, 5000, &mut reused)
+                .expect("decode");
+            assert_eq!(reused, input);
+            assert_eq!(reused.as_ptr(), allocation, "reallocated");
+        }
+
+        let mut broken = stream.clone();
+        *broken.last_mut().expect("trailer") ^= 1;
+        for bad in [&broken[..], &stream[..stream.len() - 5], &[][..], &[0x78]] {
+            let error = DeflateCodec
+                .decompress_into(bad, 5000, &mut output)
+                .expect_err("malformed stream");
+            assert!(
+                matches!(error, consus_core::Error::CompressionError { .. }),
+                "got {error:?}"
+            );
+        }
     }
 }

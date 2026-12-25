@@ -161,6 +161,41 @@ pub fn flate2_decompress<F: FlateFraming>(
         })
 }
 
+/// Decompress one zlib stream (RFC 1950) into `output`, replacing its content.
+///
+/// The result is that of [`flate2_decompress`] without a budget. A stream of
+/// exactly `expected_size` bytes, or fewer, decodes in one step straight into
+/// `output`, which keeps its allocation. Any other stream, and any error, goes
+/// through [`flate2_decompress`]. `output` grows by at most
+/// [`MAX_DEFLATE_EXPANSION`] bytes per byte of `input`, whatever is declared.
+///
+/// # Errors
+///
+/// Those of [`flate2_decompress`].
+pub fn zlib_decompress_into(
+    input: &[u8],
+    expected_size: usize,
+    output: &mut Vec<u8>,
+) -> Result<()> {
+    let declared = expected_size.min(producible(input.len()));
+    if output
+        .try_reserve(declared.saturating_sub(output.len()))
+        .is_ok()
+    {
+        output.resize(declared, 0);
+        let mut stream = flate2::Decompress::new(true);
+        let status = stream.decompress(input, output, flate2::FlushDecompress::Finish);
+        if matches!(status, Ok(flate2::Status::StreamEnd))
+            && let Ok(length) = usize::try_from(stream.total_out())
+        {
+            output.truncate(length);
+            return Ok(());
+        }
+    }
+    *output = flate2_decompress::<ZlibFraming>(input, expected_size, &PRODUCIBLE_ONLY)?;
+    Ok(())
+}
+
 /// Compress `input` into one zlib stream (RFC 1950).
 ///
 /// `level` is clamped to `[0, 9]`. The stream is `CMF FLG <DEFLATE> ADLER32`

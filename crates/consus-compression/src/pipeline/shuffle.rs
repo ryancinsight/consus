@@ -54,7 +54,6 @@
 //!
 //! Therefore `σ⁻¹(σ(k)) = i · T + j = k`. □
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use consus_core::{Error, Result};
@@ -99,36 +98,90 @@ impl ShuffleFilter {
         self.typesize
     }
 
-    /// Forward shuffle: group bytes by byte-position across elements.
+    /// Apply the filter into `output`, replacing its content and reusing its
+    /// allocation. The result is that of [`Filter::apply`].
     ///
-    /// For `N` elements of `T` bytes each:
-    ///   `output[j * N + i] = input[i * T + j]`
-    fn shuffle(&self, data: &[u8]) -> Vec<u8> {
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidFormat`] if `data.len()` is not divisible
+    /// by the configured `typesize`.
+    pub fn apply_into(
+        &self,
+        direction: FilterDirection,
+        data: &[u8],
+        output: &mut Vec<u8>,
+    ) -> Result<()> {
         let t = self.typesize;
-        let n = data.len() / t;
-        let mut output = vec![0u8; data.len()];
-        for i in 0..n {
-            for j in 0..t {
-                output[j * n + i] = data[i * t + j];
-            }
+        if !data.len().is_multiple_of(t) {
+            return Err(Error::InvalidFormat {
+                message: alloc::format!(
+                    "shuffle: data length {} is not divisible by typesize {}",
+                    data.len(),
+                    t,
+                ),
+            });
         }
-        output
+        if t == 1 || data.is_empty() {
+            output.clear();
+            output.extend_from_slice(data);
+            return Ok(());
+        }
+        output.resize(data.len(), 0);
+        // One kernel for each common width: a constant width lets the compiler
+        // unroll the inner loop and drop its bounds checks.
+        match (direction, t) {
+            (FilterDirection::Forward, 2) => shuffle_fixed::<2>(data, output),
+            (FilterDirection::Forward, 4) => shuffle_fixed::<4>(data, output),
+            (FilterDirection::Forward, 8) => shuffle_fixed::<8>(data, output),
+            (FilterDirection::Forward, 16) => shuffle_fixed::<16>(data, output),
+            (FilterDirection::Forward, _) => shuffle_any(t, data, output),
+            (FilterDirection::Reverse, 2) => unshuffle_fixed::<2>(data, output),
+            (FilterDirection::Reverse, 4) => unshuffle_fixed::<4>(data, output),
+            (FilterDirection::Reverse, 8) => unshuffle_fixed::<8>(data, output),
+            (FilterDirection::Reverse, 16) => unshuffle_fixed::<16>(data, output),
+            (FilterDirection::Reverse, _) => unshuffle_any(t, data, output),
+        }
+        Ok(())
     }
+}
 
-    /// Reverse shuffle: reconstruct original interleaved byte layout.
-    ///
-    /// For `N` elements of `T` bytes each:
-    ///   `output[i * T + j] = input[j * N + i]`
-    fn unshuffle(&self, data: &[u8]) -> Vec<u8> {
-        let t = self.typesize;
-        let n = data.len() / t;
-        let mut output = vec![0u8; data.len()];
-        for i in 0..n {
-            for j in 0..t {
-                output[i * t + j] = data[j * n + i];
-            }
+/// `output[j * n + i] = data[i * T + j]` for `n` elements of `T` bytes.
+fn shuffle_fixed<const T: usize>(data: &[u8], output: &mut [u8]) {
+    let elements = data.as_chunks::<T>().0;
+    for (j, plane) in output.chunks_exact_mut(elements.len()).enumerate().take(T) {
+        for (byte, element) in plane.iter_mut().zip(elements) {
+            *byte = element[j];
         }
-        output
+    }
+}
+
+/// `output[i * T + j] = data[j * n + i]` for `n` elements of `T` bytes.
+fn unshuffle_fixed<const T: usize>(data: &[u8], output: &mut [u8]) {
+    let elements = output.as_chunks_mut::<T>().0;
+    let n = elements.len();
+    let planes: [&[u8]; T] = core::array::from_fn(|j| &data[j * n..][..n]);
+    for (i, element) in elements.iter_mut().enumerate() {
+        *element = core::array::from_fn(|j| planes[j][i]);
+    }
+}
+
+/// [`shuffle_fixed`] for a width that has no kernel of its own.
+fn shuffle_any(t: usize, data: &[u8], output: &mut [u8]) {
+    let n = data.len() / t;
+    for (j, plane) in output.chunks_exact_mut(n).enumerate() {
+        for (byte, element) in plane.iter_mut().zip(data.chunks_exact(t)) {
+            *byte = element[j];
+        }
+    }
+}
+
+/// [`unshuffle_fixed`] for a width that has no kernel of its own.
+fn unshuffle_any(t: usize, data: &[u8], output: &mut [u8]) {
+    let n = data.len() / t;
+    for (j, plane) in data.chunks_exact(n).enumerate() {
+        for (byte, element) in plane.iter().zip(output.chunks_exact_mut(t)) {
+            element[j] = *byte;
+        }
     }
 }
 
@@ -144,32 +197,9 @@ impl Filter for ShuffleFilter {
     /// Returns [`Error::InvalidFormat`] if `data.len()` is not divisible
     /// by the configured `typesize`.
     fn apply(&self, direction: FilterDirection, data: &[u8]) -> Result<Vec<u8>> {
-        let t = self.typesize;
-
-        if !data.len().is_multiple_of(t) {
-            return Err(Error::InvalidFormat {
-                message: alloc::format!(
-                    "shuffle: data length {} is not divisible by typesize {}",
-                    data.len(),
-                    t,
-                ),
-            });
-        }
-
-        // typesize == 1: every element is a single byte; shuffle is identity.
-        if t == 1 {
-            return Ok(data.to_vec());
-        }
-
-        // Empty data is trivially valid.
-        if data.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        match direction {
-            FilterDirection::Forward => Ok(self.shuffle(data)),
-            FilterDirection::Reverse => Ok(self.unshuffle(data)),
-        }
+        let mut output = Vec::new();
+        self.apply_into(direction, data, &mut output)?;
+        Ok(output)
     }
 }
 
@@ -361,5 +391,33 @@ mod tests {
             shuffled, expected,
             "shuffled bytes must match analytical permutation for typesize=2"
         );
+    }
+
+    /// Every kernel against the definition in the module documentation, with
+    /// content left in the output buffer.
+    #[test]
+    fn kernels_follow_the_permutation() {
+        for t in 1..=17usize {
+            for n in [1usize, 2, 15, 16, 17, 33] {
+                let data: Vec<u8> = (0..n * t).map(|k| (k * 7 % 251) as u8).collect();
+                let mut expected = data.clone();
+                for i in 0..n {
+                    for j in 0..t {
+                        expected[j * n + i] = data[i * t + j];
+                    }
+                }
+                let filter = ShuffleFilter::new(t);
+                let mut shuffled = alloc::vec![0xAA; 5];
+                filter
+                    .apply_into(FilterDirection::Forward, &data, &mut shuffled)
+                    .expect("whole elements");
+                assert_eq!(shuffled, expected, "width {t}, {n} elements");
+                let mut restored = alloc::vec![0x55; 1000];
+                filter
+                    .apply_into(FilterDirection::Reverse, &shuffled, &mut restored)
+                    .expect("whole elements");
+                assert_eq!(restored, data, "width {t}, {n} elements");
+            }
+        }
     }
 }
