@@ -7,7 +7,7 @@
 
 use consus_core::Error;
 use consus_io::ReadAt;
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Write};
 
 /// Numbers in the file, each 8 bytes and equal to its position.
 const COUNT: u64 = 1 << 16;
@@ -68,10 +68,14 @@ fn a_read_past_the_end_is_an_error() {
             "{position}: {result:?}"
         );
     }
-    assert!(matches!(
-        file.read_at(u64::MAX - 4, &mut buffer),
-        Err(Error::Io(_))
-    ));
+    // Windows takes the offset as an `i64`, where -2 is the cursor of the file.
+    for position in [1 << 63, u64::MAX - 4, u64::MAX - 1, u64::MAX] {
+        let result = file.read_at(position, &mut buffer);
+        assert!(
+            matches!(result, Err(Error::Io(_))),
+            "{position}: {result:?}"
+        );
+    }
     file.read_at(end + 1, &mut []).expect("no bytes");
 }
 
@@ -80,6 +84,8 @@ fn a_read_past_the_end_is_an_error() {
 #[cfg(unix)]
 #[test]
 fn a_read_leaves_the_cursor() {
+    use std::io::{Read, Seek, SeekFrom};
+
     let mut file = numbered();
     file.seek(SeekFrom::Start(80)).expect("seek");
     file.read_at(8 * 1000, &mut [0; 24]).expect("read");

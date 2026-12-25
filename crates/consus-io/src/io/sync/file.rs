@@ -53,12 +53,18 @@ fn read_exact_at(file: &File, pos: u64, buf: &mut [u8]) -> std::io::Result<()> {
 
 /// Fill `buf` from `pos`. One call may return fewer bytes than asked for, and 0
 /// at the end of the file.
+///
+/// Windows takes the offset as an `i64` and gives negative values meanings of
+/// their own: -2 is the cursor. No file reaches past `i64::MAX`.
 #[cfg(windows)]
 fn read_exact_at(file: &File, mut pos: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
     use std::io::ErrorKind;
     use std::os::windows::fs::FileExt;
 
     while !buf.is_empty() {
+        if i64::try_from(pos).is_err() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         match file.seek_read(buf, pos) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(read) => {
