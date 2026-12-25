@@ -203,84 +203,49 @@ mod fletcher32 {
         );
     }
 
-    /// Single 16-bit LE word [0x01, 0x02] → word = 0x0201.
+    /// Values that libhdf5 2.0.0 stored, read back from `h5py` 3.16:
     ///
-    /// s1 = 0x0201, s2 = 0x0201.
-    /// Result = 0x0201_0201.
-    #[test]
-    fn single_word() {
-        let result = Fletcher32::compute(&[0x01, 0x02]);
-        assert_eq!(
-            result, 0x0201_0201,
-            "Fletcher-32 of [0x01, 0x02] must be 0x02010201"
-        );
-    }
-
-    /// Two 16-bit LE words.
+    /// ```python
+    /// a = np.frombuffer(data, 'u1')
+    /// d = f.create_dataset('d', data=a, chunks=a.shape, fletcher32=True)
+    /// int.from_bytes(d.id.read_direct_chunk((0,))[1][-4:], 'little')
+    /// ```
     ///
-    /// Word 0: 0x0201 → s1 = 0x0201, s2 = 0x0201.
-    /// Word 1: 0x0403 → s1 = 0x0201 + 0x0403 = 0x0604,
-    ///          s2 = 0x0201 + 0x0604 = 0x0805.
-    /// Result = 0x0805_0604.
+    /// They replace values computed from little-endian words modulo 65535,
+    /// which libhdf5 does not produce.
     #[test]
-    fn two_words() {
-        let result = Fletcher32::compute(&[0x01, 0x02, 0x03, 0x04]);
-        assert_eq!(
-            result, 0x0805_0604,
-            "Fletcher-32 of two words must be 0x08050604"
-        );
-    }
-
-    /// Odd-length input: trailing byte padded with 0x00.
-    ///
-    /// [0x01, 0x02, 0x03]:
-    /// Word 0: LE(0x01, 0x02) = 0x0201 → s1 = 0x0201, s2 = 0x0201.
-    /// Word 1: pad(0x03, 0x00) = 0x0003 → s1 = 0x0201 + 0x0003 = 0x0204,
-    ///          s2 = 0x0201 + 0x0204 = 0x0405.
-    /// Result = 0x0405_0204.
-    #[test]
-    fn odd_length_input() {
-        let result = Fletcher32::compute(&[0x01, 0x02, 0x03]);
-        assert_eq!(
-            result, 0x0405_0204,
-            "Fletcher-32 with odd-length input must handle padding"
-        );
-    }
-
-    /// Single byte padded to 16-bit word.
-    ///
-    /// [0xFF] → word = 0x00FF.
-    /// s1 = 0xFF = 255, s2 = 255.
-    /// Result = 0x00FF_00FF.
-    #[test]
-    fn single_byte_padded() {
-        let result = Fletcher32::compute(&[0xFF]);
-        assert_eq!(
-            result, 0x00FF_00FF,
-            "Fletcher-32 of [0xFF] must be 0x00FF00FF"
-        );
-    }
-
-    /// Modular reduction: sums wrap modulo 65535.
-    ///
-    /// Two words of value 0xFFFE (= 65534).
-    /// After word 0: s1 = 65534, s2 = 65534.
-    /// After word 1: s1 = (65534 + 65534) % 65535 = 65533,
-    ///               s2 = (65534 + 65533) % 65535 = 65532.
-    /// Result = (65532 << 16) | 65533.
-    #[test]
-    fn modular_reduction() {
-        let data = [0xFE, 0xFF, 0xFE, 0xFF]; // Two 0xFFFE words
-        let result = Fletcher32::compute(&data);
-
-        let expected_s1: u32 = (65534 + 65534) % 65535; // 65533
-        let expected_s2: u32 = (65534 + expected_s1) % 65535; // 65532
-        let expected = (expected_s2 << 16) | expected_s1;
-
-        assert_eq!(
-            result, expected,
-            "Fletcher-32 must correctly reduce modulo 65535"
-        );
+    fn libhdf5_values() {
+        let ramp: Vec<u8> = (0u8..=255).cycle().take(100_000).collect();
+        let alternating: Vec<u8> = [0x00, 0xFF].repeat(2000);
+        let cases: [(&[u8], u32); 14] = [
+            // Words 0x0102 and 0x0304: s1 = 0x0406, s2 = 0x0102 + 0x0406.
+            (&[1, 2], 0x0102_0102),
+            (&[1, 2, 3, 4], 0x0508_0406),
+            // The odd byte is the high byte of the word 0x0300.
+            (&[1, 2, 3], 0x0504_0402),
+            (&[1, 2, 3, 4, 5, 6, 7], 0x1E20_100C),
+            (&[0xFF], 0xFF00_FF00),
+            (&[0xFF, 0xFE], 0xFFFE_FFFE),
+            (&[0xFE, 0xFF, 0xFE, 0xFF], 0xFCFF_FDFF),
+            // 0xFFFF + 1 carries around to 1.
+            (&[0xFF, 0xFF, 0x00, 0x01], 0x0001_0001),
+            // Multiples of 65535 are 0xFFFF, not 0.
+            (&[0xFF; 4], 0xFFFF_FFFF),
+            (&[0xFF; 719], 0xFF00_FF00),
+            (&alternating, 0xFE01_C837),
+            (&ramp[..1024], 0x1516_00FF),
+            (&ramp[..99_999], 0xBEA1_A998),
+            (&ramp, 0xBF40_AA37),
+        ];
+        for (data, expected) in cases {
+            let result = Fletcher32::compute(data);
+            assert_eq!(
+                result,
+                expected,
+                "{} bytes: 0x{result:08x}, libhdf5 has 0x{expected:08x}",
+                data.len()
+            );
+        }
     }
 
     /// Incremental update matches single-shot.
@@ -355,14 +320,9 @@ mod fletcher32 {
     fn all_ones() {
         let data = vec![0xFFu8; 1024];
         let result = Fletcher32::compute(&data);
-        // Each word = 0xFFFF = 65535.
-        // s1 = (0 + 65535) % 65535 = 0 after the first word, and remains 0
-        // for every subsequent word. s2 = (0 + 0) % 65535 = 0 likewise.
-        // Therefore the checksum is zero.
-        assert_eq!(
-            result, 0x0000_0000,
-            "Fletcher-32 of all 0xFF must be zero (65535 mod 65535 = 0)"
-        );
+        // The end-around carry keeps 0xFFFF, as libhdf5 does. The value was
+        // zero here, from a reduction with `% 65535`.
+        assert_eq!(result, 0xFFFF_FFFF, "Fletcher-32 of all 0xFF bytes");
     }
 }
 
@@ -592,25 +552,17 @@ mod composition_invariants {
         );
     }
 
-    /// Fletcher-32 matches the implementation's single-segment semantics.
+    /// Fletcher-32 incremental equivalence, with an odd first segment.
+    ///
+    /// This asserted the opposite, against the contract of [`Checksum`]: each
+    /// segment of odd length was padded with a zero byte.
     #[test]
     fn fletcher32_incremental_equivalence() {
-        let a = b"alpha";
-        let b = b"beta";
-        let concatenated: Vec<u8> = a.iter().chain(b.iter()).copied().collect();
-
         let mut segmented = Fletcher32::new();
-        segmented.update(a);
-        segmented.update(b);
-
-        let mut single_segment = Fletcher32::new();
-        single_segment.update(&concatenated);
-
-        assert_ne!(
-            segmented.finalize(),
-            single_segment.finalize(),
-            "Fletcher-32 must distinguish segmented input from concatenated input"
-        );
+        segmented.update(b"alpha");
+        segmented.update(b"beta");
+        assert_eq!(segmented.finalize(), Fletcher32::compute(b"alphabeta"));
+        assert_eq!(segmented.finalize(), 0xF8CF_F9AB, "libhdf5 2.0.0");
     }
 
     /// Lookup3 incremental equivalence (requires alloc).
@@ -719,10 +671,7 @@ mod composition_invariants {
         let fletcher = Fletcher32::compute(&ones);
 
         assert_ne!(crc, 0x0000_0000, "CRC-32 of ones must be non-zero");
-        // 0xFFFF mod 65535 = 0 for every word, so both s1 and s2 stay zero.
-        assert_eq!(
-            fletcher, 0x0000_0000,
-            "Fletcher-32 of all 0xFF must be zero (65535 mod 65535 = 0)"
-        );
+        // The end-around carry keeps a non-zero sum non-zero.
+        assert_eq!(fletcher, 0xFFFF_FFFF, "Fletcher-32 of all 0xFF bytes");
     }
 }
