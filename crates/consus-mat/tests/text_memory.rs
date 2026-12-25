@@ -135,7 +135,10 @@ fn widened_text_takes_a_fixed_number_of_allocations() {
 #[test]
 fn text_that_widens_past_the_budget_is_refused_before_it_is_allocated() {
     let (loaded, cost) = load(&text_file((1 << 24) + 1, 1));
-    let error = loaded.expect_err("the padded matrix is over the budget");
+    // Not `expect_err`, which would print 16 million elements.
+    let Err(error) = loaded else {
+        panic!("the padded matrix is over the budget");
+    };
     assert!(matches!(error, MatError::InvalidFormat(_)), "{error:?}");
     assert!(error.to_string().contains("padded for surrogate pairs"));
     assert!(cost.peak < 4096, "{}", cost.peak);
