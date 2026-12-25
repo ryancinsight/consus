@@ -120,7 +120,8 @@ fn decode_as_str<R: ReadAt + Sync>(
                 return Ok(vec![]);
             }
             let ctx = file.context();
-            let byte_vecs = consus_hdf5::heap::resolve_vl_references(file.source(), raw, ctx)?;
+            let byte_vecs =
+                consus_hdf5::heap::resolve_vl_references(file.addressed_source(), raw, ctx)?;
             let mut out = Vec::with_capacity(byte_vecs.len());
             for bytes in byte_vecs {
                 let s = core::str::from_utf8(&bytes)
@@ -183,7 +184,7 @@ pub fn read_string_attr_any<R: ReadAt + Sync>(
                     if matches!(attr.datatype, Datatype::VariableString { .. }) =>
                 {
                     let byte_vecs = consus_hdf5::heap::resolve_vl_references(
-                        file.source(),
+                        file.addressed_source(),
                         &attr.raw_data,
                         file.context(),
                     )?;
@@ -257,7 +258,7 @@ pub fn read_string_array_attr_any<R: ReadAt + Sync>(
                         return Ok(vec![]);
                     }
                     let byte_vecs = consus_hdf5::heap::resolve_vl_references(
-                        file.source(),
+                        file.addressed_source(),
                         &attr.raw_data,
                         file.context(),
                     )?;

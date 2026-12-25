@@ -3,31 +3,67 @@
 pub use imp::read_mat_v73;
 #[cfg(feature = "v73")]
 mod imp {
+    use crate::endian::decode_vec;
     use crate::error::MatError;
     use crate::model::{
         MatArray, MatCellArray, MatCharArray, MatLogicalArray, MatNumericArray, MatNumericClass,
         MatStructArray,
     };
     use alloc::{format, string::String, vec, vec::Vec};
-    use consus_core::{AttributeValue, ByteOrder, Datatype, NodeType};
-    use consus_hdf5::dataset::StorageLayout;
+    use consus_core::{AttributeValue, Datatype, NodeType, ParseBudget};
+    use consus_hdf5::dataset::{Hdf5Dataset, StorageLayout};
     use consus_hdf5::file::Hdf5File;
     use consus_io::{ReadAt, SliceReader};
     pub fn read_mat_v73(data: &[u8]) -> Result<Vec<(String, MatArray)>, MatError> {
         let file = Hdf5File::open(SliceReader::new(data)).map_err(MatError::from)?;
-        collect_variables(&file)
+        collect_variables(&file, Walk::new(data.len()))
+    }
+    /// Position in the walk through the groups, and what is left of its bounds.
+    ///
+    /// HDF5 links form a graph, not a tree. A group may link to itself, which the
+    /// depth limit ends. Each group of a chain may link twice to the next, which
+    /// gives 2^n paths of length n, so the links that the walk lists are bounded
+    /// too.
+    struct Walk {
+        depth: u16,
+        links: usize,
+        link_limit: usize,
+    }
+    impl Walk {
+        /// Start a walk through a file of `file_length` bytes, which holds fewer
+        /// links than bytes.
+        const fn new(file_length: usize) -> Self {
+            Self {
+                depth: 0,
+                links: 0,
+                link_limit: file_length,
+            }
+        }
+        fn list_links(&mut self, count: usize) -> Result<(), MatError> {
+            self.links = self.links.saturating_add(count);
+            if self.links > self.link_limit {
+                return Err(MatError::from(consus_core::Error::ResourceLimit {
+                    what: "mat v7.3 links",
+                    requested: self.links as u64,
+                    limit: self.link_limit as u64,
+                }));
+            }
+            Ok(())
+        }
     }
     fn collect_variables<R: ReadAt + Sync>(
         file: &Hdf5File<R>,
+        mut walk: Walk,
     ) -> Result<Vec<(String, MatArray)>, MatError> {
         let root = file.list_root_group().map_err(MatError::from)?;
+        walk.list_links(root.len())?;
         let mut vars = Vec::new();
         for entry in root {
             let (name, addr, _) = entry;
             if name.starts_with("#") || name == "refs" {
                 continue;
             }
-            let array = load_variable(file, addr)?;
+            let array = load_variable(file, addr, &mut walk)?;
             vars.push((name, array));
         }
         Ok(vars)
@@ -63,6 +99,29 @@ mod imp {
                 }
                 AttributeValue::Uint(d) => Some(vec![d as usize]),
                 _ => None,
+            })
+    }
+    /// Whether `MATLAB_empty` marks the object as an empty array.
+    fn is_matlab_empty(attrs: &[consus_hdf5::attribute::Hdf5Attribute]) -> bool {
+        attrs
+            .iter()
+            .find(|a| a.name == "MATLAB_empty")
+            .and_then(|a| a.decode_value().ok())
+            .is_some_and(|v| match v {
+                AttributeValue::Uint(flag) => flag != 0,
+                AttributeValue::Int(flag) => flag != 0,
+                _ => false,
+            })
+    }
+    /// Element count of a shape that the file declares.
+    fn checked_numel(shape: &[usize]) -> Result<usize, MatError> {
+        shape
+            .iter()
+            .try_fold(1usize, |count, &dimension| count.checked_mul(dimension))
+            .ok_or_else(|| {
+                MatError::ShapeError(String::from(
+                    "v7.3: dimensions exceed the addressable element count",
+                ))
             })
     }
     /// Split a field's multi-element numeric array into per-struct-element scalars.
@@ -105,31 +164,59 @@ mod imp {
     fn load_variable<R: ReadAt + Sync>(
         file: &Hdf5File<R>,
         addr: u64,
+        walk: &mut Walk,
     ) -> Result<MatArray, MatError> {
         let attrs = file.attributes_at(addr).map_err(MatError::from)?;
         let class = matlab_class_attr(&attrs).unwrap_or_else(|| String::from("double"));
         match file.node_type_at(addr).map_err(MatError::from)? {
-            NodeType::Group => load_group(file, addr, &class, &attrs),
-            NodeType::Dataset | NodeType::NamedDatatype => load_dataset(file, addr, &class),
+            NodeType::Group => {
+                let outer = walk.depth;
+                let budget = &file.context().budget;
+                walk.depth = budget.descend(outer, "mat v7.3 group nesting")?;
+                let group = load_group(file, addr, &class, &attrs, walk)?;
+                walk.depth = outer;
+                Ok(group)
+            }
+            NodeType::Dataset | NodeType::NamedDatatype => {
+                if is_matlab_empty(&attrs) {
+                    // The dataset holds the dimensions, not the values.
+                    return Err(MatError::UnsupportedFeature(String::from(
+                        "v7.3 empty arrays (MATLAB_empty) are not supported",
+                    )));
+                }
+                load_dataset(file, addr, &class)
+            }
         }
     }
-    fn raw_bytes<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> Result<Vec<u8>, MatError> {
-        let ds = file.dataset_at(addr).map_err(MatError::from)?;
+    /// Read the `numel` elements of a dataset.
+    fn raw_bytes<R: ReadAt + Sync>(
+        file: &Hdf5File<R>,
+        ds: &Hdf5Dataset,
+        numel: usize,
+    ) -> Result<Vec<u8>, MatError> {
         match ds.layout {
             StorageLayout::Contiguous => {
-                let n = ds.shape.num_elements() * ds.datatype.element_size().unwrap_or(0);
+                let n = numel
+                    .checked_mul(ds.datatype.element_size().unwrap_or(0))
+                    .ok_or(consus_core::Error::Overflow)?;
                 let da = ds.data_address.ok_or_else(|| {
                     MatError::InvalidFormat(String::from(
                         "v7.3: contiguous dataset has no data address",
                     ))
                 })?;
+                // The last byte must exist before `n` sizes the buffer.
+                if let Some(last) = n.checked_sub(1) {
+                    let last = u64::try_from(last).map_err(|_| consus_core::Error::Overflow)?;
+                    file.read_contiguous_dataset_bytes(da, last, &mut [0])
+                        .map_err(MatError::from)?;
+                }
                 let mut buf = vec![0u8; n];
                 file.read_contiguous_dataset_bytes(da, 0, &mut buf)
                     .map_err(MatError::from)?;
                 Ok(buf)
             }
             StorageLayout::Chunked => file
-                .read_chunked_dataset_all_bytes(addr)
+                .read_chunked_dataset_all_bytes(ds.object_header_address)
                 .map_err(MatError::from),
             StorageLayout::Compact => Err(MatError::UnsupportedFeature(String::from(
                 "v7.3 compact layout",
@@ -154,36 +241,32 @@ mod imp {
             _ => None,
         }
     }
-    fn decode_char_data(raw: &[u8], datatype: &Datatype) -> Result<String, MatError> {
+    fn decode_char_data(
+        raw: &[u8],
+        datatype: &Datatype,
+        shape: Vec<usize>,
+        budget: &ParseBudget,
+    ) -> Result<MatCharArray, MatError> {
         match datatype {
             Datatype::Integer {
                 bits,
                 byte_order,
                 signed: false,
             } if bits.get() == 16 => {
-                let mut chars = String::new();
-                for chunk in raw.chunks_exact(2) {
-                    let code_unit = match byte_order {
-                        ByteOrder::LittleEndian => u16::from_le_bytes([chunk[0], chunk[1]]),
-                        ByteOrder::BigEndian => u16::from_be_bytes([chunk[0], chunk[1]]),
-                    };
-                    chars.push(
-                        char::from_u32(code_unit as u32).unwrap_or(char::REPLACEMENT_CHARACTER),
-                    );
-                }
-                if !raw.len().is_multiple_of(2) {
-                    return Err(MatError::InvalidFormat(String::from(
+                let units = decode_vec(raw, *byte_order, |unit: u16| unit).ok_or_else(|| {
+                    MatError::InvalidFormat(String::from(
                         "v7.3 char dataset byte length is not a multiple of 2",
-                    )));
-                }
-                Ok(chars)
+                    ))
+                })?;
+                MatCharArray::new(shape, units)
             }
             Datatype::FixedString { .. } | Datatype::VariableString { .. } => {
-                String::from_utf8(raw.to_vec()).map_err(|_| {
+                let text = core::str::from_utf8(raw).map_err(|_| {
                     MatError::InvalidFormat(String::from(
                         "v7.3 char dataset contains invalid UTF-8 string data",
                     ))
-                })
+                })?;
+                MatCharArray::from_utf8_lossy(shape, text.as_bytes(), budget)
             }
             other => Err(MatError::UnsupportedFeature(format!(
                 "v7.3 char dataset datatype is unsupported: {other:?}"
@@ -196,17 +279,25 @@ mod imp {
         class: &str,
     ) -> Result<MatArray, MatError> {
         let ds = file.dataset_at(addr).map_err(MatError::from)?;
+        if matches!(ds.datatype, Datatype::Reference(_)) {
+            // Cell elements and the fields of a struct array.
+            return Err(MatError::UnsupportedFeature(String::from(
+                "v7.3 object references are not supported",
+            )));
+        }
         let shape: Vec<usize> = ds.shape.current_dims().into_iter().rev().collect();
+        let numel = checked_numel(&shape)?;
         match class {
             "logical" => {
-                let raw = raw_bytes(file, addr)?;
+                let raw = raw_bytes(file, &ds, numel)?;
                 let data: Vec<bool> = raw.iter().map(|&b| b != 0).collect();
                 Ok(MatArray::Logical(MatLogicalArray::new(shape, data)?))
             }
             "char" => {
-                let raw = raw_bytes(file, addr)?;
-                let s = decode_char_data(&raw, &ds.datatype)?;
-                Ok(MatArray::Char(MatCharArray::new(shape, s)?))
+                let raw = raw_bytes(file, &ds, numel)?;
+                let budget = &file.context().budget;
+                let array = decode_char_data(&raw, &ds.datatype, shape, budget)?;
+                Ok(MatArray::Char(array))
             }
             "sparse" => Err(MatError::UnsupportedFeature(String::from(
                 "v7.3 sparse datasets are not supported",
@@ -227,8 +318,16 @@ mod imp {
                             )
                         });
                         if let (Some((ro, rs)), Some((io, is))) = (rf, imf) {
-                            let raw = raw_bytes(file, addr)?;
                             let sz = *size;
+                            let inside = |offset: usize, width: usize| {
+                                offset.checked_add(width).is_some_and(|end| end <= sz)
+                            };
+                            if sz == 0 || !inside(ro, rs) || !inside(io, is) {
+                                return Err(MatError::InvalidFormat(String::from(
+                                    "v7.3: complex field lies outside its element",
+                                )));
+                            }
+                            let raw = raw_bytes(file, &ds, numel)?;
                             let mut rd = Vec::new();
                             let mut id = Vec::new();
                             for e in raw.chunks_exact(sz) {
@@ -237,10 +336,10 @@ mod imp {
                             }
                             (rd, Some(id))
                         } else {
-                            (raw_bytes(file, addr)?, None)
+                            (raw_bytes(file, &ds, numel)?, None)
                         }
                     }
-                    _ => (raw_bytes(file, addr)?, None),
+                    _ => (raw_bytes(file, &ds, numel)?, None),
                 };
                 Ok(MatArray::Numeric(MatNumericArray {
                     class: nc,
@@ -259,21 +358,29 @@ mod imp {
         addr: u64,
         class: &str,
         attrs: &[consus_hdf5::attribute::Hdf5Attribute],
+        walk: &mut Walk,
     ) -> Result<MatArray, MatError> {
+        if attrs.iter().any(|a| a.name == "MATLAB_sparse") {
+            // MATLAB stores a sparse matrix as a group of `data`, `ir`, and `jc`.
+            return Err(MatError::UnsupportedFeature(String::from(
+                "v7.3 sparse datasets are not supported",
+            )));
+        }
         let children = file.list_group_at(addr).map_err(MatError::from)?;
+        walk.list_links(children.len())?;
         if class == "struct" {
             // Preserve struct array shape from the MATLAB_dims attribute.
             // For a non-scalar struct array, MATLAB_dims encodes [M, N, ...].
             // Absent attribute means scalar struct; fall back to [1, 1].
             let struct_shape = matlab_dims_attr(attrs).unwrap_or_else(|| vec![1, 1]);
-            let numel: usize = struct_shape.iter().product::<usize>().max(1);
+            let numel = checked_numel(&struct_shape)?.max(1);
             let mut data = Vec::new();
             for child in &children {
                 let (nm, fa, _) = child;
                 if nm.starts_with("#") {
                     continue;
                 }
-                let el = load_variable(file, *fa)?;
+                let el = load_variable(file, *fa, walk)?;
                 // For non-scalar struct arrays each field dataset contains numel
                 // packed values; split into one MatArray per struct element.
                 let elements = split_field_elements(el, numel);
@@ -297,7 +404,7 @@ mod imp {
             let mut cells = Vec::with_capacity(sorted.len());
             for child in &sorted {
                 let (_, ca, _) = **child;
-                cells.push(load_variable(file, ca)?);
+                cells.push(load_variable(file, ca, walk)?);
             }
             let n = cells.len();
             Ok(MatArray::Cell(MatCellArray::new(vec![1, n], cells)?))

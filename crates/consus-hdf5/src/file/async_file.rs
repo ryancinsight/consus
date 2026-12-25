@@ -26,6 +26,7 @@ use moirai_async::io::{AsyncLength, AsyncReadAt};
 use crate::address::ParseContext;
 use crate::superblock::Superblock;
 
+use super::AddressedSource;
 use super::async_reader;
 use super::reader;
 use crate::btree::v1::{BTreeV1Header, BTreeV1Type};
@@ -48,8 +49,8 @@ pub struct AsyncHdf5File<R>
 where
     R: moirai_async::io::AsyncReadAt + moirai_async::io::AsyncLength,
 {
-    /// Underlying I/O source.
-    source: R,
+    /// Underlying I/O source, read at the addresses the file stores.
+    source: AddressedSource<R>,
     /// Parsed superblock.
     superblock: Superblock,
     /// Parsing context derived from the superblock.
@@ -64,13 +65,16 @@ where
 {
     /// Open an HDF5 file from an async positioned I/O source.
     ///
-    /// Reads and parses the superblock. Returns an error if the source
-    /// does not contain a valid HDF5 file.
+    /// Reads and parses the superblock, after a user block if the file has one.
+    /// Returns an error if the source does not contain a valid HDF5 file.
+    ///
+    /// Every address that the methods of this type take or return is an HDF5
+    /// address, which counts from the superblock.
     pub async fn open(source: R) -> Result<Self> {
         let superblock = async_reader::async_read_superblock(&source).await?;
         let ctx = ParseContext::new(superblock.offset_size, superblock.length_size);
         Ok(Self {
-            source,
+            source: AddressedSource::new(source, superblock.offset),
             superblock,
             ctx,
         })
@@ -81,8 +85,15 @@ where
         &self.superblock
     }
 
-    /// Access the underlying I/O source.
+    /// Access the underlying I/O source, positioned from its own byte 0.
+    ///
+    /// Use [`Self::addressed_source`] to read at an address from the file.
     pub fn source(&self) -> &R {
+        self.source.get_ref()
+    }
+
+    /// Access the I/O source through the addresses that the file stores.
+    pub fn addressed_source(&self) -> &AddressedSource<R> {
         &self.source
     }
 
@@ -107,7 +118,7 @@ where
         Ok(reader::classify_object(&header))
     }
 
-    /// Read raw bytes from the source at the given offset.
+    /// Read raw bytes at a file address, which counts from the superblock.
     pub async fn read_bytes(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
         async_reader::read_region(&self.source, offset, len, &self.ctx).await
     }

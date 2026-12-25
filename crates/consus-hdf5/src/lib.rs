@@ -10,7 +10,8 @@
 //! ### File Structure
 //!
 //! An HDF5 file consists of:
-//! 1. **Superblock** (offset 0, 512, 1024, or 2048): file metadata and root group address
+//! 1. **Superblock** (offset 0, or a power of two from 512 after a user block): file metadata and
+//!    root group address
 //! 2. **B-tree nodes**: index chunked data and group members
 //! 3. **Heap blocks**: store variable-length data (names, VL strings)
 //! 4. **Object headers**: metadata for groups and datasets

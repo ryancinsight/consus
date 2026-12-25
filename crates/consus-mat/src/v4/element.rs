@@ -6,22 +6,13 @@
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec::Vec};
 
+use consus_core::{ByteOrder, EndianScalar};
+
+use crate::endian::{byte_order, decode_vec, swap_elements};
 use crate::error::MatError;
 use crate::model::{MatArray, MatCharArray, MatNumericArray, MatNumericClass};
 
-use super::header::V4Header;
-
-/// Reverse byte order in `data` for elements of `elem_size` bytes.
-#[cfg(feature = "alloc")]
-fn byteswap(mut data: Vec<u8>, elem_size: usize) -> Vec<u8> {
-    if elem_size <= 1 {
-        return data;
-    }
-    for chunk in data.chunks_exact_mut(elem_size) {
-        chunk.reverse();
-    }
-    data
-}
+use super::header::{V4Header, is_big_endian};
 
 /// Map MAT v4 precision code to [`MatNumericClass`].
 pub fn precision_to_class(precision: u8) -> MatNumericClass {
@@ -34,6 +25,43 @@ pub fn precision_to_class(precision: u8) -> MatNumericClass {
         5 => MatNumericClass::Uint8,
         _ => MatNumericClass::Double, // unreachable after header validation
     }
+}
+
+/// Decode the character codes of a text matrix stored with `precision`.
+///
+/// MATLAB 4 writes doubles, scipy writes bytes, and the format allows every
+/// precision. The precision selects one loop that is compiled for it.
+#[cfg(feature = "alloc")]
+fn text_units(data: &[u8], precision: u8, order: ByteOrder) -> Result<Vec<u16>, MatError> {
+    // Each closure returns the code unit and whether it equals the value.
+    match precision {
+        0 => code_units(data, order, |v: f64| (v as u16, f64::from(v as u16) == v)),
+        1 => code_units(data, order, |v: f32| (v as u16, f32::from(v as u16) == v)),
+        2 => code_units(data, order, |v: i32| (v as u16, i32::from(v as u16) == v)),
+        3 => code_units(data, order, |v: i16| (v as u16, v >= 0)),
+        4 => code_units(data, order, |v: u16| (v, true)),
+        _ => code_units(data, order, |v: u8| (u16::from(v), true)),
+    }
+}
+
+#[cfg(feature = "alloc")]
+fn code_units<T: EndianScalar>(
+    data: &[u8],
+    order: ByteOrder,
+    to_unit: impl Fn(T) -> (u16, bool),
+) -> Result<Vec<u16>, MatError> {
+    let mut exact = true;
+    decode_vec(data, order, |value| {
+        let (unit, is_unit) = to_unit(value);
+        exact &= is_unit;
+        unit
+    })
+    .filter(|_| exact)
+    .ok_or_else(|| {
+        MatError::InvalidFormat(String::from(
+            "MAT v4 text matrix holds a value that is not a character code",
+        ))
+    })
 }
 
 /// Read one MAT v4 variable from `data` starting at `*pos`.
@@ -58,8 +86,7 @@ pub fn read_v4_variable(
     }
 
     // Peek at the type code to determine byte order before full header parse.
-    let type_le = u32::from_le_bytes([data[*pos], data[*pos + 1], data[*pos + 2], data[*pos + 3]]);
-    let big_endian = (type_le / 1000) == 1; // M=1 → Sun/IEEE BE
+    let big_endian = is_big_endian([data[*pos], data[*pos + 1], data[*pos + 2], data[*pos + 3]]);
 
     let hdr = V4Header::parse(data, pos, big_endian)?;
     let numel = hdr.mrows.checked_mul(hdr.ncols).ok_or_else(|| {
@@ -88,10 +115,10 @@ pub fn read_v4_variable(
         )));
     }
 
-    let mut real_data = data[*pos..real_end].to_vec();
+    let real = &data[*pos..real_end];
     *pos = real_end;
 
-    let mut imag_data = if hdr.imagf {
+    let imaginary = if hdr.imagf {
         let imag_end = (*pos).checked_add(data_len).ok_or_else(|| {
             MatError::InvalidFormat(alloc::format!(
                 "MAT v4 imaginary data range overflow for variable '{}'",
@@ -104,43 +131,35 @@ pub fn read_v4_variable(
                 hdr.name
             )));
         }
-        let im = data[*pos..imag_end].to_vec();
+        let im = &data[*pos..imag_end];
         *pos = imag_end;
         Some(im)
     } else {
         None
     };
 
-    // Normalize to little-endian (only swap for BE machine type).
-    if big_endian {
-        real_data = byteswap(real_data, hdr.elem_size);
-        imag_data = imag_data.map(|d| byteswap(d, hdr.elem_size));
-    }
-
+    let shape = alloc::vec![hdr.mrows, hdr.ncols];
     let array = match hdr.matrix_type {
         0 => {
-            // Full numeric matrix (real or complex).
-            let class = precision_to_class(hdr.precision);
+            // Full numeric matrix (real or complex), normalized to little-endian.
+            let normalize = |bytes: &[u8]| {
+                let mut bytes = bytes.to_vec();
+                if big_endian {
+                    swap_elements(&mut bytes, hdr.elem_size);
+                }
+                bytes
+            };
             MatArray::Numeric(MatNumericArray {
-                class,
-                shape: alloc::vec![hdr.mrows, hdr.ncols],
-                real_data,
-                imag_data,
+                class: precision_to_class(hdr.precision),
+                shape,
+                real_data: normalize(real),
+                imag_data: imaginary.map(normalize),
             })
         }
         1 => {
-            // Text matrix: each f64 element encodes one character code (column-major).
-            let chars: String = real_data
-                .chunks_exact(8)
-                .map(|b| {
-                    let val = f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-                    char::from_u32(val as u32).unwrap_or('\u{FFFD}')
-                })
-                .collect();
-            MatArray::Char(MatCharArray {
-                shape: alloc::vec![hdr.mrows, hdr.ncols],
-                data: chars,
-            })
+            // Text matrix: each element is one character code (column-major).
+            let units = text_units(real, hdr.precision, byte_order(big_endian))?;
+            MatArray::Char(MatCharArray::new(shape, units)?)
         }
         2 => {
             return Err(MatError::UnsupportedFeature(String::from(

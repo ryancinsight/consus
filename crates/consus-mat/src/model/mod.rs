@@ -33,6 +33,7 @@ pub use logical::MatLogicalArray;
 pub use numeric::{MatNumericArray, MatNumericClass};
 #[cfg(feature = "alloc")]
 pub use sparse::MatSparseArray;
+pub use sparse::MatSparseClass;
 #[cfg(feature = "alloc")]
 pub use structure::MatStructArray;
 

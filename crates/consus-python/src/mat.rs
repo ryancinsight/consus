@@ -150,7 +150,7 @@ fn build_var(name: String, array: MatArray) -> PyMatVariable {
         }
         MatArray::Char(c) => {
             let shape = c.shape.clone();
-            let text = c.data.clone();
+            let text = c.to_string_lossy();
             PyMatVariable {
                 name,
                 array_class: "char".into(),

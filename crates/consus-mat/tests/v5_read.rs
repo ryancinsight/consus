@@ -1,5 +1,6 @@
 //! MAT v5 read tests -- value-semantic coverage for all supported array classes.
-use consus_mat::{MatArray, MatNumericClass, MatVersion, loadmat_bytes};
+use consus_core::test_support::assert_rejects;
+use consus_mat::{MatArray, MatNumericClass, MatSparseArray, MatVersion, loadmat_bytes};
 
 fn u32le(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_le_bytes());
@@ -157,7 +158,7 @@ fn v5_char_array_roundtrip() {
     let (name, arr) = &mat.variables[0];
     assert_eq!(name, "s");
     if let MatArray::Char(ca) = arr {
-        assert_eq!(ca.data, "hello");
+        assert_eq!(ca.to_string_lossy(), "hello");
         assert_eq!(ca.shape, vec![1, 5]);
     } else {
         panic!("expected Char, got {:?}", arr);
@@ -334,25 +335,223 @@ fn v5_struct_array_roundtrip() {
     }
 }
 
+/// One `[0 1; 2 0; 0 3]` sparse matrix with the given value elements.
+fn sparse_file(flags: u32, nzmax: u32, ir: &[i32], values: &[Vec<u8>]) -> Vec<u8> {
+    let bytes =
+        |indices: &[i32]| -> Vec<u8> { indices.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let mut elements = vec![element(5, &bytes(ir)), element(5, &bytes(&[0, 1, 3]))];
+    elements.extend_from_slice(values);
+    let payload = matrix_payload(5, flags, nzmax, &[3, 2], b"s", &elements);
+    v5_file(&[matrix_element(payload)])
+}
+
+fn load_sparse(file: &[u8]) -> MatSparseArray {
+    let mut variables = loadmat_bytes(file).expect("sparse file").variables;
+    match variables.remove(0).1 {
+        MatArray::Sparse(sparse) => sparse,
+        other => panic!("expected Sparse, got {other:?}"),
+    }
+}
+
+fn le_f64(values: &[f64]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// `nzmax` is a capacity. `jc[ncols]` counts the stored elements, and a file
+/// may hold the unused capacity of `ir` and `pr` too
+/// (scipy.io.matlab._mio5_utils.VarReader5.read_sparse trims both).
 #[test]
-fn v5_sparse_nzmax_mismatch_returns_error() {
-    let ir: Vec<u8> = [0i32, 2i32].iter().flat_map(|v| v.to_le_bytes()).collect();
-    let jc: Vec<u8> = [0i32, 1i32, 1i32, 2i32]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
+fn v5_sparse_with_unused_capacity_loads() {
+    let trimmed = sparse_file(0, 5, &[1, 0, 2], &[element(9, &le_f64(&[2.0, 1.0, 3.0]))]);
+    let padded = sparse_file(
+        0,
+        5,
+        &[1, 0, 2, 0, 0],
+        &[element(9, &le_f64(&[2.0, 1.0, 3.0, 0.0, 0.0]))],
+    );
+    let padded_bytes = sparse_file(0, 5, &[1, 0, 2, 0, 0], &[element(2, &[2, 1, 3, 0, 0])]);
+    for file in [trimmed, padded, padded_bytes] {
+        let sparse = load_sparse(&file);
+        assert_eq!(sparse.nnz(), 3);
+        assert_eq!(sparse.row_indices, [1, 0, 2]);
+        assert_eq!(sparse.col_ptrs, [0, 1, 3]);
+        assert_eq!(sparse.real_data, le_f64(&[2.0, 1.0, 3.0]));
+    }
+}
+
+#[test]
+fn v5_sparse_counts_beyond_the_file_return_errors() {
+    let values = element(9, &le_f64(&[2.0, 1.0, 3.0]));
+    let cases = [
+        // More indices than the declared capacity.
+        (
+            sparse_file(0, 2, &[1, 0, 2], std::slice::from_ref(&values)),
+            "shape error: sparse: ir.len() 3 > nzmax 2",
+        ),
+        (
+            sparse_file(0, 5, &[1, 0], &[values]),
+            "shape error: sparse: ir.len() 2 does not hold jc[ncols] 3 elements",
+        ),
+        (
+            sparse_file(0, 3, &[1, 0, 2], &[element(9, &le_f64(&[2.0, 1.0]))]),
+            "shape error: sparse: 16 value bytes do not hold 3 elements of type Double",
+        ),
+    ];
+    for (file, message) in cases {
+        assert_rejects(&loadmat_bytes(&file), message);
+    }
+}
+
+/// Every numeric storage type of the Level 5 format, for the real and the
+/// imaginary part.
+#[test]
+fn v5_sparse_values_decode_from_each_storage_type() {
+    fn bytes<const N: usize>(values: [[u8; N]; 3]) -> Vec<u8> {
+        values.concat()
+    }
+    let signed = [-2.0, 1.0, 3.0];
+    let unsigned = [2.0, 1.0, 3.0];
+    let cases = [
+        (1, bytes([-2i8, 1, 3].map(i8::to_le_bytes)), signed),
+        (2, bytes([2u8, 1, 3].map(u8::to_le_bytes)), unsigned),
+        (3, bytes([-2i16, 1, 3].map(i16::to_le_bytes)), signed),
+        (4, bytes([2u16, 1, 3].map(u16::to_le_bytes)), unsigned),
+        (5, bytes([-2i32, 1, 3].map(i32::to_le_bytes)), signed),
+        (6, bytes([2u32, 1, 3].map(u32::to_le_bytes)), unsigned),
+        (7, bytes([-2f32, 1.0, 3.0].map(f32::to_le_bytes)), signed),
+        (9, bytes([-2f64, 1.0, 3.0].map(f64::to_le_bytes)), signed),
+        (12, bytes([-2i64, 1, 3].map(i64::to_le_bytes)), signed),
+        (13, bytes([2u64, 1, 3].map(u64::to_le_bytes)), unsigned),
+    ];
+    const FLAG_COMPLEX: u32 = 1 << 11;
+    for (mi_type, stored, expected) in cases {
+        let part = element(mi_type, &stored);
+        let sparse = load_sparse(&sparse_file(
+            FLAG_COMPLEX,
+            3,
+            &[1, 0, 2],
+            &[part.clone(), part],
+        ));
+        assert_eq!(sparse.real_data, le_f64(&expected), "miType {mi_type}");
+        assert_eq!(
+            sparse.imag_data,
+            Some(le_f64(&expected)),
+            "miType {mi_type}"
+        );
+        assert!(!sparse.is_logical());
+    }
+}
+
+/// MATLAB stores logical values as bytes. Some releases tag those bytes
+/// miDOUBLE (scipy issue 3539, `logical_sparse.mat` in scipy's test data).
+#[test]
+fn v5_sparse_logical_values_are_one_or_zero() {
+    const FLAG_LOGICAL: u32 = 1 << 9;
+    let files = [
+        sparse_file(FLAG_LOGICAL, 3, &[1, 0, 2], &[element(2, &[1, 0, 7])]),
+        sparse_file(FLAG_LOGICAL, 3, &[1, 0, 2], &[element(9, &[1, 0, 1])]),
+        sparse_file(
+            FLAG_LOGICAL,
+            26,
+            &[&[1, 0, 2][..], &[0; 23]].concat(),
+            &[element(9, &[&[1, 0, 1][..], &[0; 23]].concat())],
+        ),
+        sparse_file(
+            FLAG_LOGICAL,
+            3,
+            &[1, 0, 2],
+            &[element(9, &le_f64(&[1.0, 0.0, 1.0]))],
+        ),
+    ];
+    for file in files {
+        let sparse = load_sparse(&file);
+        assert!(sparse.is_logical());
+        assert_eq!(sparse.nnz(), 3);
+        assert_eq!(sparse.real_data, le_f64(&[1.0, 0.0, 1.0]));
+        assert!(sparse.imag_data.is_none());
+    }
+}
+
+/// `ir` as 64-bit integers would decode to indices with zeros between them,
+/// and the unused capacity would accept their number.
+#[test]
+fn v5_sparse_indices_of_another_width_return_an_error() {
+    let ir: Vec<u8> = [1i64, 0, 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let jc: Vec<u8> = [0i32, 1, 3].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let elements = [
+        element(12, &ir),
+        element(5, &jc),
+        element(9, &le_f64(&[2.0, 1.0, 3.0])),
+    ];
+    let payload = matrix_payload(5, 0, 6, &[3, 2], b"s", &elements);
+    assert_rejects(
+        &loadmat_bytes(&v5_file(&[matrix_element(payload)])),
+        "invalid MAT format: sparse: ir is stored as Int64, not as 32-bit integers",
+    );
+}
+
+/// The file order of a struct array is element 1 with every field, then
+/// element 2, and so on (MAT-File Format, structure arrays).
+#[test]
+fn v5_struct_array_reads_fields_within_elements() {
+    let char_element = |unit: u8| {
+        let data = element(4, &[unit, 0]);
+        matrix_element(matrix_payload(4, 0, 0, &[1, 1], b"", &[data]))
+    };
+    let mut elements = vec![element(5, &2i32.to_le_bytes()), element(1, b"x\0y\0")];
+    for (number, unit) in [(1.0, b'p'), (2.0, b'q'), (3.0, b'r')] {
+        elements.push(scalar_double_element(number));
+        elements.push(char_element(unit));
+    }
+    let payload = matrix_payload(2, 0, 0, &[1, 3], b"s", &elements);
+    let file = loadmat_bytes(&v5_file(&[matrix_element(payload)])).expect("struct array");
+    let MatArray::Struct(array) = &file.variables[0].1 else {
+        panic!("expected Struct, got {:?}", file.variables[0].1);
+    };
+    assert_eq!(array.shape, [1, 3]);
+    let x: Vec<f64> = (array.field("x").expect("x").iter())
+        .map(|value| match value {
+            MatArray::Numeric(n) => f64::from_le_bytes(n.real_data[..].try_into().unwrap()),
+            other => panic!("x holds {other:?}"),
+        })
         .collect();
-    let pr: Vec<u8> = [5.0f64, 7.0f64]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
+    let y: Vec<String> = (array.field("y").expect("y").iter())
+        .map(|value| match value {
+            MatArray::Char(c) => c.to_string_lossy(),
+            other => panic!("y holds {other:?}"),
+        })
         .collect();
-    let ir_el = element(5, &ir);
-    let jc_el = element(5, &jc);
-    let pr_el = element(9, &pr);
-    let payload = matrix_payload(5, 0, 3, &[3i32, 3i32], b"sp", &[ir_el, jc_el, pr_el]);
-    let file = v5_file(&[matrix_element(payload)]);
-    assert!(
-        loadmat_bytes(&file).is_err(),
-        "nzmax mismatch must return Err"
+    assert_eq!(x, [1.0, 2.0, 3.0]);
+    assert_eq!(y, ["p", "q", "r"]);
+}
+
+/// UTF-16 of U+1F600 is D83D DE00 (RFC 2781 section 2.1), which MATLAB counts
+/// as two characters. The Level 5 format has three encodings of it.
+#[test]
+fn v5_char_array_keeps_surrogate_pairs() {
+    let pair = [0x3D, 0xD8, 0x00, 0xDE];
+    for data in [
+        element(4, &pair),
+        element(17, &pair),
+        element(16, "\u{1F600}".as_bytes()),
+    ] {
+        let payload = matrix_payload(4, 0, 0, &[1, 2], b"ch", &[data]);
+        let file = loadmat_bytes(&v5_file(&[matrix_element(payload)])).expect("char array");
+        let MatArray::Char(array) = &file.variables[0].1 else {
+            panic!("expected Char, got {:?}", file.variables[0].1);
+        };
+        assert_eq!(array.shape, [1, 2]);
+        assert_eq!(array.data, [0xD83D, 0xDE00]);
+        assert_eq!(array.to_string_lossy(), "\u{1F600}");
+    }
+}
+
+#[test]
+fn v5_utf16_data_with_half_a_unit_returns_an_error() {
+    let payload = matrix_payload(4, 0, 0, &[1, 1], b"ch", &[element(4, &[0x41, 0, 0x42])]);
+    assert_rejects(
+        &loadmat_bytes(&v5_file(&[matrix_element(payload)])),
+        "invalid MAT format: mxCHAR_CLASS: UTF-16 data length is not a multiple of 2",
     );
 }
 

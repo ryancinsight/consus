@@ -18,7 +18,7 @@ scientific storage workspace. Supports format levels v4, v5, and v7.3 (HDF5-back
 | `std`      | on      | Enables `loadmat` and standard I/O error propagation. |
 | `alloc`    | on      | Enables heap-allocated model types and `loadmat_bytes`. |
 | `v73`      | on      | Enables MAT v7.3 support via `consus-hdf5`. |
-| `compress` | on      | Enables MAT v5 `miCOMPRESSED` zlib decompression via `flate2`. |
+| `compress` | on      | Enables MAT v5 `miCOMPRESSED` zlib decompression via `flate2`, and deflated HDF5 chunks in MAT v7.3 files. |
 
 ## Quick start
 
@@ -33,7 +33,7 @@ for (name, value) in &file.variables {
         MatArray::Numeric(na) => {
             println!("{name}: {:?} {:?}", na.class, na.shape);
         }
-        MatArray::Char(ca)    => println!("{name}: \"{}\"", ca.data),
+        MatArray::Char(ca)    => println!("{name}: \"{}\"", ca.to_string_lossy()),
         MatArray::Logical(la) => println!("{name}: logical {:?}", la.shape),
         MatArray::Sparse(sa)  => println!("{name}: sparse {}x{}", sa.nrows, sa.ncols),
         MatArray::Cell(ca)    => println!("{name}: cell {:?}", ca.shape),
@@ -65,6 +65,17 @@ Every variable loaded from a `.mat` file is returned as a `MatArray` variant:
 | cell                      | `MatArray::Cell`    |
 | struct                    | `MatArray::Struct`  |
 
+`MatCharArray::data` holds the UTF-16 code units that MATLAB stores, one per
+element in column-major order, so its length equals the shape product and no
+unit is lost. `to_string_lossy` decodes the characters in that order, and
+`row_to_string_lossy` decodes one row of a character matrix. A text file whose
+shape counts characters, as scipy writes it, gets a column for each code unit of
+its longest row, and spaces after the shorter rows.
+
+`MatSparseArray` holds the stored elements of the matrix as f64, whatever
+numeric type the file uses. `class` tells `sparse double` from
+`sparse logical`, whose values are 1.0 or 0.0.
+
 ## MAT v5 compression behavior
 
 `miCOMPRESSED` payloads are handled by an explicit feature policy:
@@ -81,7 +92,14 @@ The following format features are intentionally unsupported and return
 - MAT v4 sparse matrices
 - MAT v4 VAX/Cray machine types (M=2..=4)
 - MAT v5 `mxOBJECT_CLASS`
-- MAT v7.3 sparse datasets
+- MAT v7.3 sparse matrices
+- MAT v7.3 empty arrays (`MATLAB_empty`)
+- MAT v7.3 object references, which hold cell elements and the fields of struct
+  arrays
+
+Resource limits are errors too. Groups and cells nest up to 64 levels, and a
+v7.3 walk lists no more links than the file has bytes, because HDF5 links may
+form cycles. Text that must be widened may take 64 MiB.
 - MAT v7.3 compact and virtual HDF5 dataset layouts
 
 ## Version-specific notes
@@ -89,15 +107,21 @@ The following format features are intentionally unsupported and return
 ### v4
 Records begin at byte 0; there is no file-level header. Each record is a
 20-byte header followed by the variable name and column-major data bytes.
-Character matrices use f64 values encoding Unicode code points.
+Each record is in the byte order of its type word, big- or little-endian.
+Character matrices store one character code per element in any of the six
+precisions: MATLAB 4 writes f64, and scipy writes u8.
 
 ### v5
 A 128-byte file header carries the endian indicator. Top-level elements with
 unknown type codes are skipped after their declared payload is consumed.
 Logical arrays are signalled by the `FLAG_LOGICAL` bit in the array flags
-sub-element rather than a distinct class code.
+sub-element rather than a distinct class code. A struct array holds every field
+of its first element, then every field of the second, in column-major element
+order. `nzmax` of a sparse matrix is a capacity: `jc[ncols]` counts the elements.
 
 ### v7.3 (HDF5-backed)
+MATLAB puts a 512-byte HDF5 user block before the superblock, with the MAT
+header in it. Files with a user block of any size, or none, are detected.
 MATLAB class is stored as the `MATLAB_class` HDF5 attribute. Root-group
 children named `#refs#` or starting with `#` are treated as internal
 references and excluded from the variable map. Character dataset byte order is

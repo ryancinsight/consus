@@ -2,8 +2,9 @@
 //!
 //! ## Specification
 //!
-//! The superblock is the entry point of an HDF5 file. It appears at offset
-//! 0, 512, 1024, or 2048 and begins with the 8-byte magic `\x89HDF\r\n\x1a\n`.
+//! The superblock is the entry point of an HDF5 file. It begins with the 8-byte
+//! magic `\x89HDF\r\n\x1a\n` and appears at offset 0, 512, 1024, 2048, or any
+//! later power of two. The bytes before it are the user block.
 
 mod v0_v1;
 mod v2_v3;
@@ -11,7 +12,7 @@ mod v2_v3;
 use consus_core::{Error, Result};
 use consus_io::ReadAt;
 
-use crate::constants::{HDF5_MAGIC, SUPERBLOCK_SEARCH_OFFSETS};
+use crate::constants::HDF5_MAGIC;
 
 /// Validate the variable-width fields before any parser slices a fixed read
 /// buffer using them.
@@ -25,12 +26,29 @@ pub(super) fn validate_field_sizes(offset_size: u8, length_size: u8) -> Result<(
     Ok(())
 }
 
+/// Every offset at which an HDF5 superblock may start, in search order: 0,
+/// then 512 and each doubling of it.
+///
+/// Reference: HDF5 File Format Specification version 3.0, section II.A.
+pub fn superblock_offsets() -> impl Iterator<Item = u64> {
+    core::iter::once(0).chain(core::iter::successors(Some(512u64), |offset| {
+        offset.checked_mul(2)
+    }))
+}
+
+/// The error for a source without a superblock.
+pub(crate) fn not_found() -> Error {
+    Error::invalid_format("no HDF5 superblock found at expected offsets")
+}
+
 /// Parsed HDF5 superblock.
 ///
 /// Contains the structural parameters needed to navigate the file.
 #[derive(Debug, Clone)]
 pub struct Superblock {
-    /// Byte offset of the superblock within the file.
+    /// Byte offset of the superblock within the source.
+    ///
+    /// The addresses in the file count from here.
     pub offset: u64,
     /// Superblock format version (0, 1, 2, or 3).
     pub version: u8,
@@ -40,7 +58,11 @@ pub struct Superblock {
     pub length_size: u8,
     /// File consistency flags.
     pub consistency_flags: u32,
-    /// Base address for all other addresses in the file.
+    /// Base address as stored.
+    ///
+    /// It equals [`Self::offset`] in a file as the HDF5 library writes it. In a
+    /// file that gained or lost its user block afterwards the two differ, and
+    /// the specification makes [`Self::offset`] the base address.
     pub base_address: u64,
     /// Address of the root group object header (v2/v3) or symbol table entry (v0/v1).
     pub root_group_address: u64,
@@ -55,7 +77,8 @@ pub struct Superblock {
 impl Superblock {
     /// Locate and parse the superblock from a source.
     ///
-    /// Searches at offsets 0, 512, 1024, 2048 per the HDF5 spec.
+    /// Searches the offsets of [`superblock_offsets`] up to the end of the
+    /// source.
     ///
     /// # Errors
     ///
@@ -63,23 +86,21 @@ impl Superblock {
     pub fn read_from<R: ReadAt>(source: &R) -> Result<Self> {
         let mut magic_buf = [0u8; 8];
 
-        for &offset in &SUPERBLOCK_SEARCH_OFFSETS {
+        for offset in superblock_offsets() {
+            // The offsets ascend, so nothing past an unreadable one exists.
             if source.read_at(offset, &mut magic_buf).is_err() {
-                continue;
+                break;
             }
-            if magic_buf != HDF5_MAGIC {
-                continue;
+            if magic_buf == HDF5_MAGIC {
+                return Self::parse_at(source, offset);
             }
-            return Self::parse_at(source, offset);
         }
 
-        Err(Error::invalid_format(
-            "no HDF5 superblock found at expected offsets",
-        ))
+        Err(not_found())
     }
 
     /// Parse superblock at a known offset.
-    fn parse_at<R: ReadAt>(source: &R, offset: u64) -> Result<Self> {
+    pub(crate) fn parse_at<R: ReadAt>(source: &R, offset: u64) -> Result<Self> {
         // Read enough for version detection (byte 8 after magic)
         let mut header = [0u8; 12];
         source.read_at(offset, &mut header)?;

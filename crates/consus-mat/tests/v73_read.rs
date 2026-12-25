@@ -269,7 +269,7 @@ fn v73_char_array_roundtrip() {
     match arr {
         MatArray::Char(ca) => {
             assert_eq!(ca.shape, vec![2]);
-            assert_eq!(ca.data, "hi");
+            assert_eq!(ca.to_string_lossy(), "hi");
         }
         other => panic!("expected Char, got {:?}", other),
     }
@@ -310,7 +310,7 @@ fn v73_char_big_endian_dataset_roundtrip() {
     match arr {
         MatArray::Char(ca) => {
             assert_eq!(ca.shape, vec![2]);
-            assert_eq!(ca.data, "hi");
+            assert_eq!(ca.to_string_lossy(), "hi");
         }
         other => panic!("expected Char, got {:?}", other),
     }

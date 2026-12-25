@@ -158,7 +158,8 @@ pub fn read_string_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> R
             let ctx = file.context();
             let ref_size = 4 + ctx.offset_bytes() + 4;
             let raw = file.read_dataset_raw(&ds, Some(ref_size))?;
-            let byte_vecs = consus_hdf5::heap::resolve_vl_references(file.source(), &raw, ctx)?;
+            let byte_vecs =
+                consus_hdf5::heap::resolve_vl_references(file.addressed_source(), &raw, ctx)?;
             let mut strings = Vec::with_capacity(byte_vecs.len());
             for bytes in byte_vecs {
                 let s = core::str::from_utf8(&bytes)

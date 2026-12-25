@@ -37,8 +37,8 @@ use consus_core::Error;
 ///
 /// Parameterized over the I/O source to support both file and in-memory backends.
 pub struct Hdf5File<R: ReadAt> {
-    /// Underlying I/O source.
-    source: R,
+    /// Underlying I/O source, read at the addresses the file stores.
+    source: AddressedSource<R>,
     /// Parsed superblock.
     superblock: Superblock,
     /// Parsing context derived from the superblock.
@@ -118,6 +118,7 @@ pub(crate) fn checked_v1_chunk_btree_data_size(
 }
 
 mod access;
+mod addressed;
 #[cfg(feature = "alloc")]
 mod chunk_grid;
 mod chunk_read;
@@ -127,6 +128,7 @@ mod contiguous_reader;
 mod exact_float;
 #[cfg(feature = "alloc")]
 mod fixed_array;
+pub use addressed::AddressedSource;
 #[cfg(feature = "std")]
 pub use contiguous_reader::ContiguousDatasetReader;
 mod dataset_io;

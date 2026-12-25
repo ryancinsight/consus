@@ -7,6 +7,10 @@
 //! - `P`: precision (0 = f64, 1 = f32, 2 = i32, 3 = i16, 4 = u16, 5 = u8)
 //! - `T`: matrix type (0 = full numeric, 1 = text, 2 = sparse)
 //!
+//! The word is in the byte order of the machine that wrote the file. A valid
+//! word is at most 4999. A nonzero one read in the other order is at least
+//! 65536, so the value read as little-endian tells the order.
+//!
 //! ## Reference
 //!
 //! MATLAB Level 4 MAT-File Format, MathWorks Engineering Development Group.
@@ -15,6 +19,14 @@
 use alloc::string::String;
 
 use crate::error::MatError;
+
+/// Largest value that the digits of a type word can have, with `M` at most 4.
+const MAX_TYPE_WORD: u32 = 4999;
+
+/// Whether the record whose first four bytes are `type_word` is big-endian.
+pub(super) fn is_big_endian(type_word: [u8; 4]) -> bool {
+    u32::from_le_bytes(type_word) > MAX_TYPE_WORD
+}
 
 /// Decoded MAT v4 variable header.
 #[cfg(feature = "alloc")]
@@ -74,10 +86,18 @@ impl V4Header {
         let precision = ((remainder / 10) % 10) as u8;
         let matrix_type = (remainder % 10) as u8;
 
-        if matches!(machine, 2..=4) {
-            return Err(MatError::UnsupportedFeature(alloc::format!(
-                "MAT v4 machine type {machine} (VAX/Cray) is not supported"
-            )));
+        match machine {
+            0 | 1 => {}
+            2..=4 => {
+                return Err(MatError::UnsupportedFeature(alloc::format!(
+                    "MAT v4 machine type {machine} (VAX/Cray) is not supported"
+                )));
+            }
+            _ => {
+                return Err(MatError::InvalidFormat(alloc::format!(
+                    "MAT v4 type word {type_code} is not valid in either byte order"
+                )));
+            }
         }
 
         let elem_size = match precision {

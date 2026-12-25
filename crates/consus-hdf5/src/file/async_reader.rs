@@ -31,7 +31,7 @@ use consus_io::ReadAt;
 use crate::address::ParseContext;
 
 #[cfg(feature = "alloc")]
-use crate::constants::UNDEFINED_ADDRESS;
+use crate::constants::{HDF5_MAGIC, UNDEFINED_ADDRESS};
 
 #[cfg(feature = "alloc")]
 use crate::object_header::{OCHK_SIGNATURE, OHDR_SIGNATURE};
@@ -40,7 +40,7 @@ use crate::object_header::{OCHK_SIGNATURE, OHDR_SIGNATURE};
 use crate::object_header::message_types;
 
 #[cfg(all(feature = "async", feature = "alloc"))]
-use crate::superblock::Superblock;
+use crate::superblock::{Superblock, superblock_offsets};
 
 // ---------------------------------------------------------------------------
 // MultiRegionBuffer
@@ -302,11 +302,20 @@ pub(crate) fn scan_v1_continuations(
 // Superblock
 // ---------------------------------------------------------------------------
 
+/// Last superblock position that the first read of
+/// [`async_read_superblock`] covers.
+#[cfg(all(feature = "async", feature = "alloc"))]
+const LAST_WINDOW_OFFSET: u64 = 2048;
+
+/// Bytes that a superblock parser reads: the version 0/1 parser takes the most.
+#[cfg(all(feature = "async", feature = "alloc"))]
+const SUPERBLOCK_READ_BYTES: u64 = 96;
+
 /// Read and parse the HDF5 superblock from `source` asynchronously.
 ///
-/// Reads a window of up to 2112 bytes covering all valid superblock
-/// positions (0, 512, 1024, 2048) plus the maximum superblock size,
-/// then delegates to [`Superblock::read_from`].
+/// One read covers the superblock positions 0, 512, 1024, and 2048. Each later
+/// position of [`superblock_offsets`] costs one read, up to the end of the
+/// source.
 ///
 /// ## Errors
 ///
@@ -315,18 +324,30 @@ pub(crate) fn scan_v1_continuations(
 #[cfg(all(feature = "async", feature = "alloc"))]
 pub async fn async_read_superblock<R: AsyncReadAt + AsyncLength>(source: &R) -> Result<Superblock> {
     let file_len = AsyncLength::len(source).await.map_err(Error::from)?;
-    // 2048 (last valid search offset) + 64 (max superblock size) = 2112
-    let window = usize::try_from(file_len.min(2112)).map_err(|_| Error::Overflow)?;
-    if window == 0 {
+    if file_len == 0 {
         return Err(Error::InvalidFormat {
-            #[cfg(feature = "alloc")]
             message: alloc::string::String::from("empty source"),
         });
     }
     let ctx = ParseContext::new(8, 8);
-    let data = read_region(source, 0, window, &ctx).await?;
-    let buf = MultiRegionBuffer::from_single(0, data);
-    Superblock::read_from(&buf)
+    // `len` is bounded by the constants above, not by the file.
+    let region = async |offset: u64, len: u64| {
+        let len = usize::try_from(len.min(file_len - offset)).map_err(|_| Error::Overflow)?;
+        read_region(source, offset, len, &ctx).await
+    };
+    let window = region(0, LAST_WINDOW_OFFSET + SUPERBLOCK_READ_BYTES).await?;
+    for offset in superblock_offsets().take_while(|&offset| offset < file_len) {
+        let data = if offset <= LAST_WINDOW_OFFSET {
+            let start = usize::try_from(offset).map_err(|_| Error::Overflow)?;
+            window[start..].to_vec()
+        } else {
+            region(offset, SUPERBLOCK_READ_BYTES).await?
+        };
+        if data.starts_with(&HDF5_MAGIC) {
+            return Superblock::parse_at(&MultiRegionBuffer::from_single(offset, data), offset);
+        }
+    }
+    Err(crate::superblock::not_found())
 }
 
 // ---------------------------------------------------------------------------

@@ -129,6 +129,16 @@ pub fn read_element_bytes(
     pos: &mut usize,
     tag: &DataTag,
 ) -> Result<Vec<u8>, MatError> {
+    element_slice(data, pos, tag).map(<[u8]>::to_vec)
+}
+
+/// Borrow the payload of the element that `tag` describes, and advance `*pos`
+/// past it and its padding.
+pub(super) fn element_slice<'a>(
+    data: &'a [u8],
+    pos: &mut usize,
+    tag: &DataTag,
+) -> Result<&'a [u8], MatError> {
     if tag.small {
         if tag.nbytes > 4 {
             return Err(MatError::InvalidFormat(alloc::format!(
@@ -146,7 +156,7 @@ pub fn read_element_bytes(
                 "small element data truncated",
             )));
         }
-        let d = data[*pos..*pos + tag.nbytes].to_vec();
+        let d = &data[*pos..*pos + tag.nbytes];
         *pos = end;
         Ok(d)
     } else {
@@ -172,7 +182,7 @@ pub fn read_element_bytes(
                 data.len() - *pos
             )));
         }
-        let d = data[*pos..*pos + tag.nbytes].to_vec();
+        let d = &data[*pos..*pos + tag.nbytes];
         *pos = padded_end;
         Ok(d)
     }
@@ -184,8 +194,18 @@ pub fn read_subelement_bytes(
     local_pos: &mut usize,
     big_endian: bool,
 ) -> Result<(MiType, Vec<u8>), MatError> {
+    let (mi_type, bytes) = subelement_slice(payload, local_pos, big_endian)?;
+    Ok((mi_type, bytes.to_vec()))
+}
+
+/// Read a tag and borrow the payload of its element.
+pub(super) fn subelement_slice<'a>(
+    payload: &'a [u8],
+    local_pos: &mut usize,
+    big_endian: bool,
+) -> Result<(MiType, &'a [u8]), MatError> {
     let tag = read_tag(payload, local_pos, big_endian)?;
-    let bytes = read_element_bytes(payload, local_pos, &tag)?;
+    let bytes = element_slice(payload, local_pos, &tag)?;
     Ok((tag.mi_type, bytes))
 }
 
