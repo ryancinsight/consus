@@ -17,7 +17,7 @@ default = ["std", "v73", "compress"]
 std = ["alloc", "consus-core/std", "consus-io/std"]
 alloc = ["consus-core/alloc", "consus-io/alloc"]
 v73 = ["std", "dep:consus-hdf5", "consus-hdf5/std"]
-compress = ["std", "dep:flate2"]
+compress = ["std", "dep:flate2", "consus-hdf5?/deflate"]
 
 [dependencies]
 consus-core = { workspace = true }

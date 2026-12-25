@@ -11,7 +11,7 @@ mod imp {
     };
     use alloc::{format, string::String, vec, vec::Vec};
     use consus_core::{AttributeValue, Datatype, NodeType};
-    use consus_hdf5::dataset::StorageLayout;
+    use consus_hdf5::dataset::{Hdf5Dataset, StorageLayout};
     use consus_hdf5::file::Hdf5File;
     use consus_io::{ReadAt, SliceReader};
     pub fn read_mat_v73(data: &[u8]) -> Result<Vec<(String, MatArray)>, MatError> {
@@ -66,6 +66,29 @@ mod imp {
                 _ => None,
             })
     }
+    /// Whether `MATLAB_empty` marks the object as an empty array.
+    fn is_matlab_empty(attrs: &[consus_hdf5::attribute::Hdf5Attribute]) -> bool {
+        attrs
+            .iter()
+            .find(|a| a.name == "MATLAB_empty")
+            .and_then(|a| a.decode_value().ok())
+            .is_some_and(|v| match v {
+                AttributeValue::Uint(flag) => flag != 0,
+                AttributeValue::Int(flag) => flag != 0,
+                _ => false,
+            })
+    }
+    /// Element count of a shape that the file declares.
+    fn checked_numel(shape: &[usize]) -> Result<usize, MatError> {
+        shape
+            .iter()
+            .try_fold(1usize, |count, &dimension| count.checked_mul(dimension))
+            .ok_or_else(|| {
+                MatError::ShapeError(String::from(
+                    "v7.3: dimensions exceed the addressable element count",
+                ))
+            })
+    }
     /// Split a field's multi-element numeric array into per-struct-element scalars.
     ///
     /// For a non-scalar struct array with `numel` elements, each field HDF5 dataset
@@ -111,26 +134,46 @@ mod imp {
         let class = matlab_class_attr(&attrs).unwrap_or_else(|| String::from("double"));
         match file.node_type_at(addr).map_err(MatError::from)? {
             NodeType::Group => load_group(file, addr, &class, &attrs),
-            NodeType::Dataset | NodeType::NamedDatatype => load_dataset(file, addr, &class),
+            NodeType::Dataset | NodeType::NamedDatatype => {
+                if is_matlab_empty(&attrs) {
+                    // The dataset holds the dimensions, not the values.
+                    return Err(MatError::UnsupportedFeature(String::from(
+                        "v7.3 empty arrays (MATLAB_empty) are not supported",
+                    )));
+                }
+                load_dataset(file, addr, &class)
+            }
         }
     }
-    fn raw_bytes<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> Result<Vec<u8>, MatError> {
-        let ds = file.dataset_at(addr).map_err(MatError::from)?;
+    /// Read the `numel` elements of a dataset.
+    fn raw_bytes<R: ReadAt + Sync>(
+        file: &Hdf5File<R>,
+        ds: &Hdf5Dataset,
+        numel: usize,
+    ) -> Result<Vec<u8>, MatError> {
         match ds.layout {
             StorageLayout::Contiguous => {
-                let n = ds.shape.num_elements() * ds.datatype.element_size().unwrap_or(0);
+                let n = numel
+                    .checked_mul(ds.datatype.element_size().unwrap_or(0))
+                    .ok_or(consus_core::Error::Overflow)?;
                 let da = ds.data_address.ok_or_else(|| {
                     MatError::InvalidFormat(String::from(
                         "v7.3: contiguous dataset has no data address",
                     ))
                 })?;
+                // The last byte must exist before `n` sizes the buffer.
+                if let Some(last) = n.checked_sub(1) {
+                    let last = u64::try_from(last).map_err(|_| consus_core::Error::Overflow)?;
+                    file.read_contiguous_dataset_bytes(da, last, &mut [0])
+                        .map_err(MatError::from)?;
+                }
                 let mut buf = vec![0u8; n];
                 file.read_contiguous_dataset_bytes(da, 0, &mut buf)
                     .map_err(MatError::from)?;
                 Ok(buf)
             }
             StorageLayout::Chunked => file
-                .read_chunked_dataset_all_bytes(addr)
+                .read_chunked_dataset_all_bytes(ds.object_header_address)
                 .map_err(MatError::from),
             StorageLayout::Compact => Err(MatError::UnsupportedFeature(String::from(
                 "v7.3 compact layout",
@@ -192,15 +235,22 @@ mod imp {
         class: &str,
     ) -> Result<MatArray, MatError> {
         let ds = file.dataset_at(addr).map_err(MatError::from)?;
+        if matches!(ds.datatype, Datatype::Reference(_)) {
+            // Cell elements and the fields of a struct array.
+            return Err(MatError::UnsupportedFeature(String::from(
+                "v7.3 object references are not supported",
+            )));
+        }
         let shape: Vec<usize> = ds.shape.current_dims().into_iter().rev().collect();
+        let numel = checked_numel(&shape)?;
         match class {
             "logical" => {
-                let raw = raw_bytes(file, addr)?;
+                let raw = raw_bytes(file, &ds, numel)?;
                 let data: Vec<bool> = raw.iter().map(|&b| b != 0).collect();
                 Ok(MatArray::Logical(MatLogicalArray::new(shape, data)?))
             }
             "char" => {
-                let raw = raw_bytes(file, addr)?;
+                let raw = raw_bytes(file, &ds, numel)?;
                 Ok(MatArray::Char(decode_char_data(&raw, &ds.datatype, shape)?))
             }
             "sparse" => Err(MatError::UnsupportedFeature(String::from(
@@ -222,8 +272,16 @@ mod imp {
                             )
                         });
                         if let (Some((ro, rs)), Some((io, is))) = (rf, imf) {
-                            let raw = raw_bytes(file, addr)?;
                             let sz = *size;
+                            let inside = |offset: usize, width: usize| {
+                                offset.checked_add(width).is_some_and(|end| end <= sz)
+                            };
+                            if sz == 0 || !inside(ro, rs) || !inside(io, is) {
+                                return Err(MatError::InvalidFormat(String::from(
+                                    "v7.3: complex field lies outside its element",
+                                )));
+                            }
+                            let raw = raw_bytes(file, &ds, numel)?;
                             let mut rd = Vec::new();
                             let mut id = Vec::new();
                             for e in raw.chunks_exact(sz) {
@@ -232,10 +290,10 @@ mod imp {
                             }
                             (rd, Some(id))
                         } else {
-                            (raw_bytes(file, addr)?, None)
+                            (raw_bytes(file, &ds, numel)?, None)
                         }
                     }
-                    _ => (raw_bytes(file, addr)?, None),
+                    _ => (raw_bytes(file, &ds, numel)?, None),
                 };
                 Ok(MatArray::Numeric(MatNumericArray {
                     class: nc,
@@ -255,13 +313,19 @@ mod imp {
         class: &str,
         attrs: &[consus_hdf5::attribute::Hdf5Attribute],
     ) -> Result<MatArray, MatError> {
+        if attrs.iter().any(|a| a.name == "MATLAB_sparse") {
+            // MATLAB stores a sparse matrix as a group of `data`, `ir`, and `jc`.
+            return Err(MatError::UnsupportedFeature(String::from(
+                "v7.3 sparse datasets are not supported",
+            )));
+        }
         let children = file.list_group_at(addr).map_err(MatError::from)?;
         if class == "struct" {
             // Preserve struct array shape from the MATLAB_dims attribute.
             // For a non-scalar struct array, MATLAB_dims encodes [M, N, ...].
             // Absent attribute means scalar struct; fall back to [1, 1].
             let struct_shape = matlab_dims_attr(attrs).unwrap_or_else(|| vec![1, 1]);
-            let numel: usize = struct_shape.iter().product::<usize>().max(1);
+            let numel = checked_numel(&struct_shape)?.max(1);
             let mut data = Vec::new();
             for child in &children {
                 let (nm, fa, _) = child;
