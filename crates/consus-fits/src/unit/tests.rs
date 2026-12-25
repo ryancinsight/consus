@@ -29,6 +29,75 @@ fn unsigned_sixteen_convention_is_scale_one_zero_32768() {
 }
 
 #[test]
+fn unsigned_conventions_are_exact_in_integers() {
+    // FITS 4.0 Table 11: BZERO and the range of the type it stands for.
+    let cases = [
+        (-128, i64::from(u8::MIN), -128, i64::from(u8::MAX), 127),
+        (
+            1 << 15,
+            i64::from(i16::MIN),
+            0,
+            i64::from(i16::MAX),
+            i128::from(u16::MAX),
+        ),
+        (
+            1 << 31,
+            i64::from(i32::MIN),
+            0,
+            i64::from(i32::MAX),
+            i128::from(u32::MAX),
+        ),
+        (1_i128 << 63, i64::MIN, 0, i64::MAX, i128::from(u64::MAX)),
+    ];
+    for (zero, low, physical_low, high, physical_high) in cases {
+        // The same offset reaches here as an integer card or a real card.
+        for bzero in [
+            u64::try_from(zero).map_or_else(|_| Bzero::from(zero as i64), Bzero::from),
+            Bzero::new(zero as f64),
+        ] {
+            assert_eq!(bzero.integer(), Some(zero));
+            let scaling = FitsScaling::from_typed_keywords(None, Some(bzero));
+            assert_eq!(scaling.to_physical_integer(low), Some(physical_low));
+            assert_eq!(scaling.to_physical_integer(high), Some(physical_high));
+        }
+    }
+}
+
+#[test]
+fn integer_zero_above_the_f64_mantissa_is_not_rounded() {
+    // 2^53 + 1 and 2^64 - 1 have no f64.
+    for zero in [(1_u64 << 53) + 1, u64::MAX] {
+        let bzero = Bzero::from(zero);
+        assert_eq!(bzero.integer(), Some(i128::from(zero)));
+        assert_eq!(bzero.offset(), zero as f64);
+        assert_ne!(bzero, Bzero::new(zero as f64));
+        let scaling = FitsScaling::from_typed_keywords(Some(Bscale::new(1.0)), Some(bzero));
+        assert_eq!(scaling.to_physical_integer(1), Some(i128::from(zero) + 1));
+    }
+    assert_eq!(
+        Bzero::from(i64::MIN + 1).integer(),
+        Some(i128::from(i64::MIN) + 1)
+    );
+    assert_eq!(Bzero::from(32768_u64), Bzero::new(32768.0));
+}
+
+#[test]
+fn integer_scaling_is_absent_when_the_result_is_not_an_integer() {
+    for (scale, zero) in [
+        (Some(2.0), Some(0.0)),
+        (None, Some(0.5)),
+        (None, Some(f64::NAN)),
+        (None, Some(f64::INFINITY)),
+        // Above 2^64 an integer card is only known to the nearest f64.
+        (None, Some(1e30)),
+    ] {
+        let scaling = FitsScaling::from_keywords(scale, zero);
+        assert_eq!(scaling.to_physical_integer(3), None, "{scale:?} {zero:?}");
+    }
+    assert_eq!(FitsScaling::identity().to_physical_integer(3), Some(3));
+}
+
+#[test]
 fn metre_and_kilometre_use_aequitas_scales() {
     let metres = FitsUnit::parse("m");
     let parsed = metres.parsed().expect("metre");

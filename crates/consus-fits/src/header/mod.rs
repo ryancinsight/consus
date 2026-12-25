@@ -29,6 +29,7 @@
 //!
 //! ```text
 //! header/
+//! ├── access.rs    # typed keyword lookups for descriptors
 //! ├── card.rs      # 80-character card image model
 //! ├── keyword.rs   # canonical keyword normalization and classification
 //! ├── value.rs     # typed FITS header value model
@@ -42,6 +43,8 @@
 //! - Validation is value-semantic and does not depend on file I/O.
 //! - Public exports are limited to canonical header-facing types and functions.
 
+#[cfg(feature = "alloc")]
+mod access;
 pub mod card;
 pub mod keyword;
 pub mod parser;

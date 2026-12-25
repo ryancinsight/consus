@@ -57,6 +57,17 @@ impl FitsHduKind {
         }
     }
 
+    /// The byte that fills the last data record after the data.
+    ///
+    /// ASCII tables are filled with spaces (FITS 4.0 section 7.2.3). Arrays and
+    /// binary tables are filled with zero bits (sections 3.3.2 and 7.3.3).
+    pub const fn fill_byte(self) -> u8 {
+        match self {
+            Self::AsciiTableExtension => b' ',
+            Self::Primary | Self::ImageExtension | Self::BinaryTableExtension => 0,
+        }
+    }
+
     /// Return whether this is the primary HDU kind.
     pub const fn is_primary(self) -> bool {
         matches!(self, Self::Primary)

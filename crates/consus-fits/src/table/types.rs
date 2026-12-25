@@ -11,12 +11,48 @@ use consus_core::{Datatype, Error, Result, Shape};
 #[cfg(feature = "alloc")]
 use crate::header::FitsHeader;
 #[cfg(feature = "alloc")]
-use crate::types::{binary_format_element_size, parse_binary_format, tform_to_datatype};
+use crate::types::format::{AsciiTform, BinaryTform, tform_to_datatype};
 #[cfg(feature = "alloc")]
 use crate::unit::{ByteWidth, ColumnOffset, FitsScaling, FitsTableColumnParts, FitsUnit};
 
 #[cfg(feature = "alloc")]
-use super::parse::{invalid_format, parse_required_string, parse_table_core, validate_xtension};
+use super::parse::{invalid_format, parse_table_core, validate_xtension};
+
+/// Strings packed into one binary `rA` field: `count` strings of `width` bytes.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StringArray {
+    pub(super) width: usize,
+    pub(super) count: usize,
+}
+
+#[cfg(feature = "alloc")]
+impl StringArray {
+    /// Split a field of `repeat` characters by the `TDIMn` text `(w,n,..)`.
+    pub(super) fn from_tdim(tdim: &str, repeat: usize) -> Option<Self> {
+        let mut axes = tdim
+            .trim()
+            .strip_prefix('(')?
+            .strip_suffix(')')?
+            .split(',')
+            .map(|axis| axis.trim().parse::<usize>().ok());
+        let width = axes.next()??;
+        // One axis restates the string length and declares no array.
+        let mut count = axes.next()??;
+        for axis in axes {
+            count = count.checked_mul(axis?)?;
+        }
+        let fits = width.checked_mul(count)? <= repeat;
+        (fits && width > 0).then_some(Self { width, count })
+    }
+
+    /// Split a field of `repeat` characters by the `rAw` substring width.
+    fn from_tform(tform: BinaryTform) -> Option<Self> {
+        let width = tform.substring_len()?;
+        let count = tform.repeat() / width;
+        (count > 1).then_some(Self { width, count })
+    }
+}
 
 /// FITS table column descriptor.
 ///
@@ -35,6 +71,15 @@ pub struct FitsTableColumn {
     display: Option<String>,
     null: Option<String>,
     scaling: FitsScaling,
+    // Everything below derives from the fields above, once per column, so that
+    // decoding a cell does not parse text again.
+    /// `TNULLn` as an integer, when it is one.
+    null_integer: Option<i64>,
+    /// `format` read as a binary-table and as an ASCII-table `TFORMn`.
+    binary_tform: Option<BinaryTform>,
+    ascii_tform: Option<AsciiTform>,
+    /// The strings inside a character field, from `TDIMn` or `rAw`.
+    string_array: Option<StringArray>,
 }
 
 #[cfg(feature = "alloc")]
@@ -53,7 +98,15 @@ impl FitsTableColumn {
     /// }
     /// ```
     pub fn from_parts(parts: FitsTableColumnParts) -> Self {
+        let binary_tform = BinaryTform::parse(&parts.format).ok();
         Self {
+            null_integer: parts
+                .null_sentinel
+                .as_deref()
+                .and_then(|text| text.trim().parse().ok()),
+            binary_tform,
+            ascii_tform: AsciiTform::parse(&parts.format).ok(),
+            string_array: binary_tform.and_then(StringArray::from_tform),
             index: parts.index,
             name: parts.name,
             format: parts.format,
@@ -71,8 +124,8 @@ impl FitsTableColumn {
 
     /// Construct a binary table column descriptor from a `TFORMn` value.
     ///
-    /// Derives `datatype` via [`tform_to_datatype`] and `byte_width` as
-    /// `repeat * binary_format_element_size(code)` from [`parse_binary_format`].
+    /// Derives `datatype` via [`tform_to_datatype`] and `byte_width` via
+    /// [`BinaryTform::byte_width`].
     ///
     /// ## Errors
     ///
@@ -80,10 +133,7 @@ impl FitsTableColumn {
     /// FITS binary table format code.
     pub fn from_binary_tform(parts: FitsTableColumnParts) -> Result<Self> {
         let datatype = tform_to_datatype(&parts.format)?;
-        let (repeat, code) = parse_binary_format(parts.format.trim_end())?;
-        let byte_width = binary_format_element_size(code)
-            .checked_mul(repeat)
-            .ok_or(Error::Overflow)?;
+        let byte_width = BinaryTform::parse(&parts.format)?.byte_width()?;
         Ok(Self::from_parts(FitsTableColumnParts {
             datatype,
             byte_width: ByteWidth::new(byte_width),
@@ -127,6 +177,31 @@ impl FitsTableColumn {
         self.col_offset = ColumnOffset::new(offset);
     }
 
+    /// Replace the string layout that `TFORMn` implies with that of `TDIMn`.
+    pub(super) fn set_string_array(&mut self, strings: StringArray) {
+        self.string_array = Some(strings);
+    }
+
+    pub(super) const fn string_array(&self) -> Option<StringArray> {
+        self.string_array
+    }
+
+    /// `TFORMn` as a binary-table format, or the error that explains why not.
+    pub(super) fn binary_tform(&self) -> Result<BinaryTform> {
+        match self.binary_tform {
+            Some(tform) => Ok(tform),
+            None => BinaryTform::parse(&self.format),
+        }
+    }
+
+    /// `TFORMn` as an ASCII-table format, or the error that explains why not.
+    pub(super) fn ascii_tform(&self) -> Result<AsciiTform> {
+        match self.ascii_tform {
+            Some(tform) => Ok(tform),
+            None => AsciiTform::parse(&self.format),
+        }
+    }
+
     /// Return the optional unit string from `TUNITn`.
     pub fn unit(&self) -> Option<&str> {
         self.unit.source()
@@ -148,6 +223,13 @@ impl FitsTableColumn {
         self.scaling.to_physical(stored)
     }
 
+    /// `stored + TZERO` without rounding, for the unsigned-integer convention.
+    /// See [`FitsScaling::to_physical_integer`].
+    #[must_use]
+    pub const fn to_physical_integer(&self, stored: i64) -> Option<i128> {
+        self.scaling.to_physical_integer(stored)
+    }
+
     /// The physical value in coherent SI when `TUNITn` parsed.
     #[must_use]
     pub fn to_si(&self, stored: f64) -> Option<RuntimeQuantity<f64>> {
@@ -159,9 +241,24 @@ impl FitsTableColumn {
         self.display.as_deref()
     }
 
-    /// Return the optional null sentinel from `TNULLn`.
+    /// Return the text of the optional null sentinel from `TNULLn`.
+    ///
+    /// In an ASCII table this is the string that marks an undefined field. In a
+    /// binary table it is the integer token, see
+    /// [`FitsTableColumn::null_integer`].
     pub fn null(&self) -> Option<&str> {
         self.null.as_deref()
+    }
+
+    /// Return the `TNULLn` sentinel as an integer, when it is one.
+    ///
+    /// Binary tables compare it with the stored value of a `B`, `I`, `J`, or
+    /// `K` element, before `TSCALn` and `TZEROn` (FITS 4.0 section 7.3.2). An
+    /// equal element decodes as [`FitsColumnValue::Undefined`].
+    ///
+    /// [`FitsColumnValue::Undefined`]: super::FitsColumnValue::Undefined
+    pub const fn null_integer(&self) -> Option<i64> {
+        self.null_integer
     }
 
     /// Return the optional scale factor from `TSCALn`.
@@ -366,8 +463,7 @@ pub enum FitsTableDescriptor {
 impl FitsTableDescriptor {
     /// Parse a table descriptor from a FITS header by inspecting `XTENSION`.
     pub fn from_header(header: &FitsHeader) -> Result<Self> {
-        let xtension = parse_required_string(header, "XTENSION")?.trim_end();
-        match xtension {
+        match header.required_string("XTENSION")? {
             "TABLE" => FitsAsciiTableDescriptor::from_header(header).map(Self::Ascii),
             "BINTABLE" => FitsBinaryTableDescriptor::from_header(header).map(Self::Binary),
             _ => invalid_format("unsupported FITS table XTENSION value"),
@@ -733,6 +829,104 @@ mod tests {
             &result,
             "invalid format: FITS BINTABLE column byte widths do not sum to NAXIS1",
         );
+    }
+
+    #[test]
+    fn columns_after_a_bit_column_start_at_the_packed_width() {
+        let bytes = header_bytes(&[
+            "XTENSION= 'BINTABLE'",
+            "BITPIX  = 8",
+            "NAXIS   = 2",
+            "NAXIS1  = 15",
+            "NAXIS2  = 1",
+            "PCOUNT  = 0",
+            "GCOUNT  = 1",
+            "TFIELDS = 4",
+            "TFORM1  = '3X      '",
+            "TFORM2  = '16X     '",
+            "TFORM3  = 'PJ(2)   '",
+            "TFORM4  = 'J       '",
+            "END",
+        ]);
+        let header = parse_extension_header_bytes(&bytes).unwrap();
+        let descriptor = FitsBinaryTableDescriptor::from_header(&header).unwrap();
+        let layout: Vec<_> = descriptor
+            .columns()
+            .iter()
+            .map(|column| (column.col_offset(), column.byte_width()))
+            .collect();
+        assert_eq!(layout, [(0, 1), (1, 2), (3, 8), (11, 4)]);
+    }
+
+    #[test]
+    fn tnull_of_any_scalar_type_does_not_reject_the_table() {
+        // The card, `null()`, and `null_integer()`. astropy 8.0.3 opens a
+        // binary table whose TNULLn is not an integer, with a warning.
+        for (tnull, text, integer) in [
+            ("TNULL1  =                 -999", "-999", Some(-999)),
+            ("TNULL1  = '-999    '", "-999", Some(-999)),
+            ("TNULL1  =               -999.5", "-999.5", None),
+            ("TNULL1  = 'N/A     '", "N/A", None),
+        ] {
+            let binary = header_bytes(&[
+                "XTENSION= 'BINTABLE'",
+                "BITPIX  = 8",
+                "NAXIS   = 2",
+                "NAXIS1  = 4",
+                "NAXIS2  = 1",
+                "PCOUNT  = 0",
+                "GCOUNT  = 1",
+                "TFIELDS = 1",
+                "TFORM1  = 'J       '",
+                tnull,
+                "END",
+            ]);
+            let ascii = header_bytes(&[
+                "XTENSION= 'TABLE   '",
+                "BITPIX  = 8",
+                "NAXIS   = 2",
+                "NAXIS1  = 6",
+                "NAXIS2  = 1",
+                "PCOUNT  = 0",
+                "GCOUNT  = 1",
+                "TFIELDS = 1",
+                "TFORM1  = 'I6      '",
+                tnull,
+                "END",
+            ]);
+            for bytes in [binary, ascii] {
+                let header = parse_extension_header_bytes(&bytes).unwrap();
+                let descriptor = FitsTableDescriptor::from_header(&header).unwrap();
+                let column = &descriptor.columns()[0];
+                assert_eq!(column.null(), Some(text), "{tnull}");
+                assert_eq!(column.null_integer(), integer, "{tnull}");
+            }
+        }
+    }
+
+    #[test]
+    fn string_arrays_follow_tdim_and_raw_formats() {
+        let array = |width, count| Some(StringArray { width, count });
+        for (tdim, repeat, expected) in [
+            ("(5,4)", 20, array(5, 4)),
+            (" ( 5 , 2 , 2 ) ", 20, array(5, 4)),
+            // Fewer elements than the field: the rest is undefined fill.
+            ("(5,3)", 20, array(5, 3)),
+            // One axis is the plain string.
+            ("(20)", 20, None),
+            // Not a part of the field, or not a shape.
+            ("(5,5)", 20, None),
+            ("(0,4)", 20, None),
+            ("5,4", 20, None),
+            ("(5,x)", 20, None),
+            ("(9223372036854775807,9223372036854775807)", 20, None),
+        ] {
+            assert_eq!(StringArray::from_tdim(tdim, repeat), expected, "{tdim}");
+        }
+        for (tform, expected) in [("20A5", array(5, 4)), ("20A20", None), ("20A", None)] {
+            let tform = BinaryTform::parse(tform).unwrap();
+            assert_eq!(StringArray::from_tform(tform), expected, "{tform:?}");
+        }
     }
 
     #[test]

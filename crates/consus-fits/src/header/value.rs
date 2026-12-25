@@ -211,6 +211,23 @@ impl IntegerValue {
             .parse::<i64>()
             .map_err(|_| invalid_format("invalid FITS integer value"))
     }
+
+    /// Parse the integer token as `u64`.
+    ///
+    /// The unsigned 64-bit convention writes `BZERO = 9223372036854775808`,
+    /// one above `i64::MAX`.
+    pub fn to_u64(&self) -> Result<u64> {
+        self.raw
+            .parse::<u64>()
+            .map_err(|_| invalid_format("invalid FITS integer value"))
+    }
+
+    /// The `f64` nearest to the integer token, whatever its magnitude.
+    pub fn to_f64(&self) -> Result<f64> {
+        self.raw
+            .parse::<f64>()
+            .map_err(|_| invalid_format("invalid FITS integer value"))
+    }
 }
 
 #[cfg(feature = "alloc")]
@@ -448,6 +465,22 @@ mod tests {
         let integer = value.as_integer().unwrap();
         assert_eq!(integer.raw, "-32");
         assert_eq!(integer.to_i64().unwrap(), -32);
+    }
+
+    #[test]
+    fn integer_above_i64_max_keeps_its_value() {
+        // BZERO of the unsigned 64-bit convention (FITS 4.0 Table 11).
+        let value = HeaderValue::parse("9223372036854775808").unwrap();
+        let integer = value.as_integer().unwrap();
+        assert!(integer.to_i64().is_err());
+        assert_eq!(integer.to_u64().unwrap(), 1_u64 << 63);
+        assert_eq!(integer.to_f64().unwrap(), 9_223_372_036_854_775_808.0);
+
+        // 42 digits: outside u64, still a valid FITS integer token.
+        let value = HeaderValue::parse("100000000000000000000000000000000000000000").unwrap();
+        let integer = value.as_integer().unwrap();
+        assert!(integer.to_u64().is_err());
+        assert_eq!(integer.to_f64().unwrap(), 1e41);
     }
 
     #[test]

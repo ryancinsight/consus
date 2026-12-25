@@ -1,4 +1,5 @@
 use super::*;
+use consus_core::test_support::assert_rejects;
 use consus_core::{Error, Selection};
 use consus_io::MemCursor;
 
@@ -227,4 +228,111 @@ fn informational_keywords_with_odd_values_do_not_reject_the_image() {
             .is_some_and(|unit| unit.parsed().is_some());
         assert_eq!(parsed, *expect_kilometre, "{extra:?}");
     }
+}
+
+#[test]
+fn integer_bzero_cards_of_any_size_parse() {
+    // The card text, the nearest f64, and the exact value when it is known.
+    let cases: &[(&str, f64, Option<i128>)] = &[
+        (
+            "BZERO   =  9223372036854775808",
+            9_223_372_036_854_775_808.0,
+            Some(1 << 63),
+        ),
+        (
+            "BZERO   = 9.223372036854775808E+18",
+            9_223_372_036_854_775_808.0,
+            Some(1 << 63),
+        ),
+        ("BZERO   =                -128", -128.0, Some(-128)),
+        (
+            "BZERO   =     9007199254740993",
+            9_007_199_254_740_992.0,
+            Some(9_007_199_254_740_993),
+        ),
+        ("BZERO   = 100000000000000000000", 1e20, None),
+    ];
+    for &(bzero, nearest, exact) in cases {
+        let bytes = header_bytes(&[
+            "SIMPLE  =                    T",
+            "BITPIX  =                   64",
+            "NAXIS   =                    1",
+            "NAXIS1  =                    2",
+            "BSCALE  =                    1",
+            bzero,
+            "END",
+        ]);
+        let header = parse_header_bytes(&bytes).unwrap();
+        let descriptor = FitsImageDescriptor::from_header(&header).unwrap();
+        assert_eq!(descriptor.scaling().bzero.offset(), nearest, "{bzero}");
+        assert_eq!(descriptor.scaling().bzero.integer(), exact, "{bzero}");
+        assert_eq!(
+            descriptor.to_physical_integer(5),
+            exact.map(|zero| zero + 5),
+            "{bzero}"
+        );
+    }
+}
+
+#[test]
+fn naxis_zero_has_no_elements() {
+    let bytes = header_bytes(&[
+        "SIMPLE  =                    T",
+        "BITPIX  =                  -64",
+        "NAXIS   =                    0",
+        "END",
+    ]);
+    let header = parse_header_bytes(&bytes).unwrap();
+    let descriptor = FitsImageDescriptor::from_header(&header).unwrap();
+    assert_eq!(descriptor.rank(), 0);
+    assert_eq!(descriptor.shape().num_elements(), 0);
+    assert_eq!(descriptor.num_image_elements(), 0);
+    assert_eq!(descriptor.logical_data_len().unwrap(), 0);
+}
+
+#[test]
+fn an_overflowing_axis_product_is_an_error() {
+    let descriptor = FitsImageDescriptor::new(
+        Bitpix::U8,
+        vec![usize::MAX, 2],
+        FitsImageScaling::identity(),
+        None,
+    );
+    assert!(matches!(
+        descriptor.logical_data_len(),
+        Err(Error::Overflow)
+    ));
+}
+
+#[test]
+fn naxis_outside_the_standard_range_is_rejected_before_allocating() {
+    // FITS 4.0 section 4.4.1.1: 0 to 999. When the card sized the axis list
+    // directly, the first value panicked and the second reserved 8 GB.
+    for naxis in ["9223372036854775807", "1000000000", "1000", "-1"] {
+        let card = alloc::format!("NAXIS   = {naxis:>20}");
+        let bytes = header_bytes(&[
+            "XTENSION= 'IMAGE   '",
+            "BITPIX  =                    8",
+            &card,
+            "END",
+        ]);
+        let header = crate::file::types::parse_extension_header_bytes(&bytes).unwrap();
+        assert_rejects(
+            &FitsImageDescriptor::from_header(&header),
+            "invalid format: NAXIS must be an integer from 0 to 999",
+        );
+    }
+
+    // 999 is in range. This header fails on its missing axis cards instead.
+    let bytes = header_bytes(&[
+        "SIMPLE  =                    T",
+        "BITPIX  =                    8",
+        "NAXIS   =                  999",
+        "END",
+    ]);
+    let header = parse_header_bytes(&bytes).unwrap();
+    assert_rejects(
+        &FitsImageDescriptor::from_header(&header),
+        "invalid format: missing required FITS keyword: NAXIS1",
+    );
 }

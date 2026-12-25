@@ -14,7 +14,8 @@
 //!
 //! ## Invariants
 //!
-//! - Standard keywords are trimmed, ASCII, non-empty, and at most 8 characters.
+//! - Standard keywords are trimmed, ASCII, and at most 8 characters. Only the
+//!   blank commentary keyword ([`FitsKeyword::blank`]) is empty.
 //! - Hierarchical keywords are represented canonically without the `HIERARCH`
 //!   prefix and preserve segment order.
 //! - Reserved keyword classification is centralized here.
@@ -43,6 +44,9 @@ use core::fmt;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FitsKeyword {
     /// Standard FITS keyword occupying the 8-character keyword field.
+    ///
+    /// The empty string is the blank commentary keyword, see
+    /// [`FitsKeyword::blank`].
     Standard(String),
     /// Hierarchical keyword represented as ordered path segments.
     Hierarchical(Vec<String>),
@@ -50,6 +54,16 @@ pub enum FitsKeyword {
 
 #[cfg(feature = "alloc")]
 impl FitsKeyword {
+    /// The blank keyword: columns 1-8 of the card are spaces.
+    ///
+    /// FITS 4.0 section 4.4.2.4 defines such a card as commentary, like
+    /// `COMMENT` and `HISTORY`. Its canonical name is the empty string.
+    /// [`FitsKeyword::parse`] still rejects an empty name, so a lookup cannot
+    /// ask for this keyword by accident.
+    pub const fn blank() -> Self {
+        Self::Standard(String::new())
+    }
+
     /// Construct a canonical keyword from a raw card keyword field or a raw
     /// hierarchical keyword payload.
     ///
@@ -218,6 +232,17 @@ impl FitsKeyword {
     /// Returns `true` if this keyword is `COMMENT`.
     pub fn is_comment(&self) -> bool {
         matches!(self.reserved_class(), Some(ReservedKeywordClass::Comment))
+    }
+
+    /// Returns `true` if this is the blank commentary keyword.
+    pub fn is_blank(&self) -> bool {
+        matches!(self, Self::Standard(name) if name.is_empty())
+    }
+
+    /// Returns `true` if a card with this keyword is commentary: `COMMENT`,
+    /// `HISTORY`, or a blank keyword (FITS 4.0 section 4.4.2.4).
+    pub fn is_commentary(&self) -> bool {
+        self.is_blank() || self.is_comment() || self.is_history()
     }
 
     /// Returns the standard keyword text if this is a standard keyword.

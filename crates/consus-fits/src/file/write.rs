@@ -1,10 +1,7 @@
-#[cfg(feature = "alloc")]
-use alloc::vec;
-
 use consus_core::{Error, FileWrite, Result, Selection};
 use consus_io::{Length, ReadAt, WriteAt};
 
-use crate::datastructure::FitsDataSpan;
+use crate::datastructure::{FITS_LOGICAL_RECORD_LEN, FitsDataSpan};
 use crate::hdu::{FitsHdu, FitsHduPayload};
 use crate::image::FitsImageDescriptor;
 use crate::table::{FitsAsciiTableDescriptor, FitsBinaryTableDescriptor};
@@ -54,7 +51,12 @@ pub(super) fn write_hdu_payload<IO: WriteAt>(
         FitsHduPayload::BinaryTable(table) => {
             write_binary_table_payload(io, table, hdu.data_span(), selection, data)
         }
+    }?;
+
+    if matches!(selection, Selection::All) {
+        write_fill(io, hdu.data_span(), hdu.kind().fill_byte())?;
     }
+    Ok(())
 }
 
 #[cfg(feature = "alloc")]
@@ -75,7 +77,6 @@ fn write_image_payload<IO: WriteAt>(
                 });
             }
             io.write_at(span.offset(), &data[..logical_len])?;
-            write_zero_padding(io, span)?;
             Ok(())
         }
         Selection::None => Ok(()),
@@ -138,7 +139,6 @@ fn write_table_payload<IO: WriteAt>(
                 });
             }
             io.write_at(span.offset(), &data[..logical_len])?;
-            write_zero_padding(io, span)?;
             Ok(())
         }
         Selection::None => Ok(()),
@@ -192,8 +192,9 @@ fn write_table_payload<IO: WriteAt>(
     }
 }
 
+/// Fill the last data record after the logical payload with `fill`.
 #[cfg(feature = "alloc")]
-fn write_zero_padding<IO: WriteAt>(io: &mut IO, span: FitsDataSpan) -> Result<()> {
+fn write_fill<IO: WriteAt>(io: &mut IO, span: FitsDataSpan, fill: u8) -> Result<()> {
     let padding_len = span.padding_len();
     if padding_len == 0 {
         return Ok(());
@@ -203,7 +204,7 @@ fn write_zero_padding<IO: WriteAt>(io: &mut IO, span: FitsDataSpan) -> Result<()
         .offset()
         .checked_add(u64::try_from(span.logical_len()).map_err(|_| Error::Overflow)?)
         .ok_or(Error::Overflow)?;
-    let zeros = vec![0u8; padding_len];
-    io.write_at(padding_offset, &zeros)?;
-    Ok(())
+    // The padding completes one record, so it is always shorter than a record.
+    let record = [fill; FITS_LOGICAL_RECORD_LEN];
+    io.write_at(padding_offset, &record[..padding_len])
 }

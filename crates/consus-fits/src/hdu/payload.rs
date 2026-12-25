@@ -1,3 +1,7 @@
+use consus_core::Result;
+
+use super::kind::FitsHduKind;
+use crate::header::FitsHeader;
 use crate::image::FitsImageDescriptor;
 use crate::table::{FitsAsciiTableDescriptor, FitsBinaryTableDescriptor};
 
@@ -16,6 +20,30 @@ pub enum FitsHduPayload {
 }
 
 impl FitsHduPayload {
+    /// Parse the descriptor that belongs to `kind`.
+    pub(crate) fn from_header(kind: FitsHduKind, header: &FitsHeader) -> Result<Self> {
+        match kind {
+            FitsHduKind::Primary | FitsHduKind::ImageExtension => {
+                FitsImageDescriptor::from_header(header).map(Self::Image)
+            }
+            FitsHduKind::AsciiTableExtension => {
+                FitsAsciiTableDescriptor::from_header(header).map(Self::AsciiTable)
+            }
+            FitsHduKind::BinaryTableExtension => {
+                FitsBinaryTableDescriptor::from_header(header).map(Self::BinaryTable)
+            }
+        }
+    }
+
+    /// Length of the data unit in bytes, before padding to a record.
+    pub(crate) fn logical_data_len(&self) -> Result<usize> {
+        match self {
+            Self::Image(value) => value.logical_data_len(),
+            Self::AsciiTable(value) => value.logical_data_len(),
+            Self::BinaryTable(value) => value.logical_data_len(),
+        }
+    }
+
     /// Return whether this payload is image-like.
     pub const fn is_image(&self) -> bool {
         matches!(self, Self::Image(_))

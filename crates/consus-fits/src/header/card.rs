@@ -17,7 +17,7 @@
 //!
 //! - standard 8-character keywords
 //! - hierarchical keywords via `HIERARCH`
-//! - commentary cards (`COMMENT`, `HISTORY`)
+//! - commentary cards (`COMMENT`, `HISTORY`, and a blank keyword field)
 //! - `END` cards
 //! - `CONTINUE` cards for long-string continuation
 //! - value/comment splitting for ordinary value cards
@@ -117,13 +117,18 @@ impl FitsCard {
         }
 
         let keyword_field = &text[..8];
-        let keyword = parse_keyword(keyword_field, false)?;
+        // A blank keyword field marks a commentary card, not a malformed one.
+        let keyword = if keyword_field.bytes().all(|byte| byte == b' ') {
+            FitsKeyword::blank()
+        } else {
+            parse_keyword(keyword_field, false)?
+        };
 
         if keyword.is_end() {
             return Ok(Self::new(raw_array, keyword, false, None, None, None));
         }
 
-        if keyword.is_comment() || keyword.is_history() {
+        if keyword.is_commentary() {
             let comment = trim_right_spaces(&text[8..]).trim_start();
             let comment = if comment.is_empty() {
                 None
@@ -233,7 +238,7 @@ impl FitsCard {
 
     /// Return whether this is a commentary card.
     pub fn is_commentary(&self) -> bool {
-        self.keyword.is_comment() || self.keyword.is_history()
+        self.keyword.is_commentary()
     }
 
     /// Return whether this card terminates the header.
@@ -421,6 +426,27 @@ mod tests {
             card.comment(),
             Some("This FITS header uses commentary cards for descriptive text")
         );
+    }
+
+    #[test]
+    fn blank_keyword_cards_are_commentary() {
+        // FITS 4.0 section 4.4.2.4: columns 9-80 are free text, so "= " there
+        // is not a value indicator.
+        let cases = [
+            ("", None),
+            ("        section", Some("section")),
+            ("        = 5 / not a value", Some("= 5 / not a value")),
+        ];
+        for (text, comment) in cases {
+            let raw = card_bytes(text);
+            let card = FitsCard::parse(&raw).unwrap();
+            assert!(card.is_commentary(), "{text:?}");
+            assert!(card.keyword().is_blank(), "{text:?}");
+            assert!(!card.has_value(), "{text:?}");
+            assert_eq!(card.value(), None, "{text:?}");
+            assert_eq!(card.comment(), comment, "{text:?}");
+            assert_eq!(card.into_raw(), raw, "{text:?}");
+        }
     }
 
     #[test]

@@ -20,7 +20,8 @@
 //! - the logical payload size is `NAXIS1 * NAXIS2`
 //!
 //! FITS stores table payloads in row-major record order. The data unit is padded
-//! with zero bytes to the next 2880-byte boundary.
+//! to the next 2880-byte boundary, with zero bytes for a binary table and with
+//! spaces for an ASCII table.
 //!
 //! ## Architectural role
 //!
