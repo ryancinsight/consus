@@ -23,6 +23,28 @@ use consus_io::WriteAt;
 // Generalised V2 object header writer
 // ---------------------------------------------------------------------------
 
+/// Check that the size field of each message can hold its size.
+///
+/// ## Errors
+///
+/// [`Error::CapacityExceeded`] for the first message over 65,535 bytes.
+#[cfg(feature = "alloc")]
+pub(super) fn check_message_sizes<'a>(
+    messages: impl IntoIterator<Item = (u16, &'a [u8])>,
+) -> Result<()> {
+    for (kind, data) in messages {
+        if data.len() > usize::from(u16::MAX) {
+            return Err(Error::CapacityExceeded {
+                message: alloc::format!(
+                    "object header message of type {kind:#06x} has {} bytes, and at most 65535 fit",
+                    data.len()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Write a v2 object header containing the given messages.
 ///
 /// Each entry in `messages` is `(message_type, data)`. The header is
@@ -45,17 +67,7 @@ pub fn write_object_header_v2<W: WriteAt>(
     state: &mut WriteState,
     messages: &[(u16, &[u8])],
 ) -> Result<u64> {
-    if let Some((kind, data)) = messages
-        .iter()
-        .find(|(_, data)| data.len() > usize::from(u16::MAX))
-    {
-        return Err(Error::CapacityExceeded {
-            message: alloc::format!(
-                "object header message of type {kind:#06x} has {} bytes, and at most 65535 fit",
-                data.len()
-            ),
-        });
-    }
+    check_message_sizes(messages.iter().copied())?;
     let chunk_data_size: usize = messages.iter().map(|(_, d)| 4 + d.len()).sum();
     // Minimum 4 bytes: a NIL message header (type:1 + size:2 + flags:1).
     let effective_size = chunk_data_size.max(4);

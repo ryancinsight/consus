@@ -49,6 +49,8 @@ mod tests;
 mod typed;
 
 #[cfg(feature = "alloc")]
+use attributes::check_message_sizes;
+#[cfg(feature = "alloc")]
 pub(crate) use attributes::write_group_node;
 #[cfg(feature = "alloc")]
 pub use attributes::{encode_attribute, encode_attribute_in, write_object_header_v2};

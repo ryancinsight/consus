@@ -148,3 +148,27 @@ fn an_array_that_does_not_fit_its_dimensions_or_layout_is_refused() {
     let file = Hdf5File::open(MemCursor::from_bytes(image)).expect("open");
     assert_eq!(file.list_root_group().expect("root"), []);
 }
+
+/// The size of a header message has 16 bits. A dataset with a larger attribute is
+/// refused before its data is written, so it takes no space in the file.
+#[test]
+fn a_dataset_with_too_large_an_attribute_leaves_the_file_as_it_was() {
+    let image = |refused: bool| {
+        let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+        if refused {
+            let array = ArraySpec {
+                attributes: &[AttributeSpec::numbers("large", &vec![0_u8; 1 << 16])],
+                ..ArraySpec::new("refused", &[1000], &[1.0_f64; 1000])
+            };
+            assert!(matches!(
+                builder.add_array(&array),
+                Err(Error::CapacityExceeded { .. })
+            ));
+        }
+        builder
+            .add_array(&ArraySpec::new("kept", &[2], &[1_u8, 2]))
+            .expect("kept");
+        builder.finish().expect("image")
+    };
+    assert_eq!(image(true), image(false));
+}
