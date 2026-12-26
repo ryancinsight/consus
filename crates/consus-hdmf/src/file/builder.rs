@@ -1,4 +1,4 @@
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, vec, vec::Vec};
 
 use consus_core::{Datatype, NumericElement, Result, Shape, encode_elements};
 use consus_hdf5::file::writer::{ArraySpec, AttributeSpec, Hdf5FileBuilder, encode_fixed_strings};
@@ -236,14 +236,17 @@ impl HdmfFileBuilder {
 
 /// Encode column data into (Datatype, raw_bytes, Shape).
 #[cfg(feature = "alloc")]
-fn encode_column_data(data: &ColumnData) -> Result<(Datatype, Vec<u8>, Shape)> {
+fn encode_column_data(data: &ColumnData) -> Result<(Datatype, Cow<'_, [u8]>, Shape)> {
     let shape = Shape::fixed(&[data.len()]);
     let (dtype, raw) = match data {
         ColumnData::F64(v) => (f64::DATATYPE, encode_elements(v)),
         ColumnData::I64(v) => (i64::DATATYPE, encode_elements(v)),
         ColumnData::U64(v) => (u64::DATATYPE, encode_elements(v)),
         ColumnData::Bool(v) => (Datatype::Boolean, v.iter().map(|&b| u8::from(b)).collect()),
-        ColumnData::Str(v) => encode_fixed_strings(v)?,
+        ColumnData::Str(v) => {
+            let (dtype, raw) = encode_fixed_strings(v)?;
+            (dtype, raw.into())
+        }
     };
     Ok((dtype, raw, shape))
 }

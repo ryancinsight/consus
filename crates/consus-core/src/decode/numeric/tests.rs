@@ -5,7 +5,7 @@ use crate::{
     types::datatype::{EnumMember, StringEncoding},
 };
 use ByteOrder::{BigEndian, LittleEndian};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec};
 
 fn integer(bits: usize, signed: bool, byte_order: ByteOrder) -> Datatype {
     Datatype::Integer {
@@ -194,6 +194,39 @@ fn an_error_names_the_position_in_the_output_and_leaves_it_unchanged() {
         "datatype mismatch: expected u64, found -1 at element 5",
     );
     assert_eq!(out, [10, 11, 1, 2]);
+}
+
+/// In place, the values are those of a decode, bit for bit.
+#[test]
+fn an_element_that_is_stored_as_itself_converts_in_place() {
+    fn check<T: NumericElement + PartialEq + core::fmt::Debug>(bits: usize, stored: Datatype) {
+        let raw: Vec<u8> = (0..10 * bits / 8).map(|index| (37 * index) as u8).collect();
+        let order = T::stored_order(&stored).expect("same type");
+        let mut values = vec![T::default(); 10];
+        decode_in_place(&mut values, order, |bytes| {
+            bytes.copy_from_slice(&raw);
+            Ok(())
+        })
+        .unwrap();
+        let expected = decode::<T>(&raw, &stored).unwrap();
+        assert_eq!(encode_elements(&values), encode_elements(&expected));
+    }
+    for order in [LittleEndian, BigEndian] {
+        check::<i8>(8, integer(8, true, order));
+        check::<u16>(16, integer(16, false, order));
+        check::<i32>(32, integer(32, true, order));
+        check::<u64>(64, integer(64, false, order));
+        check::<f32>(32, float(32, order));
+        check::<f64>(64, float(64, order));
+    }
+    for other in [
+        integer(16, true, LittleEndian),
+        integer(32, false, LittleEndian),
+        float(16, LittleEndian),
+        Datatype::Boolean,
+    ] {
+        assert_eq!(u16::stored_order(&other), None, "{other:?}");
+    }
 }
 
 /// The datatype of a type stores and restores its extreme values.

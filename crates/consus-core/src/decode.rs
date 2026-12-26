@@ -56,7 +56,7 @@ pub use endian::{decode_extend, extend_encoded};
 #[cfg(feature = "std")]
 pub use endian::{read_extend, read_from, write_to};
 #[cfg(feature = "alloc")]
-pub use numeric::{NumericElement, decode_exact, encode_elements};
+pub use numeric::{NumericElement, decode_exact, decode_in_place, encode_elements};
 
 /// Decodes every `T` in `bytes` in `byte_order`, mapping each through `map`.
 ///

@@ -1,7 +1,9 @@
 //! Lossless conversion between stored numbers and Rust number types.
 
-use alloc::{format, vec, vec::Vec};
+use alloc::{borrow::Cow, format, vec, vec::Vec};
 use core::{fmt::Display, num::NonZeroUsize};
+
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use super::endian::{EndianScalar, decode_each, decode_extend};
 use crate::{
@@ -24,11 +26,54 @@ mod sealed {
 ///
 /// [`decode_exact`] has the rules of the conversion. The trait is sealed.
 pub trait NumericElement:
-    EndianScalar + sealed::Convert + Copy + Default + Display + Send + Sync + 'static
+    EndianScalar
+    + sealed::Convert
+    + FromBytes
+    + IntoBytes
+    + Immutable
+    + Copy
+    + Default
+    + Display
+    + Send
+    + Sync
+    + 'static
 {
     /// The datatype that stores a value of this type, in little-endian order.
     const DATATYPE: Datatype;
+
+    /// The byte order of `datatype` if it stores this type, or `None` if it stores
+    /// another.
+    #[must_use]
+    fn stored_order(datatype: &Datatype) -> Option<ByteOrder> {
+        match (datatype, Self::DATATYPE) {
+            (
+                Datatype::Integer {
+                    bits,
+                    byte_order,
+                    signed,
+                },
+                Datatype::Integer {
+                    bits: own_bits,
+                    signed: own_signed,
+                    ..
+                },
+            ) if *bits == own_bits && *signed == own_signed => Some(*byte_order),
+            (Datatype::Float { bits, byte_order }, Datatype::Float { bits: own_bits, .. })
+                if *bits == own_bits =>
+            {
+                Some(*byte_order)
+            }
+            _ => None,
+        }
+    }
 }
+
+/// The byte order of this processor.
+const NATIVE_ORDER: ByteOrder = if cfg!(target_endian = "little") {
+    ByteOrder::LittleEndian
+} else {
+    ByteOrder::BigEndian
+};
 
 const fn bits_of<T>() -> NonZeroUsize {
     NonZeroUsize::new(8 * size_of::<T>()).expect("a number type is not empty")
@@ -191,13 +236,17 @@ pub fn decode_exact<T: NumericElement>(
 /// The bytes of `values` as [`T::DATATYPE`](NumericElement::DATATYPE) stores
 /// them, which [`decode_exact`] reads back.
 ///
+/// These are the bytes in memory on a little-endian processor, so nothing is copied
+/// there.
+///
 /// # Examples
 ///
 /// ```
 /// use consus_core::{NumericElement, decode_exact, encode_elements};
 ///
-/// let raw = encode_elements(&[1.5_f32, -2.0]);
-/// assert_eq!(raw, [0, 0, 0xC0, 0x3F, 0, 0, 0, 0xC0]);
+/// let stored = [1.5_f32, -2.0];
+/// let raw = encode_elements(&stored);
+/// assert_eq!(*raw, [0, 0, 0xC0, 0x3F, 0, 0, 0, 0xC0]);
 ///
 /// let mut values: Vec<f64> = Vec::new();
 /// decode_exact(&raw, &f32::DATATYPE, &mut values)?;
@@ -205,14 +254,55 @@ pub fn decode_exact<T: NumericElement>(
 /// # Ok::<(), consus_core::Error>(())
 /// ```
 #[must_use]
-pub fn encode_elements<T: NumericElement>(values: &[T]) -> Vec<u8> {
+pub fn encode_elements<T: NumericElement>(values: &[T]) -> Cow<'_, [u8]> {
+    if NATIVE_ORDER == ByteOrder::LittleEndian {
+        return Cow::Borrowed(values.as_bytes());
+    }
     let mut raw = vec![0; size_of_val(values)];
     for (bytes, value) in raw.chunks_exact_mut(T::BYTE_WIDTH).zip(values) {
         value
             .to_bytes(bytes, ByteOrder::LittleEndian)
             .expect("invariant: chunks_exact_mut yields BYTE_WIDTH bytes");
     }
-    raw
+    Cow::Owned(raw)
+}
+
+/// Let `read` write the stored bytes of `values`, and convert them in place from
+/// `byte_order`.
+///
+/// It needs no second buffer, but the file must store `T` itself:
+/// [`NumericElement::stored_order`] tells, and gives the byte order.
+///
+/// # Errors
+///
+/// Those of `read`. The values are unspecified then.
+///
+/// # Examples
+///
+/// ```
+/// use consus_core::{ByteOrder, decode_in_place};
+///
+/// let mut values = [0_i16; 2];
+/// decode_in_place(&mut values, ByteOrder::BigEndian, |bytes| {
+///     bytes.copy_from_slice(&[0, 7, 0xFF, 0xFE]);
+///     Ok(())
+/// })?;
+/// assert_eq!(values, [7, -2]);
+/// # Ok::<(), consus_core::Error>(())
+/// ```
+pub fn decode_in_place<T: NumericElement>(
+    values: &mut [T],
+    byte_order: ByteOrder,
+    read: impl FnOnce(&mut [u8]) -> Result<()>,
+) -> Result<()> {
+    read(values.as_mut_bytes())?;
+    if byte_order != NATIVE_ORDER {
+        for value in values {
+            *value = T::from_bytes(value.as_bytes(), byte_order)
+                .expect("invariant: a value has BYTE_WIDTH bytes");
+        }
+    }
+    Ok(())
 }
 
 /// Decodes every `S` in `raw` and appends its conversion to `out`.

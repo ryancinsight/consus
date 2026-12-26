@@ -66,7 +66,7 @@ impl<'a> AttributeSpec<'a> {
             name,
             datatype: T::DATATYPE,
             shape: Shape::fixed(&[values.len()]),
-            raw_data: encode_elements(values),
+            raw_data: encode_elements(values).into_owned(),
         }
     }
 

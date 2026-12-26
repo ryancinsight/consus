@@ -21,7 +21,8 @@ fn values() -> Vec<f64> {
 /// A file with a chunked and a contiguous dataset of the same values.
 fn image() -> Vec<u8> {
     let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
-    let raw = encode_elements(&values());
+    let values = values();
+    let raw = encode_elements(&values);
     let chunked = DatasetCreationProps {
         layout: DatasetLayout::Chunked,
         chunk_dims: Some(vec![50]),
@@ -47,7 +48,7 @@ fn a_contiguous_dataset_may_exceed_the_budget_and_a_chunked_one_may_not() {
     let image = image();
     let file = Hdf5File::open_with_budget(SliceReader::new(&image), SMALL).expect("open");
     let raw = read(&file, "contiguous").expect("contiguous");
-    assert_eq!(raw, encode_elements(&values()));
+    assert_eq!(raw, encode_elements(&values()).as_ref());
     assert!(matches!(
         read(&file, "chunked"),
         Err(Error::ResourceLimit { requested: 100, .. })
