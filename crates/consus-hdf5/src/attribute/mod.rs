@@ -54,7 +54,7 @@ mod types;
 #[cfg(feature = "alloc")]
 pub use decode::decode_attribute_value;
 #[cfg(feature = "alloc")]
-pub(crate) use decode::decode_text;
+pub(crate) use decode::until_null;
 #[cfg(feature = "alloc")]
 pub(crate) use types::MAX_PREFIX;
 #[cfg(feature = "alloc")]

@@ -24,7 +24,7 @@
 //! ```
 
 #[cfg(feature = "alloc")]
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec, vec::Vec};
 
 #[cfg(feature = "alloc")]
 use consus_core::{Datatype, Error, NodeType, Result};
@@ -35,7 +35,7 @@ use consus_io::ReadAt;
 #[cfg(feature = "alloc")]
 use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
-use crate::attribute::{Hdf5Attribute, MAX_PREFIX, OmittedData, decode_text};
+use crate::attribute::{Hdf5Attribute, MAX_PREFIX, OmittedData, until_null};
 #[cfg(feature = "alloc")]
 use crate::btree::v2::{BTreeV2Header, Records, read_records, record_type};
 #[cfg(feature = "alloc")]
@@ -304,11 +304,12 @@ pub fn read_dataset_metadata(
 /// is read for all of them together, with their strings, four times as many: 64
 /// and 256 MiB, unless the file was opened with
 /// [another budget](super::Hdf5File::open_with_budget). An attribute over a limit
-/// is in the list without its data, which it says in
-/// [`omitted`](crate::attribute::Hdf5Attribute::omitted), or without `strings`.
-/// Likewise an attribute has no `strings` if one of its heap references leads
-/// nowhere. Only its
-/// [`decode_value`](crate::attribute::Hdf5Attribute::decode_value) fails.
+/// is in the list without its value, which it says in
+/// [`omitted`](crate::attribute::Hdf5Attribute::omitted). An attribute has no
+/// `strings` either if one of its heap references leads nowhere. Only the
+/// [`decode_value`](crate::attribute::Hdf5Attribute::decode_value) of such an
+/// attribute fails, so a caller that skips values without a counterpart should
+/// look at `omitted`.
 #[cfg(feature = "alloc")]
 pub fn read_attributes<R: ReadAt>(
     source: &R,
@@ -717,7 +718,8 @@ fn parse_attribute<R: ReadAt>(
 ///
 /// They are resolved together, so that a heap collection with the strings of
 /// several attributes, as usual, is read once. An attribute with a string that
-/// leads nowhere, or that is over the limit of `source`, stays without `strings`.
+/// leads nowhere stays without `strings`, and one over the limit of `source` is
+/// `omitted` too.
 #[cfg(feature = "alloc")]
 fn resolve_strings<R: ReadAt>(
     source: &Metered<'_, R>,
@@ -733,11 +735,13 @@ fn resolve_strings<R: ReadAt>(
             continue;
         }
         let count = attr.shape.num_elements();
-        if Some(attr.raw_data.len()) != count.checked_mul(global::element_size(ctx))
-            || source
-                .charge(count * (size_of::<Reference<Key>>() + size_of::<String>()))
-                .is_err()
+        if Some(attr.raw_data.len()) != count.checked_mul(global::element_size(ctx)) {
+            continue;
+        }
+        if let Err(error) =
+            source.charge(count * (size_of::<Reference<Key>>() + size_of::<String>()))
         {
+            attr.omitted = OmittedData::of(&error);
             continue;
         }
         let start = references.len();
@@ -766,25 +770,55 @@ fn resolve_strings<R: ReadAt>(
         source,
         &mut references,
         ctx,
-        |bytes| source.charge(bytes),
+        // Every read counts here, since the listing as a whole has a limit.
+        |_| (),
         |references, object| {
-            match object {
-                Ok(Some(text)) => {
-                    let (attribute, element) = references[0].key;
-                    if let Some(strings) = &mut attrs[attribute].strings {
-                        strings[element] = decode_text(text);
-                    }
-                }
-                Err(error) if !leads_nowhere(&error) => return Err(error),
-                Ok(None) | Err(_) => {
-                    for reference in references {
-                        attrs[reference.key.0].strings = None;
-                    }
-                }
+            let (attribute, element) = references[0].key;
+            let omitted = match object {
+                Ok(Some(text)) => match store_text(&mut attrs[attribute], element, text, source) {
+                    Ok(()) => return Ok(()),
+                    Err(error) => OmittedData::of(&error),
+                },
+                Ok(None) => None,
+                Err(error) if leads_nowhere(&error) => OmittedData::of(&error),
+                Err(error) => return Err(error),
+            };
+            for reference in references {
+                let attr = &mut attrs[reference.key.0];
+                attr.strings = None;
+                attr.undecoded = Vec::new();
+                attr.omitted = attr.omitted.or(omitted);
             }
             Ok(())
         },
-    )
+    )?;
+    // They were found in the order of the heap.
+    for attr in attrs {
+        attr.undecoded.sort_unstable_by_key(|&(element, _)| element);
+    }
+    Ok(())
+}
+
+/// Decode `text` as the string `element` of an attribute that has `strings`.
+#[cfg(feature = "alloc")]
+fn store_text<R>(
+    attr: &mut Hdf5Attribute,
+    element: usize,
+    text: &[u8],
+    source: &Metered<'_, R>,
+) -> Result<()> {
+    let Some(strings) = &mut attr.strings else {
+        return Ok(());
+    };
+    let text = until_null(text);
+    let decoded = String::from_utf8_lossy(text);
+    if let Cow::Owned(_) = decoded {
+        // Two copies, and one byte may become three.
+        source.charge(decoded.len())?;
+        attr.undecoded.push((element, text.to_vec()));
+    }
+    strings[element] = decoded.into_owned();
+    Ok(())
 }
 
 /// Whether an error comes from the content of the file, and not from reading it.

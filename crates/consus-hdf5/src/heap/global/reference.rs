@@ -61,28 +61,36 @@ pub(crate) fn elements<'a>(
 /// cannot be read. These are in their former order. An error that it returns
 /// ends the search.
 ///
-/// The time is that of reading the collections and of `visit`. An object that is
-/// visited again is counted with `charge`, since its size in the file does not
-/// bound the copies of it.
+/// `fresh` is called with the size of each collection, less what an earlier one
+/// covers.
+///
+/// The time is that of reading the collections and of `visit`. The reads count
+/// against the limit of `source`, and so does an object that is visited again,
+/// since its size in the file does not bound the copies of it.
 #[cfg(feature = "alloc")]
 pub(crate) fn read_objects<R: ReadAt, K>(
-    source: &R,
+    source: &Metered<'_, R>,
     references: &mut [Reference<K>],
     ctx: &ParseContext,
-    charge: impl Fn(usize) -> Result<()>,
+    fresh: impl Fn(u64),
     mut visit: impl FnMut(&[Reference<K>], Result<Option<&[u8]>>) -> Result<()>,
 ) -> Result<()> {
     // The sort is stable, and fast for references that are in order already.
     references.sort_by_key(|reference| reference.address);
     let mut collections = Collections::new(source, ctx);
     for group in references.chunk_by(|a, b| a.address == b.address) {
-        if let Err(error) = collections.read(group[0].address) {
-            visit(group, Err(error))?;
-            continue;
+        match collections.read(group[0].address) {
+            Ok(bytes) => fresh(bytes),
+            Err(error) => {
+                visit(group, Err(error))?;
+                continue;
+            }
         }
         for reference in group {
             let object = match collections.find(reference.object) {
-                Some(found) if found.again => charge(found.data.len()).map(|()| Some(found.data)),
+                Some(found) if found.again => {
+                    source.charge(found.data.len()).map(|()| Some(found.data))
+                }
                 found => Ok(found.map(|found| found.data)),
             };
             visit(core::slice::from_ref(reference), object)?;
@@ -111,9 +119,11 @@ pub(crate) fn read_objects<R: ReadAt, K>(
 /// - [`Error::InvalidFormat`] if `raw_data.len()` is not a multiple of `ref_size`.
 /// - [`Error::InvalidFormat`] if `object_index` does not fit in `u16`.
 /// - [`Error::InvalidFormat`] if the heap object is absent from the collection.
-/// - [`Error::InvalidFormat`] if a collection is malformed or overlaps another.
-/// - [`Error::ResourceLimit`] if objects that several elements refer to are
-///   copied to more than four times the byte budget, besides the first copy.
+/// - [`Error::InvalidFormat`] if a collection is malformed.
+/// - [`Error::ResourceLimit`] if a collection is over the byte budget, or if more
+///   than four times the budget are copied and read again: objects that several
+///   elements refer to, and what several collections cover. The size of valid
+///   data has no other limit.
 /// - I/O errors propagated from the source.
 #[cfg(feature = "alloc")]
 pub fn resolve_vl_references<R: ReadAt>(
@@ -170,12 +180,13 @@ pub fn resolve_vl_references<R: ReadAt>(
         });
     }
 
-    let repeated = Metered::new(source, &context.budget, "repeated variable-length values");
+    // Only what is read in vain or twice stays counted.
+    let source = Metered::new(source, &context.budget, "repeated variable-length values");
     read_objects(
-        source,
+        &source,
         &mut references,
         context,
-        |bytes| repeated.charge(bytes),
+        |bytes| source.credit(bytes),
         |references, object| {
             // The first of several references has the earliest element.
             let Reference {

@@ -9,7 +9,6 @@ use consus_hdf5::attribute::Hdf5Attribute;
 use consus_hdf5::dataset::StorageLayout;
 use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps, Hdf5FileBuilder};
 use consus_hdf5::file::Hdf5File;
-use consus_hdf5::heap::resolve_vl_references;
 use consus_hdf5::property_list::DatasetLayout;
 use consus_io::MemCursor;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -183,19 +182,16 @@ impl PyHdf5File {
         let attrs = py.detach(|| {
             let file = self.open_file()?;
             let address = file.open_path(path).map_err(from_consus)?;
-            file.attributes_at(address)
-                .map_err(from_consus)?
-                .into_iter()
-                .map(|attr| {
-                    Ok((
-                        attribute_bytes(&file, &attr).map_err(from_consus)?,
-                        attr.name,
-                    ))
-                })
-                .collect::<PyResult<Vec<_>>>()
+            let attrs = file.attributes_at(address).map_err(from_consus)?;
+            Ok::<Vec<_>, PyErr>(
+                attrs
+                    .into_iter()
+                    .map(|mut attr| (core::mem::take(&mut attr.name), attribute_bytes(attr)))
+                    .collect(),
+            )
         })?;
         let dict = PyDict::new(py);
-        for (value, name) in attrs {
+        for (name, value) in attrs {
             dict.set_item(name, value.map(|value| PyBytes::new(py, &value)))?;
         }
         Ok(dict.unbind())
@@ -203,29 +199,20 @@ impl PyHdf5File {
 }
 
 /// The value of an attribute for `attributes_at`.
-fn attribute_bytes(
-    file: &Hdf5File<MemCursor>,
-    attr: &Hdf5Attribute,
-) -> consus_core::Result<Option<Vec<u8>>> {
+fn attribute_bytes(attr: Hdf5Attribute) -> Option<Vec<u8>> {
     if attr.omitted.is_some() {
-        return Ok(None);
+        return None;
     }
     if !matches!(attr.datatype, Datatype::VariableString { .. }) {
-        return Ok(Some(attr.raw_data.clone()));
+        return Some(attr.raw_data);
     }
-    let Some(strings) = &attr.strings else {
-        return Ok(None);
-    };
-    if !strings.iter().any(|text| text.contains('\u{FFFD}')) {
-        return Ok(Some(strings.join("\0").into_bytes()));
+    let strings = attr.strings?;
+    let mut texts: Vec<&[u8]> = strings.iter().map(String::as_bytes).collect();
+    // The reader kept the bytes of what is not UTF-8.
+    for (index, text) in &attr.undecoded {
+        texts[*index] = text;
     }
-    // Some bytes were not UTF-8 and were replaced, so get them from the file.
-    let values = resolve_vl_references(file.addressed_source(), &attr.raw_data, file.context())?;
-    let texts: Vec<&[u8]> = values
-        .iter()
-        .map(|value| value.split(|&byte| byte == 0).next().unwrap_or_default())
-        .collect();
-    Ok(Some(texts.join(&0)))
+    Some(texts.join(&0))
 }
 
 impl PyHdf5File {

@@ -55,7 +55,9 @@ use crate::variable::NetcdfVariable;
 /// - The returned variable has `shape` set from `dataset.shape`.
 /// - `fill_value` is `Some(bytes)` only when `fill_value_bytes` is
 ///   `Some(non_empty_bytes)`.
-/// - Decodable attributes other than `CLASS` and `NAME` are attached.
+/// - Decodable attributes other than `CLASS` and `NAME` are attached. One that is
+///   [omitted](Hdf5Attribute::omitted) is not. `extract_group` does not pass such
+///   an attribute, but returns its error.
 /// - `unlimited` is derived from `dataset.shape.has_unlimited()`.
 #[cfg(feature = "alloc")]
 pub fn build_variable(

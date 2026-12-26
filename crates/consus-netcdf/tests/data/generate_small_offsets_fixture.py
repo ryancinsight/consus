@@ -2,7 +2,8 @@
 
 The committed file uses h5py 3.16.0 / HDF5 2.0.0. It has a dimension scale `x`, a
 variable `late` on it that was defined and never written, with fill value 9, and
-the string attributes that netCDF4-python writes, of variable length.
+the string attributes that netCDF4-python writes, of variable length. The group
+`inner` has no attribute, and a variable `v` with one.
 
 Regenerate with
 `uv run --script tests/data/generate_small_offsets_fixture.py`.
@@ -28,5 +29,7 @@ with h5py.File(h5py.h5f.create(str(PATH).encode(), h5py.h5f.ACC_TRUNC, fcpl=crea
     late.attrs["units"] = "m"
     late.attrs["flags"] = np.array(["good", "bad"], dtype=object)
     late.dims[0].attach_scale(f["x"])
+    f["inner/v"] = np.int32(1)
+    f["inner/v"].attrs["units"] = "s"
 with h5py.File(PATH) as f:
     assert f["late"][:].tolist() == [9] * 3 and f["late"].id.get_offset() is None

@@ -8,6 +8,7 @@
 //! The expected values are those that the script stores, and h5py reads the same
 //! ones.
 
+use byteorder::{ByteOrder as _, LittleEndian};
 use consus_core::{
     AttributeValue, ByteOrder, CompoundField, Datatype, Error, Extent, LinkType, ParseBudget,
     ReferenceType, Shape, StringEncoding,
@@ -29,7 +30,7 @@ use consus_hdf5::{
     },
     object_header::message_types,
 };
-use consus_io::SliceReader;
+use consus_io::{ReadAt, SliceReader};
 
 const EARLIEST: &[u8] = include_bytes!("data/metadata_earliest.h5");
 const V110: &[u8] = include_bytes!("data/metadata_v110.h5");
@@ -42,6 +43,7 @@ const HUGE_LINKS_DIRECT: &[u8] = include_bytes!("data/huge_links_direct.h5");
 const SHARED: &[u8] = include_bytes!("data/shared_messages.h5");
 const HEAPS: &[u8] = include_bytes!("data/fractal_heaps.h5");
 const LEGACY: &[u8] = include_bytes!("data/legacy_messages.h5");
+const COLLECTIONS: &[u8] = include_bytes!("data/heap_collections.h5");
 
 /// Offset size, length size, superblock version, and the file.
 const SIZES: [(u8, u8, u8, &[u8]); 11] = [
@@ -321,6 +323,100 @@ fn a_dangling_string_does_not_hide_the_other_attributes() {
     }
 }
 
+/// `heap_collections.h5`: collections at 2048, 8192, and 18432 have 18, 37, and 5
+/// strings, `kNN` with the number 100 times. With any of these sizes in one of the
+/// headers, h5py still reads all strings of the other two.
+#[test]
+fn a_damaged_heap_collection_hides_only_its_own_strings() {
+    let expected = |name: &str| name[1..].repeat(100);
+    let length = COLLECTIONS.len();
+    let mut damaged = COLLECTIONS.to_vec();
+    for (start, own) in [(2048, 18), (8192, 37), (18432, 5)] {
+        let size = start + 8..start + 16;
+        for claimed in [1 << 60, 1 << 25, length, 16384, length - start, 64, 0] {
+            damaged[size.clone()].copy_from_slice(&(claimed as u64).to_le_bytes());
+            let file = open(&damaged);
+            let found = attributes(&file, "/");
+            assert_eq!(found.len(), 60);
+            let mut in_damaged = 0;
+            for attribute in found {
+                let address = LittleEndian::read_u64(&attribute.raw_data[4..]);
+                let case = format!("{claimed} at {start}: {}", attribute.name);
+                let value = attribute.decode_value();
+                if address == start as u64 {
+                    in_damaged += 1;
+                    // The objects up to the damage may still be right.
+                    if let Ok(value) = value {
+                        assert_eq!(value, text(&expected(&attribute.name)), "{case}");
+                    }
+                } else {
+                    assert_eq!(value.expect(&case), text(&expected(&attribute.name)));
+                }
+            }
+            assert_eq!(in_damaged, own);
+        }
+        damaged[size.clone()].copy_from_slice(&COLLECTIONS[size]);
+    }
+    assert_eq!(damaged, COLLECTIONS);
+}
+
+/// All attributes are resolved together, also for the bytes of strings that are not
+/// UTF-8, so the work does not grow with their number times the collection size.
+#[test]
+fn each_heap_collection_is_read_once_for_all_attributes() {
+    struct Counted<'a>(SliceReader<'a>, std::sync::Mutex<Vec<u64>>);
+    impl ReadAt for Counted<'_> {
+        fn read_at(&self, position: u64, buffer: &mut [u8]) -> consus_core::Result<()> {
+            self.1.lock().expect("reads").push(position);
+            self.0.read_at(position, buffer)
+        }
+    }
+
+    // `k12` has 100 times `12`. The digit `1` becomes the byte 0xE9.
+    let mut latin1 = COLLECTIONS.to_vec();
+    for number in 0..60 {
+        let value = format!("{number:02}").repeat(100);
+        let at = COLLECTIONS
+            .windows(value.len())
+            .position(|window| window == value.as_bytes())
+            .expect("the text is in the heap");
+        for byte in &mut latin1[at..at + value.len()] {
+            if *byte == b'1' {
+                *byte = 0xE9;
+            }
+        }
+    }
+    let counted = Counted(SliceReader::new(&latin1), std::sync::Mutex::default());
+    let file = Hdf5File::open(counted).expect("open");
+    let root = file.superblock().root_group_address;
+    let found = file.attributes_at(root).expect("attributes");
+    let mut undecoded = 0;
+    for attribute in &found {
+        let original: Vec<u8> = attribute.name[1..]
+            .bytes()
+            .map(|digit| if digit == b'1' { 0xE9 } else { digit })
+            .collect();
+        let original = original.repeat(100);
+        match std::str::from_utf8(&original) {
+            Ok(valid) => {
+                assert_eq!(attribute.decode_value().expect("value"), text(valid));
+                assert!(attribute.undecoded.is_empty());
+            }
+            Err(_) => {
+                undecoded += 1;
+                assert_eq!(attribute.undecoded, [(0, original)]);
+            }
+        }
+    }
+    // 01, 21, 31, 41, 51, and 10 to 19.
+    assert_eq!((found.len(), undecoded), (60, 15));
+    let reads = file.source().1.lock().expect("reads");
+    for collection in [2048, 8192, 18432] {
+        let count = reads.iter().filter(|&&position| position == collection);
+        assert_eq!(count.count(), 1, "{collection}");
+    }
+}
+
 /// The attribute `text` has the text `hello` in the heap. h5py reads its byte
 /// 0xE9 as a surrogate, and Rust has none.
 #[test]
@@ -340,6 +436,7 @@ fn text_that_is_not_utf8_has_replacement_characters() {
     let found = attribute(&file, "g/contiguous", "text");
     let replaced = "h\u{FFFD}llo";
     assert_eq!(found.strings.as_deref(), Some(&[replaced.to_string()][..]));
+    assert_eq!(found.undecoded, [(0, b"h\xE9llo".to_vec())]);
     assert_eq!(found.decode_value().expect("value"), text(replaced));
     let original = resolve_vl_references(file.addressed_source(), &found.raw_data, file.context());
     assert_eq!(original.expect("bytes"), [b"h\xE9llo"]);
@@ -403,6 +500,35 @@ fn data_over_the_budget_does_not_hide_the_other_attributes() {
     // The message has some more bytes than the data.
     let huge = attribute(&open_within(SHARED, 6000), "dense_0", "huge");
     assert_eq!((huge.omitted, huge.raw_data), (None, vec![3; 5000]));
+}
+
+/// The collections have 4096 and 8192 bytes. The strings in the larger one are over
+/// the limit, which is not the same as strings that are not there.
+#[test]
+fn strings_over_the_budget_are_omitted() {
+    let file = open_within(COLLECTIONS, 8191);
+    let mut omitted = 0;
+    for attribute in attributes(&file, "/") {
+        let address = LittleEndian::read_u64(&attribute.raw_data[4..]);
+        if address != 8192 {
+            assert_eq!(
+                (attribute.omitted, attribute.strings.is_some()),
+                (None, true)
+            );
+            continue;
+        }
+        omitted += 1;
+        let limits = attribute
+            .omitted
+            .map(|omitted| (omitted.size, omitted.limit));
+        assert_eq!(
+            (limits, attribute.strings.as_ref()),
+            (Some((8192, 8191)), None)
+        );
+        let error = attribute.decode_value().expect_err("no value");
+        assert!(matches!(error, Error::ResourceLimit { .. }), "{error:?}");
+    }
+    assert_eq!(omitted, 37);
 }
 
 /// A listing may read four times the limit of one buffer.

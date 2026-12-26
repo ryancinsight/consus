@@ -182,6 +182,7 @@ mod tests {
             raw_data: value.as_bytes().to_vec(),
             omitted: None,
             strings: None,
+            undecoded: Vec::new(),
             name_encoding: 0,
             creation_order: None,
         }
@@ -200,6 +201,7 @@ mod tests {
             raw_data,
             omitted: None,
             strings: None,
+            undecoded: Vec::new(),
             name_encoding: 0,
             creation_order: None,
         }
@@ -265,6 +267,7 @@ mod tests {
             raw_data: vec![1, 2, 3],
             omitted: None,
             strings: None,
+            undecoded: Vec::new(),
             name_encoding: 0,
             creation_order: None,
         }];

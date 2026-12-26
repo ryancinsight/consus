@@ -42,6 +42,9 @@ pub use variable::read_variable_bytes;
 ///
 /// netCDF-C stores text without characters in an attribute of a character type
 /// with a null dataspace. That is an empty string, and not an empty array.
+///
+/// An attribute over the byte budget is `None` too. `read_all` returns its error
+/// before that.
 #[cfg(feature = "alloc")]
 fn attribute_value(
     attr: &consus_hdf5::attribute::Hdf5Attribute,
@@ -52,4 +55,21 @@ fn attribute_value(
         ));
     }
     attr.decode_value().ok()
+}
+
+/// Read the attributes of the object at `address`, with all their values.
+///
+/// `consus-hdf5` lists an attribute that is over the byte budget without its
+/// value. In a netCDF model it would be missing without notice, so it is the
+/// error [`ResourceLimit`](consus_core::Error::ResourceLimit) here.
+#[cfg(feature = "std")]
+fn read_all<R: consus_io::ReadAt + Sync>(
+    file: &consus_hdf5::file::Hdf5File<R>,
+    address: u64,
+) -> consus_core::Result<alloc::vec::Vec<consus_hdf5::attribute::Hdf5Attribute>> {
+    let attrs = file.attributes_at(address)?;
+    if let Some(attr) = attrs.iter().find(|attr| attr.omitted.is_some()) {
+        attr.decode_value()?;
+    }
+    Ok(attrs)
 }
