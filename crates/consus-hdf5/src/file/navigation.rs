@@ -13,25 +13,25 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// object header address.
     ///
     /// A leading `/` is accepted and ignored, and so are empty components
-    /// (double slashes). [`Self::find_path`] is for an object that may be absent.
+    /// (double slashes). A `.` is the group that it is in, as in libhdf5, and `..`
+    /// has no meaning. [`Self::find_path`] is for an object that may be absent.
     ///
     /// ## Soft Link Resolution
     ///
-    /// Soft links (type 1) are resolved recursively up to a depth of 40
-    /// hops to break potential cycles. Absolute targets (beginning with `/`) are
-    /// resolved from the root group, and relative targets within the current
-    /// group.
+    /// Absolute targets (beginning with `/`) are resolved from the root group, and
+    /// relative targets within the current group. One lookup follows at most 40
+    /// soft links, so that a cycle ends. libhdf5 follows 16 by default.
     ///
     /// ## Errors
     ///
     /// - [`Error::NotFound`] if a path component, or the target of a soft link,
     ///   is missing. It names the component.
     /// - [`Error::InvalidFormat`] if an object header or a group is malformed, or
-    ///   if a soft link cycle exceeds the maximum depth of 40.
+    ///   if there are more than 40 soft links to follow.
     /// - [`Error::UnsupportedFeature`] if an external link is traversed.
     #[cfg(feature = "alloc")]
     pub fn open_path(&self, path: &str) -> Result<u64> {
-        self.open_path_from(self.superblock.root_group_address, path, 0)
+        self.open_path_from(self.superblock.root_group_address, path, &mut 0)
     }
 
     /// Navigate to an object that may be absent: [`Self::open_path`] with `None`
@@ -54,18 +54,14 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
 
     /// Resolve a path from the group at `start`.
     ///
-    /// `depth` counts the soft links that led here, so that a cycle ends.
+    /// `followed` counts the soft links of the whole lookup, and not only those
+    /// that lead here, since each of a chain may name the next one twice.
     #[cfg(feature = "alloc")]
-    fn open_path_from(&self, start: u64, path: &str, depth: usize) -> Result<u64> {
-        const MAX_LINK_DEPTH: usize = 40;
-        if depth > MAX_LINK_DEPTH {
-            return Err(Error::InvalidFormat {
-                message: String::from("soft link cycle detected: maximum link depth exceeded"),
-            });
-        }
+    fn open_path_from(&self, start: u64, path: &str, followed: &mut usize) -> Result<u64> {
+        const MAX_SOFT_LINKS: usize = 40;
 
         let mut current = start;
-        for component in path.split('/').filter(|s| !s.is_empty()) {
+        for component in path.split('/').filter(|s| !matches!(*s, "" | ".")) {
             let header = reader::read_unresolved_header(&self.source, current, &self.ctx)?;
             let link = self
                 .group_links(&header)?
@@ -74,12 +70,18 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
             let found = match link {
                 Some((_, address, LinkType::Hard, _)) => Some(address),
                 Some((_, _, LinkType::Soft, Some(target))) => {
+                    *followed += 1;
+                    if *followed > MAX_SOFT_LINKS {
+                        return Err(Error::InvalidFormat {
+                            message: String::from("path with too many soft links, or a cycle"),
+                        });
+                    }
                     let start = if target.starts_with('/') {
                         self.superblock.root_group_address
                     } else {
                         current
                     };
-                    Some(self.open_path_from(start, &target, depth + 1)?)
+                    Some(self.open_path_from(start, &target, followed)?)
                 }
                 Some((_, _, LinkType::External, _)) => {
                     return Err(Error::UnsupportedFeature {

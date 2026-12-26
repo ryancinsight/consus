@@ -31,8 +31,17 @@ fn an_absent_object_is_none_and_a_present_one_its_address() {
         let file = open(bytes);
         assert_eq!(has_symbol_table(&file), symbol_table);
 
-        for path in ["volume", "/volume", "numbers/f8", "//numbers//f8/"] {
-            let address = file.open_path(path).expect(path);
+        let volume = file.open_path("volume").expect("volume");
+        let number = file.open_path("numbers/f8").expect("f8");
+        for (path, address) in [
+            ("/volume", volume),
+            ("./volume", volume),
+            ("volume/.", volume),
+            ("//numbers//f8/", number),
+            ("/./numbers/./f8", number),
+            ("numbers/here/f8", number),
+        ] {
+            assert_eq!(file.open_path(path).expect(path), address, "{path}");
             assert_eq!(file.find_path(path).expect(path), Some(address), "{path}");
         }
         for path in ["volumes", "/numbers/volume", "/nowhere/f8", "/volume/f8"] {
@@ -48,7 +57,12 @@ fn an_absent_object_is_none_and_a_present_one_its_address() {
 #[test]
 fn soft_links_lead_to_their_target_in_both_group_formats() {
     for file in [open(EARLIEST), open(LATEST)] {
-        for (link, target) in [("alias", "numbers/u1"), ("numbers/up", "volume")] {
+        for (link, target) in [
+            ("alias", "numbers/u1"),
+            ("numbers/up", "volume"),
+            ("numbers/same", "numbers/u1"),
+            ("numbers/here", "numbers"),
+        ] {
             assert_eq!(
                 file.open_path(link).expect(link),
                 file.open_path(target).expect(target),
@@ -75,6 +89,23 @@ fn soft_links_lead_to_their_target_in_both_group_formats() {
         };
         assert_eq!(kind("volume"), (false, LinkType::Hard));
         assert_eq!(kind("dangling"), (true, LinkType::Soft));
+    }
+}
+
+/// Each of 39 links names the next one twice, so to follow the first takes 2^39
+/// steps, although no path is deeper than 40.
+#[test]
+fn a_lookup_follows_a_bounded_number_of_links() {
+    let file = open(include_bytes!("data/link_bomb.h5"));
+    let root = file.root_group().object_header_address;
+    assert_eq!(file.open_path("l39").expect("one link"), root);
+    // 1 + 2 + 4 + 8 + 16 links, and then 32 more.
+    assert_eq!(file.open_path("l35").expect("31 links"), root);
+    for path in ["l34", "l00"] {
+        assert!(
+            matches!(file.find_path(path), Err(Error::InvalidFormat { .. })),
+            "{path}"
+        );
     }
 }
 

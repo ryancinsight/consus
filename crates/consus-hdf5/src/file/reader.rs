@@ -365,7 +365,8 @@ pub(crate) type GroupLink = (String, u64, consus_core::LinkType, Option<String>)
 
 /// List children of a v1 group via symbol table + B-tree v1 + local heap.
 ///
-/// Returns `(name, object_header_address)` pairs for each child link.
+/// Returns `(name, object_header_address)` pairs for each hard link. A soft link
+/// has no address.
 ///
 /// ## Algorithm
 ///
@@ -387,6 +388,7 @@ pub fn list_group_v1<R: ReadAt>(
 ) -> Result<Vec<(String, u64)>> {
     Ok(list_symbol_table(source, header, ctx)?
         .into_iter()
+        .filter(|(_, _, kind, _)| *kind == consus_core::LinkType::Hard)
         .map(|(name, address, ..)| (name, address))
         .collect())
 }
