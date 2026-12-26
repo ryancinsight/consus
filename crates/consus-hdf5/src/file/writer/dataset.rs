@@ -110,11 +110,7 @@ pub(crate) fn write_dataset<W: WriteAt>(
     attributes: &[(&str, &Datatype, &Shape, &[u8])],
 ) -> Result<u64> {
     let ctx = state.ctx;
-    let element_size = match datatype {
-        // The length of a string, and the address and index of its heap object.
-        Datatype::VariableString { .. } => Some(4 + ctx.offset_bytes() + 4),
-        _ => datatype.element_size(),
-    };
+    let element_size = datatype.element_size();
     let mut messages: Vec<(u16, Vec<u8>)> = vec![
         (message_types::DATATYPE, encode_datatype(datatype)?),
         (message_types::DATASPACE, encode_dataspace_in(shape, &ctx)?),

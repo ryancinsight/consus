@@ -5,9 +5,9 @@ use super::attribute_payloads::RootAttributePayloads;
 #[cfg(feature = "alloc")]
 use super::{
     ChildDatasetSpec, ChildGroupSpec, DatasetCreationProps, FileCreationProps, SubGroupBuilder,
-    WriteState, encode_attribute_in, encode_datatype, encode_group_info, encode_hard_link,
-    encode_link_info, update_superblock_eof, write_dataset, write_dataset_header, write_group_node,
-    write_object_header_v2, write_superblock, write_v1_group_header,
+    WriteState, check_message_sizes, encode_attribute_in, encode_datatype, encode_group_info,
+    encode_hard_link, encode_link_info, update_superblock_eof, write_dataset, write_dataset_header,
+    write_group_node, write_object_header_v2, write_superblock, write_v1_group_header,
 };
 #[cfg(feature = "alloc")]
 use crate::object_header::message_types;
@@ -173,6 +173,8 @@ impl Hdf5FileBuilder {
     ///
     /// - [`Error::InvalidFormat`](consus_core::Error::InvalidFormat) or [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) if the
     ///   datatype is not encodable.
+    /// - [`Error::CapacityExceeded`](consus_core::Error::CapacityExceeded) if it
+    ///   has more than 65,535 bytes. The file can be finished without it.
     pub fn add_root_attribute(
         &mut self,
         name: &str,
@@ -181,6 +183,7 @@ impl Hdf5FileBuilder {
         raw_data: &[u8],
     ) -> Result<()> {
         let bytes = encode_attribute_in(name, dt, shape, raw_data, &self.state.ctx)?;
+        check_message_sizes([(message_types::ATTRIBUTE, bytes.as_slice())])?;
         self.root_attributes.push(bytes);
         Ok(())
     }

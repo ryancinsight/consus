@@ -533,27 +533,27 @@ fn sub_group_builder_nested_sub_group_roundtrip() {
 fn an_attribute_that_a_message_cannot_hold_is_refused() {
     use consus_core::{Error, NumericElement, Shape};
 
-    let write = |count: usize| {
-        let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
-        builder
-            .add_root_attribute("a", &u8::DATATYPE, &Shape::fixed(&[count]), &vec![7; count])
-            .unwrap();
-        builder.finish()
-    };
+    let shape = |count| Shape::fixed(&[count]);
     // The rest of the message: 9 bytes, the name with its terminator, a datatype
     // of 12 bytes, and a dataspace of 12.
     let largest = usize::from(u16::MAX) - (9 + 2 + 12 + 12);
-    let image = write(largest).expect("the largest attribute");
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    builder
+        .add_root_attribute("a", &u8::DATATYPE, &shape(largest), &vec![7; largest])
+        .expect("the largest attribute");
+    let refused = builder.add_root_attribute(
+        "b",
+        &u8::DATATYPE,
+        &shape(largest + 1),
+        &vec![7; largest + 1],
+    );
+    assert!(matches!(refused, Err(Error::CapacityExceeded { .. })));
+
+    // The file does not have the refused attribute, and is otherwise complete.
+    let image = builder.finish().expect("image");
     let file = Hdf5File::open(consus_io::MemCursor::from_bytes(image)).expect("open");
     let root = file.root_group().object_header_address;
-    assert_eq!(
-        file.attributes_at(root).expect("attributes")[0]
-            .raw_data
-            .len(),
-        largest
-    );
-    assert!(matches!(
-        write(largest + 1),
-        Err(Error::CapacityExceeded { .. })
-    ));
+    let attributes = file.attributes_at(root).expect("attributes");
+    assert_eq!(attributes.len(), 1);
+    assert_eq!(attributes[0].raw_data, vec![7; largest]);
 }
