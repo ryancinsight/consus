@@ -3,8 +3,6 @@
 use alloc::{borrow::Cow, format, vec, vec::Vec};
 use core::{fmt::Display, num::NonZeroUsize};
 
-use zerocopy::{FromBytes, Immutable, IntoBytes};
-
 use super::endian::{EndianScalar, decode_each, decode_extend};
 use crate::{
     core::error::{Error, Result},
@@ -12,12 +10,31 @@ use crate::{
 };
 
 mod sealed {
+    use zerocopy::{FromBytes, Immutable, IntoBytes};
+
     /// Conversions from the widest type of each kind. `None` is a loss.
     pub trait Convert: Sized {
         const FROM_F32: Option<fn(f32) -> Self>;
         const FROM_F64: Option<fn(f64) -> Self>;
         fn from_unsigned(value: u64) -> Option<Self>;
         fn from_signed(value: i64) -> Option<Self>;
+    }
+
+    /// The memory of numbers as bytes. It is here so that zerocopy is no part of
+    /// the public interface.
+    pub trait Memory: Sized {
+        fn bytes(values: &[Self]) -> &[u8];
+        fn bytes_mut(values: &mut [Self]) -> &mut [u8];
+    }
+
+    impl<T: FromBytes + IntoBytes + Immutable> Memory for T {
+        fn bytes(values: &[Self]) -> &[u8] {
+            values.as_bytes()
+        }
+
+        fn bytes_mut(values: &mut [Self]) -> &mut [u8] {
+            values.as_mut_bytes()
+        }
     }
 }
 
@@ -26,17 +43,7 @@ mod sealed {
 ///
 /// [`decode_exact`] has the rules of the conversion. The trait is sealed.
 pub trait NumericElement:
-    EndianScalar
-    + sealed::Convert
-    + FromBytes
-    + IntoBytes
-    + Immutable
-    + Copy
-    + Default
-    + Display
-    + Send
-    + Sync
-    + 'static
+    EndianScalar + sealed::Convert + sealed::Memory + Copy + Default + Display + Send + Sync + 'static
 {
     /// The datatype that stores a value of this type, in little-endian order.
     const DATATYPE: Datatype;
@@ -256,7 +263,7 @@ pub fn decode_exact<T: NumericElement>(
 #[must_use]
 pub fn encode_elements<T: NumericElement>(values: &[T]) -> Cow<'_, [u8]> {
     if NATIVE_ORDER == ByteOrder::LittleEndian {
-        return Cow::Borrowed(values.as_bytes());
+        return Cow::Borrowed(T::bytes(values));
     }
     let mut raw = vec![0; size_of_val(values)];
     for (bytes, value) in raw.chunks_exact_mut(T::BYTE_WIDTH).zip(values) {
@@ -295,10 +302,10 @@ pub fn decode_in_place<T: NumericElement>(
     byte_order: ByteOrder,
     read: impl FnOnce(&mut [u8]) -> Result<()>,
 ) -> Result<()> {
-    read(values.as_mut_bytes())?;
+    read(T::bytes_mut(values))?;
     if byte_order != NATIVE_ORDER {
         for value in values {
-            *value = T::from_bytes(value.as_bytes(), byte_order)
+            *value = T::from_bytes(T::bytes(core::slice::from_ref(value)), byte_order)
                 .expect("invariant: a value has BYTE_WIDTH bytes");
         }
     }
@@ -322,13 +329,7 @@ fn append<S: EndianScalar + Copy + Display, T: NumericElement>(
             T::default()
         })
     })
-    .ok_or_else(|| Error::InvalidFormat {
-        message: format!(
-            "{} bytes are not a whole number of elements of {} bytes",
-            raw.len(),
-            S::BYTE_WIDTH
-        ),
-    })?;
+    .ok_or_else(|| partial_element(raw.len(), S::BYTE_WIDTH))?;
     if exact {
         return Ok(());
     }
@@ -350,6 +351,12 @@ fn mismatch<T>(found: alloc::string::String) -> Error {
     Error::DatatypeMismatch {
         expected: core::any::type_name::<T>().into(),
         found,
+    }
+}
+
+fn partial_element(bytes: usize, width: usize) -> Error {
+    Error::InvalidFormat {
+        message: format!("{bytes} bytes are not a whole number of elements of {width} bytes"),
     }
 }
 

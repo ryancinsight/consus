@@ -14,7 +14,8 @@ use crate::{
 };
 use alloc::{format, vec, vec::Vec};
 use consus_core::{
-    ByteOrder, Error, Layout, NumericElement, Result, Shape, decode_exact, decode_in_place,
+    ByteOrder, Datatype, Error, Layout, NumericElement, Result, Shape, decode_exact,
+    decode_in_place,
 };
 use consus_io::ReadAt;
 
@@ -94,6 +95,22 @@ impl<T> Hdf5Array<T> {
             }),
         }
     }
+}
+
+/// Check that every element of a dataset is a number and nothing else.
+///
+/// # Errors
+///
+/// [`Error::UnsupportedFeature`] if a plain decode would give other numbers.
+fn check_plain_number(header: &ObjectHeader, datatype: &Datatype) -> Result<()> {
+    let message = reader::find_message(header, message_types::DATATYPE)
+        .expect("invariant: the metadata has the datatype");
+    if is_plain_number(message.body()?, datatype)? {
+        return Ok(());
+    }
+    Err(Error::UnsupportedFeature {
+        feature: format!("numbers that are not stored as {datatype:?} in all bits of an element"),
+    })
 }
 
 impl<R: ReadAt + Sync> Hdf5File<R> {
@@ -176,16 +193,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         dataset.object_header_address = object_header_address;
         // Without data this compares the datatypes, or fails for no numbers.
         decode_exact::<T>(&[], &dataset.datatype, &mut Vec::new())?;
-        let message = reader::find_message(&header, message_types::DATATYPE)
-            .expect("invariant: the metadata has the datatype");
-        if !is_plain_number(message.body()?, &dataset.datatype)? {
-            return Err(Error::UnsupportedFeature {
-                feature: format!(
-                    "numbers that are not stored as {:?} in all bits of an element",
-                    dataset.datatype
-                ),
-            });
-        }
+        check_plain_number(&header, &dataset.datatype)?;
 
         let values = match (dataset.data_address, T::stored_order(&dataset.datatype)) {
             (Some(address), _)
