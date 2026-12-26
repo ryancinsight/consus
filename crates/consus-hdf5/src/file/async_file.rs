@@ -24,6 +24,7 @@ use consus_core::Result;
 use moirai_async::io::{AsyncLength, AsyncReadAt};
 
 use crate::address::ParseContext;
+use crate::object_header::shared::DATASET_MESSAGES;
 use crate::superblock::Superblock;
 
 use super::AddressedSource;
@@ -113,8 +114,7 @@ where
 
     /// Classify the root object as Group, Dataset, or NamedDatatype.
     pub async fn root_node_type(&self) -> Result<consus_core::NodeType> {
-        let header = self.root_object_header().await?;
-        Ok(reader::classify_object(&header))
+        self.node_type_at(self.superblock.root_group_address).await
     }
 
     /// Read raw bytes at a file address, which counts from the superblock.
@@ -125,8 +125,14 @@ where
     /// Classify the object at `address` as Group, Dataset, or NamedDatatype.
     pub async fn node_type_at(&self, address: u64) -> Result<consus_core::NodeType> {
         let header =
-            async_reader::async_read_object_header(&self.source, address, &self.ctx).await?;
+            async_reader::async_read_unresolved_header(&self.source, address, &self.ctx).await?;
         Ok(reader::classify_object(&header))
+    }
+
+    /// Read the object header of a dataset.
+    async fn dataset_header(&self, address: u64) -> Result<crate::object_header::ObjectHeader> {
+        async_reader::async_read_header_with(&self.source, address, &DATASET_MESSAGES, &self.ctx)
+            .await
     }
 
     /// Read and resolve dataset metadata from the object header at `object_header_address`.
@@ -134,9 +140,7 @@ where
         &self,
         object_header_address: u64,
     ) -> Result<crate::dataset::Hdf5Dataset> {
-        let header =
-            async_reader::async_read_object_header(&self.source, object_header_address, &self.ctx)
-                .await?;
+        let header = self.dataset_header(object_header_address).await?;
         let mut dataset = reader::read_dataset_metadata(&header, &self.ctx)?;
         dataset.object_header_address = object_header_address;
         Ok(dataset)
@@ -150,9 +154,7 @@ where
         &self,
         object_header_address: u64,
     ) -> Result<Vec<u8>> {
-        let header =
-            async_reader::async_read_object_header(&self.source, object_header_address, &self.ctx)
-                .await?;
+        let header = self.dataset_header(object_header_address).await?;
         let registry = consus_compression::DefaultCodecRegistry::new();
         let plan = ChunkedRead::new(&header, &self.ctx, None, &registry)?;
 

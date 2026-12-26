@@ -11,11 +11,12 @@ use consus_io::ReadAt;
 impl<R: ReadAt + Sync> Hdf5File<R> {
     /// Read dataset metadata only if its actual numeric representation is IEEE.
     ///
-    /// Checks the original inline datatype message, not the lossy canonical
-    /// `Datatype::Float` projection. The expected representation comes from the
-    /// provider's IEEE writer, so byte order (including the VAX order bit), sign
-    /// location, normalization, storage size, bit offset, precision, exponent and
-    /// mantissa fields, and exponent bias must agree.
+    /// Checks the original datatype message, which may be that of a committed
+    /// datatype, not the lossy canonical `Datatype::Float` projection. The
+    /// expected representation comes from the provider's IEEE writer, so byte
+    /// order (including the VAX order bit), sign location, normalization, storage
+    /// size, bit offset, precision, exponent and mantissa fields, and exponent
+    /// bias must agree.
     ///
     /// Supported datatype-message versions 1 through 5 share these float fields.
     /// Message version, reserved bits and unused padding preferences are not
@@ -28,27 +29,22 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// new dataset allocation ceiling. It does not decode or convert values.
     ///
     /// # Errors
-    /// Returns the existing metadata/I/O errors, `UnsupportedFeature` for shared
-    /// datatype messages or unsupported message versions, and `InvalidFormat`
-    /// when the dataset does not use the requested numeric representation.
+    /// Returns the existing metadata/I/O errors, `UnsupportedFeature` for
+    /// unsupported message versions, and `InvalidFormat` when the dataset does
+    /// not use the requested numeric representation.
     pub fn dataset_at_with_ieee_float_encoding(
         &self,
         object_header_address: u64,
         expected: IeeeFloatEncoding,
     ) -> Result<Hdf5Dataset> {
-        let header = reader::read_object_header(&self.source, object_header_address, &self.ctx)?;
+        let header = self.dataset_header(object_header_address)?;
         let message = reader::find_message(&header, message_types::DATATYPE).ok_or_else(|| {
             Error::InvalidFormat {
                 message: String::from("dataset object header missing datatype message"),
             }
         })?;
-        if message.flags & 0x02 != 0 {
-            return Err(Error::UnsupportedFeature {
-                feature: String::from("IEEE admission of shared datatype messages"),
-            });
-        }
+        let message = message.body()?;
         let tag = message
-            .data
             .first()
             .copied()
             .ok_or_else(|| Error::InvalidFormat {
@@ -61,9 +57,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         }
         let canonical = writer::encode_datatype(&expected.datatype())?;
         let matches = tag & 0x0f == 1
-            && message.data.get(1).map(|flags| flags & 0x71) == canonical.get(1).copied()
-            && message.data.get(2) == canonical.get(2)
-            && message.data.get(4..20) == canonical.get(4..20);
+            && message.get(1).map(|flags| flags & 0x71) == canonical.get(1).copied()
+            && message.get(2) == canonical.get(2)
+            && message.get(4..20) == canonical.get(4..20);
         if !matches {
             return Err(Error::InvalidFormat {
                 message: format!(

@@ -1,21 +1,22 @@
-#[cfg(feature = "alloc")]
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, vec::Vec};
 
-#[cfg(feature = "alloc")]
 use byteorder::{ByteOrder, LittleEndian};
+use consus_core::{AttributeValue, Datatype, Error, Result, Shape};
+use consus_io::ReadAt;
 
-#[cfg(feature = "alloc")]
-use consus_core::{Error, Result, Shape};
-
-#[cfg(feature = "alloc")]
 use super::decode_attribute_value;
+use crate::{
+    address::ParseContext,
+    dataspace::parse_dataspace,
+    datatype::compound::parse_datatype,
+    object_header::{message_types, shared::SharedMessages},
+};
 
 /// Parsed HDF5 attribute from an attribute header message.
 ///
 /// Contains the attribute name, decoded datatype descriptor, dataspace
 /// (shape), and the raw attribute data bytes. The caller is responsible
 /// for interpreting `raw_data` according to `datatype` and `shape`.
-#[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 pub struct Hdf5Attribute {
     /// Attribute name.
@@ -24,8 +25,18 @@ pub struct Hdf5Attribute {
     pub datatype: consus_core::Datatype,
     /// Attribute dataspace (shape).
     pub shape: Shape,
-    /// Raw attribute data bytes (uninterpreted).
+    /// Raw attribute data bytes (uninterpreted): the elements in the file, one
+    /// after another, without the padding of the message.
+    ///
+    /// An element of a variable-length type is a reference to the global heap,
+    /// for [`resolve_vl_references`](crate::heap::resolve_vl_references).
     pub raw_data: Vec<u8>,
+    /// The values of a variable-length string attribute, up to the first null
+    /// byte of each.
+    ///
+    /// `None` for every other datatype, for an attribute that was parsed without
+    /// the file, and if the heap does not have them all.
+    pub strings: Option<Vec<String>>,
     /// Character encoding of the name (0 = ASCII, 1 = UTF-8).
     /// Versions 1 and 2 default to 0 (ASCII).
     pub name_encoding: u8,
@@ -37,29 +48,120 @@ pub struct Hdf5Attribute {
 /// Alignment boundary for version 1 attribute message components.
 const V1_ALIGNMENT: usize = 8;
 
-/// Round `offset` up to the next multiple of `alignment`.
-///
-/// ## Invariant
-///
-/// `align_up(n, a) % a == 0` for all `n` and power-of-two `a`.
-const fn align_up(offset: usize, alignment: usize) -> usize {
-    let mask = alignment - 1;
-    (offset + mask) & !mask
-}
-
 /// Minimum header size shared by all attribute message versions.
 /// version(1) + flags/reserved(1) + name_size(2) + dt_size(2) + ds_size(2) = 8.
 const MIN_HEADER_SIZE: usize = 8;
 
-/// Extended header size for version 3 (includes encoding byte).
-/// version(1) + flags(1) + name_size(2) + dt_size(2) + ds_size(2) + encoding(1) = 9.
-const V3_HEADER_SIZE: usize = 9;
+/// The datatype or dataspace in an attribute message.
+#[derive(Clone, Copy)]
+struct Part<'a> {
+    /// Header message type.
+    kind: u16,
+    bytes: &'a [u8],
+    /// Whether `bytes` is a reference to a shared message.
+    shared: bool,
+}
 
-#[cfg(feature = "alloc")]
+impl<'a> Part<'a> {
+    fn content(
+        self,
+        resolve: &mut impl FnMut(u16, &[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Cow<'a, [u8]>> {
+        if self.shared {
+            resolve(self.kind, self.bytes).map(Cow::Owned)
+        } else {
+            Ok(Cow::Borrowed(self.bytes))
+        }
+    }
+}
+
+/// An attribute message, split into its fields.
+struct Message<'a> {
+    name: String,
+    name_encoding: u8,
+    datatype: Part<'a>,
+    dataspace: Part<'a>,
+    /// The data, and what pads the message.
+    data: &'a [u8],
+}
+
+impl<'a> Message<'a> {
+    fn split(data: &'a [u8]) -> Result<Self> {
+        /// Bits of the flags in versions 2 and 3.
+        const SHARED_DATATYPE: u8 = 0x01;
+        const SHARED_DATASPACE: u8 = 0x02;
+
+        let Some((header, mut rest)) = data.split_at_checked(MIN_HEADER_SIZE) else {
+            return Err(Error::InvalidFormat {
+                message: String::from("attribute message too short for header"),
+            });
+        };
+        let version = header[0];
+        // Version 1 has a reserved byte in place of the flags, and pads each
+        // field. Version 3 adds the encoding of the name.
+        let (flags, alignment) = match version {
+            1 => (0, V1_ALIGNMENT),
+            2 | 3 => (header[1], 1),
+            _ => {
+                return Err(Error::InvalidFormat {
+                    message: format!("unsupported attribute message version: {version}"),
+                });
+            }
+        };
+        let mut take = |size: usize, what: &str| -> Result<&'a [u8]> {
+            let field = rest.get(..size).ok_or_else(|| Error::InvalidFormat {
+                message: format!(
+                    "attribute v{version} {what} overflows message: need {size} bytes at offset \
+                     {}, have {}",
+                    data.len() - rest.len(),
+                    data.len()
+                ),
+            })?;
+            // The last field may end the message without its padding.
+            rest = rest
+                .get(size.next_multiple_of(alignment)..)
+                .unwrap_or_default();
+            Ok(field)
+        };
+        let size = |at: usize| usize::from(LittleEndian::read_u16(&header[at..]));
+        let name_encoding = if version == 3 {
+            // One byte is a multiple of the alignment of version 3.
+            take(1, "name encoding")?[0]
+        } else {
+            0
+        };
+        let name = take(size(2), "name")?;
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        let name = core::str::from_utf8(&name[..end]).map_err(|_| Error::InvalidFormat {
+            message: format!("attribute v{version} name is not valid UTF-8"),
+        })?;
+        let datatype = take(size(4), "datatype")?;
+        let dataspace = take(size(6), "dataspace")?;
+        Ok(Self {
+            name: String::from(name),
+            name_encoding,
+            datatype: Part {
+                kind: message_types::DATATYPE,
+                bytes: datatype,
+                shared: flags & SHARED_DATATYPE != 0,
+            },
+            dataspace: Part {
+                kind: message_types::DATASPACE,
+                bytes: dataspace,
+                shared: flags & SHARED_DATASPACE != 0,
+            },
+            data: rest,
+        })
+    }
+}
+
 impl Hdf5Attribute {
     /// Parse an attribute from raw header message bytes.
     ///
-    /// Dispatches to the version-specific parser based on the first byte.
+    /// The message alone does not have the values of variable-length strings, so
+    /// [`strings`](Self::strings) is `None`.
+    /// [`Hdf5File::attributes_at`](crate::file::Hdf5File::attributes_at) reads
+    /// them, and shared messages, from the file.
     ///
     /// ## Arguments
     ///
@@ -69,257 +171,110 @@ impl Hdf5Attribute {
     /// ## Errors
     ///
     /// - [`Error::InvalidFormat`] if the version byte is unsupported (not 1, 2, or 3).
-    /// - [`Error::InvalidFormat`] if the message is truncated.
-    pub fn parse(data: &[u8], ctx: &crate::address::ParseContext) -> Result<Self> {
-        if data.len() < MIN_HEADER_SIZE {
-            return Err(Error::InvalidFormat {
-                message: String::from("attribute message too short for header"),
-            });
-        }
-
-        let version = data[0];
-        match version {
-            1 => Self::parse_v1(data, ctx),
-            2 => Self::parse_v2(data, ctx),
-            3 => Self::parse_v3(data, ctx),
-            _ => Err(Error::InvalidFormat {
-                message: alloc::format!("unsupported attribute message version: {version}"),
-            }),
-        }
-    }
-
-    /// Parse a version 1 attribute message.
-    ///
-    /// Components (name, datatype, dataspace) are each padded to 8-byte boundaries.
-    fn parse_v1(data: &[u8], ctx: &crate::address::ParseContext) -> Result<Self> {
-        let name_size = LittleEndian::read_u16(&data[2..4]) as usize;
-        let dt_size = LittleEndian::read_u16(&data[4..6]) as usize;
-        let ds_size = LittleEndian::read_u16(&data[6..8]) as usize;
-
-        let mut cursor = MIN_HEADER_SIZE;
-
-        let name = Self::read_null_terminated_name(data, cursor, name_size)?;
-        cursor += align_up(name_size, V1_ALIGNMENT);
-
-        let datatype = Self::read_datatype(data, cursor, dt_size, &ctx.budget)?;
-        cursor += align_up(dt_size, V1_ALIGNMENT);
-
-        let shape = Self::read_dataspace(data, cursor, ds_size, ctx)?;
-        cursor += align_up(ds_size, V1_ALIGNMENT);
-
-        let raw_data = Self::read_raw_data(data, cursor);
-
-        Ok(Self {
-            name,
-            datatype,
-            shape,
-            raw_data,
-            name_encoding: 0,
-            creation_order: None,
-        })
-    }
-
-    /// Parse a version 2 attribute message.
-    ///
-    /// Identical field layout to v1 but without padding between components.
-    /// Byte 1 is a flags byte instead of reserved.
-    fn parse_v2(data: &[u8], ctx: &crate::address::ParseContext) -> Result<Self> {
-        let _flags = data[1];
-        let name_size = LittleEndian::read_u16(&data[2..4]) as usize;
-        let dt_size = LittleEndian::read_u16(&data[4..6]) as usize;
-        let ds_size = LittleEndian::read_u16(&data[6..8]) as usize;
-
-        let mut cursor = MIN_HEADER_SIZE;
-
-        let name = Self::read_null_terminated_name(data, cursor, name_size)?;
-        cursor += name_size;
-
-        let datatype = Self::read_datatype(data, cursor, dt_size, &ctx.budget)?;
-        cursor += dt_size;
-
-        let shape = Self::read_dataspace(data, cursor, ds_size, ctx)?;
-        cursor += ds_size;
-
-        let raw_data = Self::read_raw_data(data, cursor);
-
-        Ok(Self {
-            name,
-            datatype,
-            shape,
-            raw_data,
-            name_encoding: 0,
-            creation_order: None,
-        })
-    }
-
-    /// Parse a version 3 attribute message.
-    ///
-    /// Name is NOT null-terminated; length is exact byte count.
-    /// Includes a character encoding byte (0=ASCII, 1=UTF-8).
-    /// No padding between components.
-    fn parse_v3(data: &[u8], ctx: &crate::address::ParseContext) -> Result<Self> {
-        if data.len() < V3_HEADER_SIZE {
-            return Err(Error::InvalidFormat {
-                message: String::from("attribute v3 message too short for header"),
-            });
-        }
-
-        let _flags = data[1];
-        let name_size = LittleEndian::read_u16(&data[2..4]) as usize;
-        let dt_size = LittleEndian::read_u16(&data[4..6]) as usize;
-        let ds_size = LittleEndian::read_u16(&data[6..8]) as usize;
-        let name_encoding = data[8];
-
-        let mut cursor = V3_HEADER_SIZE;
-
-        if cursor + name_size > data.len() {
-            return Err(Error::InvalidFormat {
-                message: alloc::format!(
-                    "attribute v3 name overflows message: need {} bytes at offset {}, have {}",
-                    name_size,
-                    cursor,
-                    data.len(),
-                ),
-            });
-        }
-        let name_bytes = &data[cursor..cursor + name_size];
-        let end = name_bytes
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(name_bytes.len());
-        let name = core::str::from_utf8(&name_bytes[..end])
-            .map_err(|_| Error::InvalidFormat {
-                message: String::from("attribute v3 name is not valid UTF-8"),
-            })?
-            .into();
-        cursor += name_size;
-
-        let datatype = Self::read_datatype(data, cursor, dt_size, &ctx.budget)?;
-        cursor += dt_size;
-
-        let shape = Self::read_dataspace(data, cursor, ds_size, ctx)?;
-        cursor += ds_size;
-
-        let raw_data = Self::read_raw_data(data, cursor);
-
-        Ok(Self {
-            name,
-            datatype,
-            shape,
-            raw_data,
-            name_encoding,
-            creation_order: None,
-        })
-    }
-
-    /// Read a null-terminated name from `data[offset..offset+size]`.
-    ///
-    /// The `size` field includes the null terminator. The returned string
-    /// excludes the terminator. Validates UTF-8 encoding.
-    fn read_null_terminated_name(data: &[u8], offset: usize, size: usize) -> Result<String> {
-        if size == 0 {
-            return Ok(String::new());
-        }
-        if offset + size > data.len() {
-            return Err(Error::InvalidFormat {
-                message: alloc::format!(
-                    "attribute name overflows message: need {} bytes at offset {}, have {}",
-                    size,
-                    offset,
-                    data.len(),
-                ),
-            });
-        }
-        let name_bytes = &data[offset..offset + size];
-        let end = name_bytes
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(name_bytes.len());
-        core::str::from_utf8(&name_bytes[..end])
-            .map(String::from)
-            .map_err(|_| Error::InvalidFormat {
-                message: String::from("attribute name is not valid UTF-8"),
+    /// - [`Error::InvalidFormat`] if the message is truncated, or shorter than
+    ///   the data of its elements.
+    /// - [`Error::UnsupportedFeature`] if the datatype or dataspace is a shared
+    ///   message, which is elsewhere in the file.
+    pub fn parse(data: &[u8], ctx: &ParseContext) -> Result<Self> {
+        Self::parse_with(data, ctx, |kind, _| {
+            Err(Error::UnsupportedFeature {
+                feature: format!("attribute with a shared message of type {kind:#06x}"),
             })
+        })
     }
 
-    /// Read and parse a datatype from `data[offset..offset+size]`.
-    ///
-    /// Delegates to `crate::datatype::compound::parse_datatype` which handles
-    /// all HDF5 datatype classes.
-    fn read_datatype(
+    /// Parse an attribute whose datatype and dataspace may be shared messages.
+    pub(crate) fn parse_shared<R: ReadAt>(
         data: &[u8],
-        offset: usize,
-        size: usize,
-        budget: &consus_core::ParseBudget,
-    ) -> Result<consus_core::Datatype> {
-        if size == 0 {
-            return Err(Error::InvalidFormat {
-                message: String::from("attribute datatype has zero size"),
-            });
-        }
-        if offset + size > data.len() {
-            return Err(Error::InvalidFormat {
-                message: alloc::format!(
-                    "attribute datatype overflows message: need {} bytes at offset {}, have {}",
-                    size,
-                    offset,
-                    data.len(),
-                ),
-            });
-        }
-        let dt_bytes = &data[offset..offset + size];
-        crate::datatype::compound::parse_datatype(dt_bytes, budget)
+        shared: &mut SharedMessages<'_, R>,
+        ctx: &ParseContext,
+    ) -> Result<Self> {
+        Self::parse_with(data, ctx, |kind, reference| shared.resolve(kind, reference))
     }
 
-    /// Read and parse a dataspace from `data[offset..offset+size]`.
-    ///
-    /// Delegates to `crate::dataspace::parse_dataspace`. A zero-size dataspace
-    /// is treated as scalar (rank-0).
-    fn read_dataspace(
+    /// `resolve` gives the content of a shared message, from its type and its
+    /// reference.
+    fn parse_with(
         data: &[u8],
-        offset: usize,
-        size: usize,
-        ctx: &crate::address::ParseContext,
-    ) -> Result<Shape> {
-        if size == 0 {
-            return Ok(Shape::scalar());
-        }
-        if offset + size > data.len() {
-            return Err(Error::InvalidFormat {
-                message: alloc::format!(
-                    "attribute dataspace overflows message: need {} bytes at offset {}, have {}",
-                    size,
-                    offset,
-                    data.len(),
-                ),
-            });
-        }
-        let ds_bytes = &data[offset..offset + size];
-        crate::dataspace::parse_dataspace(ds_bytes, ctx.length_size)
-    }
+        ctx: &ParseContext,
+        mut resolve: impl FnMut(u16, &[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Self> {
+        let message = Message::split(data)?;
+        let datatype = message.datatype.content(&mut resolve)?;
+        let dataspace = message.dataspace.content(&mut resolve)?;
 
-    /// Read raw data bytes from `data[offset..]`.
-    ///
-    /// Returns all remaining bytes as the attribute's raw data payload.
-    fn read_raw_data(data: &[u8], offset: usize) -> Vec<u8> {
-        if offset >= data.len() {
-            Vec::new()
+        // The message states the size of an element, which for a variable-length
+        // type is that of a heap reference.
+        let element_size = datatype
+            .get(4..8)
+            .map(LittleEndian::read_u32)
+            .and_then(|size| usize::try_from(size).ok())
+            .ok_or_else(|| Error::InvalidFormat {
+                message: String::from("attribute datatype truncated"),
+            })?;
+        let datatype = parse_datatype(&datatype, &ctx.budget)?;
+        let shape = if dataspace.is_empty() {
+            Shape::scalar()
         } else {
-            Vec::from(&data[offset..])
-        }
+            parse_dataspace(&dataspace, ctx.length_size)?
+        };
+        let size = if shape.is_null() {
+            0
+        } else {
+            shape
+                .extents()
+                .iter()
+                .try_fold(element_size, |size, extent| {
+                    size.checked_mul(extent.current_size())
+                })
+                .ok_or(Error::Overflow)?
+        };
+        let raw_data = message
+            .data
+            .get(..size)
+            .ok_or_else(|| Error::InvalidFormat {
+                message: format!(
+                    "attribute data truncated: need {size} bytes, have {}",
+                    message.data.len()
+                ),
+            })?;
+
+        Ok(Self {
+            name: message.name,
+            datatype,
+            shape,
+            raw_data: Vec::from(raw_data),
+            strings: None,
+            name_encoding: message.name_encoding,
+            creation_order: None,
+        })
     }
 
-    /// Decode the raw attribute data bytes into a typed [`consus_core::AttributeValue`].
+    /// Decode the raw attribute data bytes into a typed [`AttributeValue`].
     ///
-    /// Interprets `raw_data` according to `datatype` and `shape`.
+    /// Interprets `raw_data` according to `datatype` and `shape`. A
+    /// variable-length string has its value from [`strings`](Self::strings).
+    /// Without elements, as with a null dataspace, the value is an empty array.
     ///
     /// ## Errors
     ///
-    /// - [`consus_core::Error::UnsupportedFeature`] for variable-length or
-    ///   compound types that require heap traversal.
-    /// - [`consus_core::Error::InvalidFormat`] if `raw_data` is too short.
-    pub fn decode_value(&self) -> consus_core::Result<consus_core::AttributeValue> {
-        decode_attribute_value(&self.raw_data, &self.datatype, &self.shape)
+    /// - [`Error::UnsupportedFeature`] for variable-length sequences.
+    /// - [`Error::InvalidFormat`] for variable-length strings that are not in
+    ///   the global heap.
+    pub fn decode_value(&self) -> Result<AttributeValue> {
+        if !matches!(self.datatype, Datatype::VariableString { .. }) {
+            return decode_attribute_value(&self.raw_data, &self.datatype, &self.shape);
+        }
+        match self.strings.as_deref() {
+            Some([text]) if self.shape.is_scalar() => Ok(AttributeValue::String(text.clone())),
+            Some(texts) => Ok(AttributeValue::StringArray(texts.to_vec())),
+            None => Err(Error::InvalidFormat {
+                message: format!(
+                    "strings of attribute {:?} were not read from the global heap",
+                    self.name
+                ),
+            }),
+        }
     }
 }
 
@@ -327,18 +282,6 @@ impl Hdf5Attribute {
 mod tests {
     use super::*;
 
-    #[test]
-    fn align_up_cases() {
-        assert_eq!(align_up(0, 8), 0);
-        assert_eq!(align_up(1, 8), 8);
-        assert_eq!(align_up(7, 8), 8);
-        assert_eq!(align_up(8, 8), 8);
-        assert_eq!(align_up(9, 8), 16);
-        assert_eq!(align_up(16, 8), 16);
-        assert_eq!(align_up(13, 8), 16);
-    }
-
-    #[cfg(feature = "alloc")]
     #[test]
     fn reject_too_short() {
         let data = [0u8; 4];
@@ -352,7 +295,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "alloc")]
     #[test]
     fn reject_unsupported_version() {
         let mut data = [0u8; 8];

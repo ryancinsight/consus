@@ -36,6 +36,34 @@ pub fn superblock_offsets() -> impl Iterator<Item = u64> {
     }))
 }
 
+/// Address of the object header with the superblock extension.
+///
+/// `source` counts from the superblock, as the addresses in the file do.
+///
+/// # Errors
+///
+/// [`Error::InvalidFormat`] if the file has no extension. Superblocks before
+/// version 2 do not have one.
+#[cfg(feature = "alloc")]
+pub(crate) fn extension_address<R: ReadAt>(
+    source: &R,
+    ctx: &crate::address::ParseContext,
+) -> Result<u64> {
+    let mut version = [0; 9];
+    source.read_at(0, &mut version)?;
+    if version[..8] == HDF5_MAGIC && matches!(version[8], 2 | 3) {
+        let mut address = [0; 8];
+        let address = &mut address[..ctx.offset_bytes()];
+        // It follows the base address.
+        source.read_at(12 + address.len() as u64, address)?;
+        let address = ctx.read_offset(address);
+        if address != crate::constants::UNDEFINED_ADDRESS {
+            return Ok(address);
+        }
+    }
+    Err(Error::invalid_format("file without a superblock extension"))
+}
+
 /// The error for a source without a superblock.
 pub(crate) fn not_found() -> Error {
     Error::invalid_format("no HDF5 superblock found at expected offsets")

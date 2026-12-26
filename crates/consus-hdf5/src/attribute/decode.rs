@@ -9,8 +9,12 @@ use consus_core::Shape;
 /// ## Algorithm
 ///
 /// 1. Determine element size from `datatype`. Returns `UnsupportedFeature`
-///    for variable-length types.
-/// 2. Determine total element count from `shape` (`1` for scalar).
+///    for elements of a variable-length type: `raw` has references to the global
+///    heap, and not the values.
+///    [`Hdf5Attribute::decode_value`](super::Hdf5Attribute::decode_value) has the
+///    strings that the file reader resolved.
+/// 2. Determine total element count from `shape` (`1` for scalar, `0` for null,
+///    which gives an empty array).
 /// 3. Dispatch on `datatype` class to interpret the raw bytes:
 ///    - `Integer`/`Boolean` → `Int`/`Uint`/`IntArray`/`UintArray`.
 ///    - `Float` → `Float`/`FloatArray`.
@@ -104,7 +108,7 @@ pub fn decode_attribute_value(
         Datatype::FixedString { length, .. } => {
             if is_scalar {
                 let end = (*length).min(raw.len());
-                let s = strip_null_and_decode(&raw[..end]);
+                let s = decode_text(&raw[..end]);
                 Ok(AttributeValue::String(s))
             } else {
                 let strs: Vec<alloc::string::String> = (0..total_elements)
@@ -114,12 +118,24 @@ pub fn decode_attribute_value(
                         if start >= raw.len() {
                             alloc::string::String::new()
                         } else {
-                            strip_null_and_decode(&raw[start..end])
+                            decode_text(&raw[start..end])
                         }
                     })
                     .collect();
                 Ok(AttributeValue::StringArray(strs))
             }
+        }
+
+        Datatype::VariableString { .. } if total_elements == 0 => {
+            Ok(AttributeValue::StringArray(Vec::new()))
+        }
+
+        Datatype::VariableString { .. } | Datatype::VarLen { .. } if total_elements != 0 => {
+            Err(Error::UnsupportedFeature {
+                feature: alloc::string::String::from(
+                    "variable-length attribute value without the global heap",
+                ),
+            })
         }
 
         _ => Ok(AttributeValue::Bytes(Vec::from(raw))),
@@ -193,9 +209,9 @@ fn unsupported(kind: &str, size: usize) -> consus_core::Error {
     }
 }
 
-/// Strip null bytes and decode as UTF-8 (lossy).
+/// Decode a string up to its first null byte as UTF-8 (lossy).
 #[cfg(feature = "alloc")]
-fn strip_null_and_decode(raw: &[u8]) -> alloc::string::String {
+pub(crate) fn decode_text(raw: &[u8]) -> alloc::string::String {
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     alloc::string::String::from_utf8_lossy(&raw[..end]).into_owned()
 }

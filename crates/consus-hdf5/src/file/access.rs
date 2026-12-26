@@ -48,6 +48,8 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         &self.ctx
     }
     /// Read and parse the root object header.
+    ///
+    /// Shared messages are resolved, as in [`reader::read_object_header`].
     #[cfg(feature = "alloc")]
     pub fn root_object_header(&self) -> Result<ObjectHeader> {
         reader::read_object_header(&self.source, self.superblock.root_group_address, &self.ctx)
@@ -55,8 +57,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// Classify the root object.
     #[cfg(feature = "alloc")]
     pub fn root_node_type(&self) -> Result<NodeType> {
-        let header = self.root_object_header()?;
-        Ok(reader::classify_object(&header))
+        self.node_type_at(self.superblock.root_group_address)
     }
     /// Return a handle for the root group.
     #[cfg(feature = "alloc")]
@@ -69,7 +70,8 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// List direct children of the root group.
     #[cfg(feature = "alloc")]
     pub fn list_root_group(&self) -> Result<Vec<(String, u64, consus_core::LinkType)>> {
-        let header = self.root_object_header()?;
+        let address = self.superblock.root_group_address;
+        let header = reader::read_unresolved_header(&self.source, address, &self.ctx)?;
         self.list_group_children_from_header(&header, true)
     }
 

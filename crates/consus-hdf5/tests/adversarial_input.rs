@@ -409,6 +409,9 @@ fn huge_object_search_rejects_empty_child_table() {
     );
 }
 
+#[path = "adversarial_input/metadata.rs"]
+mod metadata;
+
 /// The retained `fuzz_hdf5_parser` crash replays without panicking.
 ///
 /// `crash-c1d0c4d8fe81006f54b9c70923df027535377fbc`, found by CI run

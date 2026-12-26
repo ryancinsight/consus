@@ -27,7 +27,7 @@
 use alloc::{string::String, vec, vec::Vec};
 
 #[cfg(feature = "alloc")]
-use consus_core::{Error, NodeType, Result};
+use consus_core::{Datatype, Error, NodeType, Result};
 
 #[cfg(feature = "alloc")]
 use consus_io::ReadAt;
@@ -35,17 +35,20 @@ use consus_io::ReadAt;
 #[cfg(feature = "alloc")]
 use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
+use crate::attribute::{Hdf5Attribute, decode_text};
+#[cfg(feature = "alloc")]
 use crate::btree::v2::{BTreeV2Header, Records, read_records, record_type};
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
 #[cfg(feature = "alloc")]
-use crate::heap::fractal::HeapObjects;
+use crate::heap::{fractal::HeapObjects, global::resolve_within};
 #[cfg(feature = "alloc")]
 use crate::metered::Metered;
 #[cfg(feature = "alloc")]
-use crate::object_header::message_types;
-#[cfg(feature = "alloc")]
-use crate::object_header::{HeaderMessage, OHDR_SIGNATURE, ObjectHeader};
+use crate::object_header::{
+    HeaderMessage, OHDR_SIGNATURE, ObjectHeader, message_types,
+    shared::{self, SharedMessages},
+};
 
 /// Maximum local-heap data segment materialized by the v1 group reader.
 ///
@@ -81,12 +84,46 @@ fn checked_local_heap_data_size(size: u64) -> Result<usize> {
 /// - If the bytes match the `OHDR` signature → version 2.
 /// - Otherwise → version 1 (first byte is the version number `1`).
 ///
+/// A shared message in the file is a reference to a committed datatype or to the
+/// heap of shared messages. The result has the content in its place, and bit 1
+/// of its flags is clear. `source` must count from the superblock, as
+/// [`Hdf5File::addressed_source`](super::Hdf5File::addressed_source) does.
+///
 /// ## Errors
 ///
-/// - [`Error::InvalidFormat`] if the header is structurally invalid.
+/// - [`Error::InvalidFormat`] if the header is structurally invalid, or a shared
+///   message leads nowhere.
 /// - I/O errors propagated from the source.
 #[cfg(feature = "alloc")]
 pub fn read_object_header<R: ReadAt>(
+    source: &R,
+    address: u64,
+    ctx: &ParseContext,
+) -> Result<ObjectHeader> {
+    read_header_with(source, address, &shared::SHARABLE_MESSAGES, ctx)
+}
+
+/// Read an object header with the content of the shared messages of the types in
+/// `kinds`. The others stay references, which
+/// [`HeaderMessage::body`] rejects.
+#[cfg(feature = "alloc")]
+pub(crate) fn read_header_with<R: ReadAt>(
+    source: &R,
+    address: u64,
+    kinds: &[u16],
+    ctx: &ParseContext,
+) -> Result<ObjectHeader> {
+    let mut header = read_unresolved_header(source, address, ctx)?;
+    shared::resolve(source, &mut header, kinds, ctx)?;
+    Ok(header)
+}
+
+/// Read an object header without following the shared messages in it.
+///
+/// It is enough for the kind of an object and the links of a group, which are
+/// never shared.
+#[cfg(feature = "alloc")]
+pub(crate) fn read_unresolved_header<R: ReadAt>(
     source: &R,
     address: u64,
     ctx: &ParseContext,
@@ -170,6 +207,8 @@ pub fn classify_object(header: &ObjectHeader) -> NodeType {
 /// ## Errors
 ///
 /// - [`Error::InvalidFormat`] if a required message is missing or malformed.
+/// - [`Error::UnsupportedFeature`] if one of them is still a reference to a
+///   shared message, which [`read_object_header`] replaces by its content.
 #[cfg(feature = "alloc")]
 pub fn read_dataset_metadata(
     header: &ObjectHeader,
@@ -180,26 +219,26 @@ pub fn read_dataset_metadata(
         find_message(header, message_types::DATATYPE).ok_or_else(|| Error::InvalidFormat {
             message: String::from("dataset object header missing datatype message"),
         })?;
-    let datatype = crate::datatype::compound::parse_datatype(&dt_msg.data, &ctx.budget)?;
+    let datatype = crate::datatype::compound::parse_datatype(dt_msg.body()?, &ctx.budget)?;
 
     // --- Dataspace ---
     let ds_msg =
         find_message(header, message_types::DATASPACE).ok_or_else(|| Error::InvalidFormat {
             message: String::from("dataset object header missing dataspace message"),
         })?;
-    let shape = crate::dataspace::parse_dataspace(&ds_msg.data, ctx.length_size)?;
+    let shape = crate::dataspace::parse_dataspace(ds_msg.body()?, ctx.length_size)?;
 
     // --- Layout ---
     let layout_msg =
         find_message(header, message_types::DATA_LAYOUT).ok_or_else(|| Error::InvalidFormat {
             message: String::from("dataset object header missing layout message"),
         })?;
-    let layout_info = crate::dataset::layout::DataLayout::parse(&layout_msg.data, ctx)?;
+    let layout_info = crate::dataset::layout::DataLayout::parse(layout_msg.body()?, ctx)?;
 
     // --- Filter pipeline (optional) ---
     let filters: Vec<u16> =
         if let Some(fp_msg) = find_message(header, message_types::FILTER_PIPELINE) {
-            let pipeline = crate::filter::Hdf5FilterPipeline::parse(&fp_msg.data)?;
+            let pipeline = crate::filter::Hdf5FilterPipeline::parse(fp_msg.body()?)?;
             pipeline.filters.iter().map(|f| f.filter_id).collect()
         } else {
             Vec::new()
@@ -241,30 +280,65 @@ pub fn read_dataset_metadata(
 /// when present: uses the fractal heap + v2 B-tree (record type 8) as the
 /// authoritative attribute store for that object.
 /// Returns attributes in the order they appear in the header, compact first.
+///
+/// `source` must count from the superblock, as
+/// [`Hdf5File::addressed_source`](super::Hdf5File::addressed_source) does. The
+/// attributes, their datatypes, and their dataspaces may be shared messages.
+/// Variable-length strings are read from the global heap into
+/// [`Hdf5Attribute::strings`](crate::attribute::Hdf5Attribute::strings).
+///
+/// ## Errors
+///
+/// - [`Error::InvalidFormat`] or [`Error::Corrupted`] if a message or the dense
+///   storage is malformed.
+/// - [`Error::ResourceLimit`] if the attributes take more than four times the
+///   byte budget.
+/// - I/O errors propagated from the source.
+///
+/// A string whose heap reference leads nowhere is not an error here. Its
+/// attribute has no `strings`, and only
+/// [`decode_value`](crate::attribute::Hdf5Attribute::decode_value) fails.
 #[cfg(feature = "alloc")]
 pub fn read_attributes<R: ReadAt>(
     source: &R,
     header: &ObjectHeader,
     ctx: &ParseContext,
-) -> Result<Vec<crate::attribute::Hdf5Attribute>> {
+) -> Result<Vec<Hdf5Attribute>> {
+    let metered = Metered::new(source, &ctx.budget, "attribute bytes");
+    let mut shared = SharedMessages::new(&metered, ctx);
     let mut attrs = Vec::new();
 
     // Compact attributes: direct attribute messages (0x000C).
-    let attr_msgs = find_messages(header, message_types::ATTRIBUTE);
-    for msg in attr_msgs {
-        let attr = crate::attribute::Hdf5Attribute::parse(&msg.data, ctx)?;
+    for msg in header
+        .messages
+        .iter()
+        .filter(|m| m.message_type == message_types::ATTRIBUTE)
+    {
+        let attr = if msg.is_shared() {
+            let message = shared.resolve(message_types::ATTRIBUTE, &msg.data)?;
+            Hdf5Attribute::parse_shared(&message, &mut shared, ctx)?
+        } else {
+            Hdf5Attribute::parse_shared(&msg.data, &mut shared, ctx)?
+        };
         attrs.push(attr);
     }
 
     // Dense attributes: Attribute Info message (0x0015) -> fractal heap + B-tree v2.
     if let Some(ai_msg) = find_message(header, message_types::ATTRIBUTE_INFO)
-        && let Ok(attr_info) = crate::attribute::info::AttributeInfo::parse(&ai_msg.data, ctx)
+        && let Ok(attr_info) = crate::attribute::info::AttributeInfo::parse(ai_msg.body()?, ctx)
         && attr_info.fractal_heap_address != UNDEFINED_ADDRESS
     {
-        let dense = collect_dense_attributes(source, &attr_info, ctx)?;
-        attrs.extend(dense);
+        let index = dense_records(
+            source,
+            attr_info.name_btree_address,
+            record_type::ATTRIBUTE_NAME,
+            ctx,
+        )?;
+        let heap = HeapObjects::open(&metered, attr_info.fractal_heap_address, ctx)?;
+        collect_dense_attributes(&index, heap, &mut shared, &mut attrs, ctx)?;
     }
 
+    resolve_strings(&metered, &mut attrs, ctx)?;
     Ok(attrs)
 }
 
@@ -301,7 +375,7 @@ pub fn list_group_v1<R: ReadAt>(
             message: String::from("v1 group missing symbol table message"),
         })?;
 
-    let sym_table = SymbolTableMessage::parse(&st_msg.data, ctx)?;
+    let sym_table = SymbolTableMessage::parse(st_msg.body()?, ctx)?;
 
     // Parse local heap header and read data segment.
     let heap = crate::heap::local::LocalHeap::parse(source, sym_table.local_heap_address, ctx)?;
@@ -435,7 +509,7 @@ pub fn list_group_v2<R: ReadAt>(
     let link_msgs = find_messages(header, message_types::LINK);
     if !link_msgs.is_empty() {
         for msg in link_msgs {
-            let link = crate::link::Hdf5Link::parse(&msg.data, ctx)?;
+            let link = crate::link::Hdf5Link::parse(msg.body()?, ctx)?;
             let addr = link.hard_link_address.unwrap_or(UNDEFINED_ADDRESS);
             children.push((link.name, addr, link.link_type, link.soft_link_target));
         }
@@ -444,7 +518,7 @@ pub fn list_group_v2<R: ReadAt>(
 
     // Dense storage: Link Info message (0x0002) -> fractal heap + B-tree v2.
     if let Some(li_msg) = find_message(header, message_types::LINK_INFO)
-        && let Ok(link_info) = crate::link::LinkInfo::parse(&li_msg.data, ctx)
+        && let Ok(link_info) = crate::link::LinkInfo::parse(li_msg.body()?, ctx)
         && link_info.fractal_heap_address != UNDEFINED_ADDRESS
     {
         let dense = collect_dense_links(source, &link_info, ctx)?;
@@ -547,34 +621,89 @@ fn dense_record_size(length: usize) -> Error {
 /// | heap_id_length + 5 | 4              | Name hash      |
 ///
 /// Unlike the records of dense links, these start with the heap ID. Each heap
-/// object is a raw attribute message payload.
+/// object is a raw attribute message payload. If the flags have the bit of a
+/// shared message, the ID is that of an object in the heap of shared messages.
 #[cfg(feature = "alloc")]
 fn collect_dense_attributes<R: ReadAt>(
-    source: &R,
-    attr_info: &crate::attribute::info::AttributeInfo,
+    index: &Records,
+    mut heap: HeapObjects<'_, R>,
+    shared: &mut SharedMessages<'_, R>,
+    attrs: &mut Vec<Hdf5Attribute>,
     ctx: &ParseContext,
-) -> Result<Vec<crate::attribute::Hdf5Attribute>> {
+) -> Result<()> {
     /// Bytes after the heap ID: flags, creation order, and hash.
     const REST: usize = 9;
 
-    let index = dense_records(
-        source,
-        attr_info.name_btree_address,
-        record_type::ATTRIBUTE_NAME,
-        ctx,
-    )?;
-    let source = Metered::new(source, &ctx.budget, "attribute bytes");
-    let mut heap = HeapObjects::open(&source, attr_info.fractal_heap_address, ctx)?;
-    let mut attrs = Vec::new();
     for record in index.iter() {
-        let (id, _) = record
+        let (id, rest) = record
             .split_at_checked(heap.id_length())
             .filter(|(_, rest)| rest.len() == REST)
             .ok_or_else(|| dense_record_size(record.len()))?;
-        let message = heap.read(id, size_of::<crate::attribute::Hdf5Attribute>())?;
-        attrs.push(crate::attribute::Hdf5Attribute::parse(&message, ctx)?);
+        let message = if rest[0] & shared::SHARED != 0 {
+            shared.heap_object(message_types::ATTRIBUTE, id)?
+        } else {
+            heap.read(id, size_of::<Hdf5Attribute>())?
+        };
+        attrs.push(Hdf5Attribute::parse_shared(&message, shared, ctx)?);
     }
-    Ok(attrs)
+    Ok(())
+}
+
+/// Read the values of the variable-length string attributes in `attrs`.
+///
+/// They are resolved together, so that a heap collection with the strings of
+/// several attributes, as usual, is read once.
+#[cfg(feature = "alloc")]
+fn resolve_strings<R: ReadAt>(
+    source: &Metered<'_, R>,
+    attrs: &mut [Hdf5Attribute],
+    ctx: &ParseContext,
+) -> Result<()> {
+    let size = 8 + ctx.offset_bytes();
+    let is_text = |attr: &Hdf5Attribute| {
+        matches!(attr.datatype, Datatype::VariableString { .. })
+            && attr.raw_data.len() == size * attr.shape.num_elements()
+    };
+    let references: Vec<u8> = attrs
+        .iter()
+        .filter(|attr| is_text(attr))
+        .flat_map(|attr| attr.raw_data.iter().copied())
+        .collect();
+    let texts = attrs.iter_mut().filter(|attr| is_text(attr));
+    match resolve_within(source, &references, ctx) {
+        Ok(values) => {
+            let mut values = values.iter().map(|value| decode_text(value));
+            for attr in texts {
+                let count = attr.raw_data.len() / size;
+                attr.strings = Some(values.by_ref().take(count).collect());
+            }
+        }
+        // One bad reference must not hide the other attributes.
+        Err(error) if leads_nowhere(&error) => {
+            for attr in texts {
+                match resolve_within(source, &attr.raw_data, ctx) {
+                    Ok(values) => {
+                        attr.strings =
+                            Some(values.iter().map(|value| decode_text(value)).collect());
+                    }
+                    Err(error) if leads_nowhere(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+/// Whether an error comes from the content of the file, and not from reading it.
+#[cfg(feature = "alloc")]
+fn leads_nowhere(error: &Error) -> bool {
+    match error {
+        #[cfg(feature = "std")]
+        Error::Io(error) => error.kind() == std::io::ErrorKind::UnexpectedEof,
+        _ => true,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -668,7 +797,7 @@ fn fill_message(header: &ObjectHeader) -> Option<(u8, Option<&[u8]>)> {
         sized(field).map(|range| start + range.start..start + range.end)
     };
     if let Some(message) = find_message(header, message_types::FILL_VALUE) {
-        let data = message.data.as_slice();
+        let data = message.body().ok()?;
         return match *data {
             [1 | 2, _, write_time, defined, ..] => {
                 let range = value(data, 4).filter(|_| defined != 0);
@@ -682,8 +811,8 @@ fn fill_message(header: &ObjectHeader) -> Option<(u8, Option<&[u8]>)> {
         };
     }
     let data = find_message(header, message_types::FILL_VALUE_OLD)?
-        .data
-        .as_slice();
+        .body()
+        .ok()?;
     Some((IF_SET, value(data, 0).map(|range| &data[range])))
 }
 
@@ -1084,31 +1213,26 @@ mod tests {
         assert!(result.is_empty(), "empty btree must yield no links");
     }
 
-    /// collect_dense_attributes with an empty B-tree returns an empty Vec.
+    /// Dense attributes with an empty B-tree are an empty list.
     ///
     /// Same layout as collect_dense_links_empty_btree but uses record type 8.
     #[cfg(feature = "alloc")]
     #[test]
     fn collect_dense_attributes_empty_btree() {
-        use crate::attribute::info::AttributeInfo;
         use consus_io::MemCursor;
 
         let mut buf = vec![0u8; 512];
         build_frhp_in_buf(&mut buf, 7, 0);
         build_bthd_empty_in_buf(&mut buf, 256, 8); // type 8 = ATTRIBUTE_NAME
 
+        // Version, flags, heap address, and name index address.
+        let mut info = vec![0, 0];
+        info.extend_from_slice(&0u64.to_le_bytes());
+        info.extend_from_slice(&256u64.to_le_bytes());
+        let header = with_message(message_types::ATTRIBUTE_INFO, &info);
         let ctx = ParseContext::new(8, 8);
-        let attr_info = AttributeInfo {
-            flags: 0,
-            max_creation_order: None,
-            fractal_heap_address: 0,
-            name_btree_address: 256,
-            creation_order_btree_address: None,
-        };
-
-        let cursor = MemCursor::from_bytes(buf);
-        let result = collect_dense_attributes(&cursor, &attr_info, &ctx)
-            .expect("collect_dense_attributes must succeed");
+        let result = read_attributes(&MemCursor::from_bytes(buf), &header, &ctx)
+            .expect("an object without attributes");
         assert!(result.is_empty(), "empty btree must yield no attributes");
     }
 }

@@ -9,6 +9,8 @@ use consus_io::ReadAt;
 use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
+#[cfg(feature = "alloc")]
+use crate::metered::Metered;
 
 #[cfg(feature = "alloc")]
 use super::collection::GlobalHeapCollection;
@@ -45,6 +47,31 @@ pub fn resolve_vl_references<R: ReadAt>(
     source: &R,
     raw_data: &[u8],
     context: &ParseContext,
+) -> Result<Vec<Vec<u8>>> {
+    resolve(source, raw_data, context, |_| Ok(()))
+}
+
+/// [`resolve_vl_references`] with a limit on the bytes of the values together.
+///
+/// Many references may name one object, so its size in the file does not bound
+/// them.
+#[cfg(feature = "alloc")]
+pub(crate) fn resolve_within<R: ReadAt>(
+    source: &Metered<'_, R>,
+    raw_data: &[u8],
+    context: &ParseContext,
+) -> Result<Vec<Vec<u8>>> {
+    resolve(source, raw_data, context, |bytes| source.charge(bytes))
+}
+
+/// Resolve references. `take` is called with the size of each value before it is
+/// copied.
+#[cfg(feature = "alloc")]
+fn resolve<R: ReadAt>(
+    source: &R,
+    raw_data: &[u8],
+    context: &ParseContext,
+    take: impl Fn(usize) -> Result<()>,
 ) -> Result<Vec<Vec<u8>>> {
     let offset_bytes = context.offset_bytes();
     let reference_size = 4 + offset_bytes + 4;
@@ -134,6 +161,7 @@ pub fn resolve_vl_references<R: ReadAt>(
                 for reference in references {
                     match collection.get_data(reference.object) {
                         Some(data) => {
+                            take(data.len())?;
                             let output = values.get_mut(reference.output).ok_or(Error::Overflow)?;
                             *output = Vec::from(data);
                         }
