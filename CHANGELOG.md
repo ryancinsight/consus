@@ -2,6 +2,206 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- [patch] Python binding: `attributes_at` returns the text of a variable-length
+  string attribute, where it returned the reference to the global heap. An array
+  of strings has a null byte between two of them. The bytes are those of the file,
+  in any encoding. The value of an attribute that was not read is `None`
+  ([#315](https://github.com/ryancinsight/consus/issues/315)).
+- [patch] The Parquet GZIP reader reserves the smaller of the declared page
+  size and 1032 times the stored bytes, where it reserved the declared size.
+  Its errors are unchanged.
+- [patch] `consus_zarr::chunk::write_array` stores every chunk of an unsharded
+  array at the full `chunks` shape and sets the cells of an edge chunk past the
+  array shape to the fill value, the layout `zarr-python` reads (it refuses a
+  chunk at its clipped extent). It applies no byte ceiling to the chunk it
+  writes. Sharded inner chunks stay clipped, the fill element of a v2
+  big-endian dtype stays little-endian, and an integer fill value on a complex
+  dtype fills the element with the integer's bytes.
+- [minor] `ChunkError::ChunkSizeOverflow` and `ChunkError::AllocationFailed`:
+  `write_array` returns them for a chunk shape that overflows `usize` and for a
+  chunk buffer the allocator refuses; a zero chunk extent is
+  `ChunkError::ChunkOutOfBounds`.
+- [patch] `consus-netcdf`, `consus-python`, and the embedded Parquet reader of
+  `consus` read contiguous data through `read_dataset_raw`. They allocated what the
+  shape stated, so a file of a few hundred bytes could end the process.
+- [patch] `consus-hdmf`, `consus-nwb`, and `consus-netcdf` declare text as UTF-8 if
+  it is not ASCII, where they declared ASCII always. The namespace text of
+  `consus-nwb` and the attributes of embedded Parquet data in `consus` are ASCII if
+  they can be, where they were UTF-8 always. Text with a null character is
+  `InvalidFormat`, since readers would cut it there. HDMF text columns and booleans
+  still have other datatypes than those of hdmf
+  ([#325](https://github.com/ryancinsight/consus/issues/325)).
+
+## [consus-mat 0.6.0] - Unreleased
+
+### Breaking
+
+- [minor] `consus-mat`: `MatCharArray::data` is `Vec<u16>`, the UTF-16 code units
+  that MATLAB stores, where it was a `String`. `new` takes the units, `data()`
+  returns `&[u16]`, and `to_string_lossy` gives the former string.
+  `row_to_string_lossy` decodes one row of a character matrix, whose surrogate
+  pairs column-major order splits. `shape` counts code units, so a character
+  outside the Basic Multilingual Plane takes two elements, as in MATLAB. A file
+  whose shape counts characters, as scipy writes it, gains columns, and shorter
+  rows are padded with spaces. `to_string_lossy` then gives the former string
+  followed by that padding
+  ([#312](https://github.com/ryancinsight/consus/issues/312)).
+- [minor] `consus-mat`: `MatSparseArray` has a new public field, `class`, that
+  tells `sparse double` from `sparse logical`. `new` still builds a double
+  matrix, and `new_logical` builds a logical one
+  ([#299](https://github.com/ryancinsight/consus/issues/299)).
+
+### Fixed
+
+- [patch] `consus-mat` detects and loads MAT v7.3 files as MATLAB writes them, with
+  the MAT header in a 512-byte HDF5 user block. They were taken for v4 files. The
+  `compress` feature, on by default, now covers deflated HDF5 chunks, which
+  needed another crate to enable them
+  ([#301](https://github.com/ryancinsight/consus/issues/301)).
+- [patch] `consus-mat` returns `UnsupportedFeature` for MAT v7.3 empty arrays,
+  object references, and sparse groups. Read as plain datasets they gave the
+  dimensions, the reference addresses, or a cell array of index vectors
+  ([#302](https://github.com/ryancinsight/consus/issues/302) tracks reading the
+  first two).
+- [patch] `consus-mat` reads a MAT v5 struct array element by element. It read
+  field by field, so an array with several elements and fields had its values in
+  the wrong places ([#296](https://github.com/ryancinsight/consus/issues/296)).
+- [patch] `consus-mat` decodes MAT v5 sparse values by their stored numeric type,
+  which includes the bytes of a logical matrix. It took 8-byte doubles for
+  granted, and failed the file or, for int64 storage, returned wrong values
+  ([#299](https://github.com/ryancinsight/consus/issues/299)).
+- [patch] `consus-mat` treats `nzmax` of a MAT v5 sparse matrix as a capacity. An
+  all-zero matrix, or one with unused capacity, no longer fails the file
+  ([#311](https://github.com/ryancinsight/consus/issues/311)).
+- [patch] `consus-mat` decodes MAT v4 text by its precision. Text that scipy
+  writes as bytes loaded as an empty string. A value that is not a character code
+  is now an error ([#300](https://github.com/ryancinsight/consus/issues/300)).
+- [patch] `consus-mat` detects big-endian MAT v4 records, none of which loaded
+  ([#303](https://github.com/ryancinsight/consus/issues/303)).
+- [patch] `consus-mat` keeps surrogate pairs in MAT v5 and v7.3 text, where each
+  half became U+FFFD, and accepts UTF-8 text whose shape counts UTF-16 code units
+  ([#312](https://github.com/ryancinsight/consus/issues/312)).
+- [patch] `consus-mat` bounds the walk through the groups of a MAT v7.3 file. A
+  group that links to itself overflowed the stack, and a chain of groups that
+  link twice to the next had no practical end. Both are now errors.
+- [patch] `consus-mat` copies each MAT v5 matrix once less, and decodes text,
+  sparse indices, and big-endian values in loops compiled for the stored type. A
+  dense array of 2 million doubles loads in half the time and memory, a sparse
+  matrix of 2 million elements in a quarter of the time and half the memory, and
+  UTF-16 text in a ninth of the time.
+
+## [consus-fits 0.7.0] - Unreleased
+
+### Breaking
+
+- [minor] `consus-fits`: `FitsColumnValue` has a new variant, `Undefined`, for a
+  value that `TNULLn` marks as undefined. Exhaustive matches need an arm for it.
+  It covers a `B`, `I`, `J`, or `K` element equal to the integer sentinel, and
+  an ASCII-table field equal to the sentinel text, which decoded as an ordinary
+  value or failed the row before
+  ([#280](https://github.com/ryancinsight/consus/issues/280),
+  [#291](https://github.com/ryancinsight/consus/issues/291)).
+- [minor] `consus-fits`: a binary-table character column whose `TDIMn` or `rAw`
+  format declares an array of strings decodes to `FitsColumnValue::Array` of
+  `Chars`. It was one string with the fill between the parts
+  ([#292](https://github.com/ryancinsight/consus/issues/292)).
+
+### Added
+
+- [minor] `consus-fits`: `BinaryTform` is the parse of a binary-table `TFORMn`,
+  with the element type and `emax` of a `P` or `Q` column, and
+  `binary_field_width` is the width of a field in bytes.
+  `FitsTableColumn::null_integer` is the typed `TNULLn`.
+- [minor] `consus-fits`: `to_physical_integer` on `FitsScaling`,
+  `FitsImageScaling`, `FitsImageDescriptor`, and `FitsTableColumn` applies the
+  unsigned-integer convention (`BZERO = 2^15`, `2^31`, `2^63`) without `f64`
+  rounding. `Bzero` converts from `i64` and `u64` exactly, `Bzero::integer`
+  returns the exact offset, and `FitsScaling::from_typed_keywords` keeps it.
+  `IntegerValue` gains `to_u64` and `to_f64`.
+- [minor] `consus-fits`: `FitsKeyword::blank`, `is_blank`, and `is_commentary`
+  for the blank commentary keyword, and `FitsHduKind::fill_byte`.
+
+### Fixed
+
+- [patch] `consus-fits` opens the multi-extension files that astropy writes, and
+  decodes their tables. An HDU with `NAXIS = 0` has no data unit and the shape
+  `[0]`, where it claimed one element and moved every later header by a record
+  ([#278](https://github.com/ryancinsight/consus/issues/278)). The scanner
+  accepts the blank-padded `XTENSION` values `'IMAGE   '` and `'TABLE   '`
+  ([#279](https://github.com/ryancinsight/consus/issues/279)). These no longer
+  fail the whole file: `TNULLn` in a binary table
+  ([#280](https://github.com/ryancinsight/consus/issues/280)), the
+  variable-length formats `PJ(2)` and `QD(2)`
+  ([#282](https://github.com/ryancinsight/consus/issues/282)), a card with a
+  blank keyword ([#285](https://github.com/ryancinsight/consus/issues/285)), and
+  an integer `BZERO` or `TZEROn` above `i64::MAX`
+  ([#290](https://github.com/ryancinsight/consus/issues/290)). A `P` or `Q`
+  repeat count above 1 is rejected, as FITS 4.0 section 7.3 requires.
+- [patch] `consus-fits`: a binary-table `rX` field is `ceil(r / 8)` bytes, and
+  its `Datatype::Opaque` size counts those bytes. It was `r`, which rejected the
+  table ([#281](https://github.com/ryancinsight/consus/issues/281)).
+- [patch] `consus-fits`: an ASCII-table `Fw.d`, `Ew.d`, or `Dw.d` field without a
+  decimal point has the implicit point of FITS 4.0 section 7.2.5, so `12345` in
+  `F8.3` is 12.345 and not 12345. A blank numeric field is 0 where it failed the
+  row, and an exponent may omit its letter
+  ([#291](https://github.com/ryancinsight/consus/issues/291)).
+- [patch] `consus-fits`: a binary-table string ends at its first NUL, and one
+  with bytes that are not UTF-8 is `InvalidFormat` instead of an empty string
+  ([#292](https://github.com/ryancinsight/consus/issues/292)).
+- [patch] `consus-fits` ignores zero bytes after the last HDU, as astropy does.
+  They failed the file, except for up to one record after an empty primary, which
+  the phantom data unit of #278 hid along with any other content. Nonzero bytes
+  there are now an error after every HDU.
+- [patch] `consus-fits` rejects a `NAXIS` outside 0 to 999 (FITS 4.0 section
+  4.4.1.1) before it sizes the axis list. `NAXIS = 9223372036854775807` panicked
+  and `NAXIS = 1000000000` reserved 8 GB.
+- [patch] `consus-fits` resolves the type code and the null sentinel of a binary
+  table cell once, not per element. An array cell takes 35 to 75% fewer
+  instructions than before.
+- [patch] `consus-fits` fills the last record of an ASCII table with spaces, as
+  FITS 4.0 section 7.2.3 requires
+  ([#288](https://github.com/ryancinsight/consus/issues/288)).
+
+## [consus-hdmf / consus-netcdf / consus-nwb 0.6.0] - Unreleased
+
+### Breaking
+
+- [minor] `consus-nwb` 0.6.0. `TimeSeries` timestamps and `starting_time`
+  are aequitas `Time<f64>`. `rate` is `Frequency<f32>`, the NWB float32
+  schema value, so it cannot be swapped with the start time. HDF5 still
+  stores seconds as f64 and rate as f32. `with_timestamps_seconds`,
+  `starting_time_seconds`, and `rate_hertz` expose those numbers.
+  TODO(aequitas#248): `session_start_time` stays an ISO-8601 string because
+  horae `Instant` has no calendar epoch, and conversion/offset calibration
+  is not a counts-to-quantity map yet.
+- [minor] `consus-hdmf` 0.6.0. `add_column` and `add_ragged_column` take
+  `ColumnName` and `ColumnDescription`. Ragged indexes are `VectorIndex`
+  and row ids are `RowId`. A column may carry `ColumnUnit`, written as an
+  HDF5 `unit` attribute and read back into aequitas `Time`, `Frequency`,
+  `Length`, `ElectricalImpedance`, or `ElectricPotential`.
+  `HdmfFileBuilder::unit` returns `Result` and rejects a call made before
+  any column. TODO(aequitas#212): electrode positions are still plain lengths.
+  TODO(aequitas#248): `Column::times` offsets are not yet instants.
+
+### Added
+
+- [minor] `consus-netcdf` 0.6.0. `NetcdfVariable::unit`, `time_axis`, and
+  `packing` parse CF metadata on demand. Units that match an aequitas
+  quantity (`m`, `m s-1`, `kg m-2`, `K`, time units) carry that dimension
+  and scale. Other strings are kept. A `days since` coordinate is an
+  aequitas `Time` duration of the named unit plus the epoch text and
+  calendar. TODO(aequitas#248): no epoch instant, and `scale_factor` is
+  still the CF formula rather than a counts-to-quantity map. `NetcdfVariable::new`
+  still takes a `String` name.
+
+## [consus-hdf5 0.7.0]
+
+This version follows 0.6.1, since 0.6.2 was not published. It needs the 0.5.1
+versions of `consus-core`, `consus-io`, and `consus-compression`. What an entry says
+about another crate comes with the next version of that crate.
+
 ### Breaking
 
 - [minor] `consus-hdf5`: `Hdf5Attribute` has a new public field, `strings`, with
@@ -30,69 +230,9 @@
   binding, `dataset_at(path).shape` is `None`, as in h5py. `consus-mat` returns
   `UnsupportedFeature`
   ([#287](https://github.com/ryancinsight/consus/issues/287)).
-- [minor] `consus-mat`: `MatCharArray::data` is `Vec<u16>`, the UTF-16 code units
-  that MATLAB stores, where it was a `String`. `new` takes the units, `data()`
-  returns `&[u16]`, and `to_string_lossy` gives the former string.
-  `row_to_string_lossy` decodes one row of a character matrix, whose surrogate
-  pairs column-major order splits. `shape` counts code units, so a character
-  outside the Basic Multilingual Plane takes two elements, as in MATLAB. A file
-  whose shape counts characters, as scipy writes it, gains columns, and shorter
-  rows are padded with spaces. `to_string_lossy` then gives the former string
-  followed by that padding
-  ([#312](https://github.com/ryancinsight/consus/issues/312)).
-- [minor] `consus-mat`: `MatSparseArray` has a new public field, `class`, that
-  tells `sparse double` from `sparse logical`. `new` still builds a double
-  matrix, and `new_logical` builds a logical one
-  ([#299](https://github.com/ryancinsight/consus/issues/299)).
-- [minor] `consus-fits`: `FitsColumnValue` has a new variant, `Undefined`, for a
-  value that `TNULLn` marks as undefined. Exhaustive matches need an arm for it.
-  It covers a `B`, `I`, `J`, or `K` element equal to the integer sentinel, and
-  an ASCII-table field equal to the sentinel text, which decoded as an ordinary
-  value or failed the row before
-  ([#280](https://github.com/ryancinsight/consus/issues/280),
-  [#291](https://github.com/ryancinsight/consus/issues/291)).
-- [minor] `consus-fits`: a binary-table character column whose `TDIMn` or `rAw`
-  format declares an array of strings decodes to `FitsColumnValue::Array` of
-  `Chars`. It was one string with the fill between the parts
-  ([#292](https://github.com/ryancinsight/consus/issues/292)).
-- [minor] `consus-nwb` 0.6.0. `TimeSeries` timestamps and `starting_time`
-  are aequitas `Time<f64>`. `rate` is `Frequency<f32>`, the NWB float32
-  schema value, so it cannot be swapped with the start time. HDF5 still
-  stores seconds as f64 and rate as f32. `with_timestamps_seconds`,
-  `starting_time_seconds`, and `rate_hertz` expose those numbers.
-  TODO(aequitas#248): `session_start_time` stays an ISO-8601 string because
-  horae `Instant` has no calendar epoch, and conversion/offset calibration
-  is not a counts-to-quantity map yet.
-- [minor] `consus-fits` 0.6.0 types FITS scaling. `Bscale` is an aequitas
-  dimensionless ratio and `Bzero` is an offset in the declared unit, so the
-  two cannot be swapped. `FitsTableColumn::new` is replaced by
-  `FitsTableColumn::from_parts` with named fields (`ByteWidth` and
-  `ColumnOffset` are distinct). `BUNIT` and `TUNITn` parse to an aequitas
-  unit when the grammar matches, and the original text is kept when it does
-  not. `to_physical` applies `BSCALE * stored + BZERO`. The umbrella crate
-  re-exports this API as `consus` 0.7.0. WCS keywords and `DATE-OBS` instants
-  stay untyped until aequitas provides affine positions and an epoch instant
-  (`aequitas#212`, `aequitas#248`).
-- [minor] `consus-raster` 0.6.0. `Orientation::source_coordinate` takes
-  `Extent { width, height }` and `Coord { x, y }`. JFIF APP0 units bytes
-  other than 0, 1, and 2 are rejected. EXIF and JFIF densities are
-  `PixelDensity` values. Decode compares them only when both are physical,
-  in dots per metre using aequitas inch and centimetre scales, and allows
-  half of one JFIF integer count. An aspect-only density is not a disagreement.
-  TODO(aequitas#212): there is still no length-per-pixel quantity.
-- [minor] `consus-hdmf` 0.6.0. `add_column` and `add_ragged_column` take
-  `ColumnName` and `ColumnDescription`. Ragged indexes are `VectorIndex`
-  and row ids are `RowId`. A column may carry `ColumnUnit`, written as an
-  HDF5 `unit` attribute and read back into aequitas `Time`, `Frequency`,
-  `Length`, `ElectricalImpedance`, or `ElectricPotential`.
-  `HdmfFileBuilder::unit` returns `Result` and rejects a call made before
-  any column. TODO(aequitas#212): electrode positions are still plain lengths.
-  TODO(aequitas#248): `Column::times` offsets are not yet instants.
 
 ### Added
 
-- [minor] `consus-core`: `Shape::null` and `Shape::is_null`, for an object that
-  has a datatype and no elements.
 - [minor] `consus-hdf5` follows shared header messages: committed datatypes of
   datasets and attributes, and the shared message heaps that
   `H5Pset_shared_mesg_nindexes` creates, for dataspaces, datatypes, fill values,
@@ -126,10 +266,6 @@
 - [minor] `consus-hdf5`: `BTreeV2InternalNode::parse_at_depth` and
   `async_parse_at_depth` parse a node at any depth. `parse` and `async_parse`
   stay for a node whose children are leaves.
-- [minor] `consus-compression`: `Codec::decompress_into` and
-  `ShuffleFilter::apply_into` reuse the buffer of the caller. `decompress_into`
-  takes the most bytes that the result may have, and a stream with more is
-  `ResourceLimit`. The deflate codec decodes in one step and stops at that limit.
 - [minor] `consus-hdf5`: `Hdf5File::addressed_source` and
   `AsyncHdf5File::addressed_source` read the source at the addresses that the
   file stores, which count from the superblock. Pass it to
@@ -137,44 +273,9 @@
   `source()`, which stays positioned from byte 0. The two differ only for a file
   with a user block. `superblock::superblock_offsets` yields every offset at
   which a superblock may start.
-- [minor] `consus-fits`: `BinaryTform` is the parse of a binary-table `TFORMn`,
-  with the element type and `emax` of a `P` or `Q` column, and
-  `binary_field_width` is the width of a field in bytes.
-  `FitsTableColumn::null_integer` is the typed `TNULLn`.
-- [minor] `consus-fits`: `to_physical_integer` on `FitsScaling`,
-  `FitsImageScaling`, `FitsImageDescriptor`, and `FitsTableColumn` applies the
-  unsigned-integer convention (`BZERO = 2^15`, `2^31`, `2^63`) without `f64`
-  rounding. `Bzero` converts from `i64` and `u64` exactly, `Bzero::integer`
-  returns the exact offset, and `FitsScaling::from_typed_keywords` keeps it.
-  `IntegerValue` gains `to_u64` and `to_f64`.
-- [minor] `consus-fits`: `FitsKeyword::blank`, `is_blank`, and `is_commentary`
-  for the blank commentary keyword, and `FitsHduKind::fill_byte`.
-
-- [minor] `consus-netcdf` 0.6.0. `NetcdfVariable::unit`, `time_axis`, and
-  `packing` parse CF metadata on demand. Units that match an aequitas
-  quantity (`m`, `m s-1`, `kg m-2`, `K`, time units) carry that dimension
-  and scale. Other strings are kept. A `days since` coordinate is an
-  aequitas `Time` duration of the named unit plus the epoch text and
-  calendar. TODO(aequitas#248): no epoch instant, and `scale_factor` is
-  still the CF formula rather than a counts-to-quantity map. `NetcdfVariable::new`
-  still takes a `String` name.
-
-- [minor] `codec::flate::MAX_DEFLATE_EXPANSION` (1032): the most output one
-  byte of DEFLATE can decode to (RFC 1951 sections 3.2.5 and 3.2.7).
-- [minor] `FlateFraming::ceiling` has a default body, `max(expected_size,
-  budget.max_alloc_bytes)`, and is `#[must_use]`; the three framings no longer
-  implement it. `flate2_decompress::<ZlibFraming>` under a caller budget now
-  admits a declaration above it, as the gzip and raw framings already did.
 - [minor] `consus-hdf5`: `Hdf5File::find_path` gives the address of an object that
   may be absent, or `None`. It is `open_path` with `None` for `NotFound`, so a
   group that cannot be read is still an error.
-- [minor] `consus-core`: `decode_exact` converts stored integers, floats, booleans
-  and enumerations to any `NumericElement`, which is an integer of 8 to 64 bits,
-  `f32` or `f64`. A value that the type does not hold is an error that names it
-  and its position. `decode_to_u64` wraps a negative integer and `decode_to_f64`
-  rounds a large one, and both stay as they are. `NumericElement::DATATYPE` is the
-  datatype that stores a type, `encode_elements` gives its bytes, and
-  `decode_in_place` reads them into a slice without a second buffer.
 - [minor] `consus-hdf5`: `Hdf5File::read_array` reads a whole dataset as numbers of
   the type that the caller names, with the conversion of
   `consus_core::decode_exact`, and `find_array` one that may be absent.
@@ -245,20 +346,6 @@
   times the byte budget.
 - [patch] `consus-hdf5` writes a dataset without data with an undefined address.
   libhdf5 did not open one with an extent of 0.
-- [patch] Python binding: `attributes_at` returns the text of a variable-length
-  string attribute, where it returned the reference to the global heap. An array
-  of strings has a null byte between two of them. The bytes are those of the file,
-  in any encoding. The value of an attribute that was not read is `None`
-  ([#315](https://github.com/ryancinsight/consus/issues/315)).
-- [patch] `consus-compression`: `Fletcher32` is the checksum of libhdf5. It sums
-  big-endian words, puts an odd last byte in the high half of a word, and keeps
-  `0xFFFF` for a multiple of 65535. It gave another value for nearly every input,
-  so `consus-hdf5` rejected the chunks that libhdf5 writes with this filter.
-  libhdf5 read those of Consus only through its fallback for HDF5 1.6.2, which
-  does not cover a multiple of 65535. `consus-hdf5` accepts the values of both
-  libraries, and those of its own earlier versions. The result no longer depends
-  on how the input is divided over `update` calls
-  ([#271](https://github.com/ryancinsight/consus/issues/271)).
 - [patch] `consus-hdf5` gives elements without storage the fill value of the
   dataset. In a partly written dataset with a version 1 B-tree they were zero
   ([#273](https://github.com/ryancinsight/consus/issues/273)), and a dataset that
@@ -276,11 +363,6 @@
   took 2.6 GB of memory before it was rejected. `read_chunk_raw` had returned such
   a chunk, and has the same limit now. With `parallel-io` the decoded chunks that
   wait for the copy stay within the byte budget, or are one chunk.
-- [patch] `consus-io`: `ReadAt` for `std::fs::File` reads at the position with one
-  system call on Unix and Windows. It moved the cursor that all users of the file
-  share, so threads that read one file got the bytes of each other, or an end of
-  file. `consus-hdf5` with `parallel-io` could return wrong values for that reason
-  ([#320](https://github.com/ryancinsight/consus/issues/320)).
 - [patch] `consus-hdf5`: `read_fill_value` and `fill_value_at` find the value in
   version 1 and 2 messages, which every file with `libver='earliest'` has, and in
   the old fill value message. They took a "defined" field of 2 for granted, where
@@ -307,108 +389,6 @@
   512, 1024, or 2048 but then read every address from byte 0, so each such file
   failed at the root group. It also finds a superblock at any later power of two
   ([#301](https://github.com/ryancinsight/consus/issues/301)).
-- [patch] `consus-mat` detects and loads MAT v7.3 files as MATLAB writes them, with
-  the MAT header in a 512-byte HDF5 user block. They were taken for v4 files. The
-  `compress` feature, on by default, now covers deflated HDF5 chunks, which
-  needed another crate to enable them
-  ([#301](https://github.com/ryancinsight/consus/issues/301)).
-- [patch] `consus-mat` returns `UnsupportedFeature` for MAT v7.3 empty arrays,
-  object references, and sparse groups. Read as plain datasets they gave the
-  dimensions, the reference addresses, or a cell array of index vectors
-  ([#302](https://github.com/ryancinsight/consus/issues/302) tracks reading the
-  first two).
-- [patch] `consus-mat` reads a MAT v5 struct array element by element. It read
-  field by field, so an array with several elements and fields had its values in
-  the wrong places ([#296](https://github.com/ryancinsight/consus/issues/296)).
-- [patch] `consus-mat` decodes MAT v5 sparse values by their stored numeric type,
-  which includes the bytes of a logical matrix. It took 8-byte doubles for
-  granted, and failed the file or, for int64 storage, returned wrong values
-  ([#299](https://github.com/ryancinsight/consus/issues/299)).
-- [patch] `consus-mat` treats `nzmax` of a MAT v5 sparse matrix as a capacity. An
-  all-zero matrix, or one with unused capacity, no longer fails the file
-  ([#311](https://github.com/ryancinsight/consus/issues/311)).
-- [patch] `consus-mat` decodes MAT v4 text by its precision. Text that scipy
-  writes as bytes loaded as an empty string. A value that is not a character code
-  is now an error ([#300](https://github.com/ryancinsight/consus/issues/300)).
-- [patch] `consus-mat` detects big-endian MAT v4 records, none of which loaded
-  ([#303](https://github.com/ryancinsight/consus/issues/303)).
-- [patch] `consus-mat` keeps surrogate pairs in MAT v5 and v7.3 text, where each
-  half became U+FFFD, and accepts UTF-8 text whose shape counts UTF-16 code units
-  ([#312](https://github.com/ryancinsight/consus/issues/312)).
-- [patch] `consus-mat` bounds the walk through the groups of a MAT v7.3 file. A
-  group that links to itself overflowed the stack, and a chain of groups that
-  link twice to the next had no practical end. Both are now errors.
-- [patch] `consus-mat` copies each MAT v5 matrix once less, and decodes text,
-  sparse indices, and big-endian values in loops compiled for the stored type. A
-  dense array of 2 million doubles loads in half the time and memory, a sparse
-  matrix of 2 million elements in a quarter of the time and half the memory, and
-  UTF-16 text in a ninth of the time.
-- [patch] `consus-fits` opens the multi-extension files that astropy writes, and
-  decodes their tables. An HDU with `NAXIS = 0` has no data unit and the shape
-  `[0]`, where it claimed one element and moved every later header by a record
-  ([#278](https://github.com/ryancinsight/consus/issues/278)). The scanner
-  accepts the blank-padded `XTENSION` values `'IMAGE   '` and `'TABLE   '`
-  ([#279](https://github.com/ryancinsight/consus/issues/279)). These no longer
-  fail the whole file: `TNULLn` in a binary table
-  ([#280](https://github.com/ryancinsight/consus/issues/280)), the
-  variable-length formats `PJ(2)` and `QD(2)`
-  ([#282](https://github.com/ryancinsight/consus/issues/282)), a card with a
-  blank keyword ([#285](https://github.com/ryancinsight/consus/issues/285)), and
-  an integer `BZERO` or `TZEROn` above `i64::MAX`
-  ([#290](https://github.com/ryancinsight/consus/issues/290)). A `P` or `Q`
-  repeat count above 1 is rejected, as FITS 4.0 section 7.3 requires.
-- [patch] `consus-fits`: a binary-table `rX` field is `ceil(r / 8)` bytes, and
-  its `Datatype::Opaque` size counts those bytes. It was `r`, which rejected the
-  table ([#281](https://github.com/ryancinsight/consus/issues/281)).
-- [patch] `consus-fits`: an ASCII-table `Fw.d`, `Ew.d`, or `Dw.d` field without a
-  decimal point has the implicit point of FITS 4.0 section 7.2.5, so `12345` in
-  `F8.3` is 12.345 and not 12345. A blank numeric field is 0 where it failed the
-  row, and an exponent may omit its letter
-  ([#291](https://github.com/ryancinsight/consus/issues/291)).
-- [patch] `consus-fits`: a binary-table string ends at its first NUL, and one
-  with bytes that are not UTF-8 is `InvalidFormat` instead of an empty string
-  ([#292](https://github.com/ryancinsight/consus/issues/292)).
-- [patch] `consus-fits` ignores zero bytes after the last HDU, as astropy does.
-  They failed the file, except for up to one record after an empty primary, which
-  the phantom data unit of #278 hid along with any other content. Nonzero bytes
-  there are now an error after every HDU.
-- [patch] `consus-fits` rejects a `NAXIS` outside 0 to 999 (FITS 4.0 section
-  4.4.1.1) before it sizes the axis list. `NAXIS = 9223372036854775807` panicked
-  and `NAXIS = 1000000000` reserved 8 GB.
-- [patch] `consus-fits` resolves the type code and the null sentinel of a binary
-  table cell once, not per element. An array cell takes 35 to 75% fewer
-  instructions than before.
-- [patch] `consus-fits` fills the last record of an ASCII table with spaces, as
-  FITS 4.0 section 7.2.3 requires
-  ([#288](https://github.com/ryancinsight/consus/issues/288)).
-
-- [patch] `DeflateCodec`, `ZlibCodec`, `GzipCodec` and `RawDeflateCodec`
-  decode any stream its bytes can carry under any `expected_size`, 0 and
-  `usize::MAX` included. `expected_size` is a capacity hint: the reservation
-  is the smaller of it and 1032 times the compressed length, one the
-  allocator cannot supply is dropped, and the result is shrunk to its length.
-  Zlib held the output to 64 MiB and gzip and raw DEFLATE to `max(declared,
-  64 MiB)`; all four now stop at 1032 times the compressed length.
-  `consus-zip` still passes the member's declared size as its byte ceiling,
-  so its errors are unchanged.
-- [patch] `ParseBudget::read_bounded` treats its initial-capacity argument as
-  a hint: one above the budget is clamped to it, and one the allocator cannot
-  supply is dropped and the buffer grows from the data. A stream above the
-  budget, or a growth the allocator refuses, is `ResourceLimit`.
-- [patch] The Parquet GZIP reader reserves the smaller of the declared page
-  size and 1032 times the stored bytes, where it reserved the declared size.
-  Its errors are unchanged.
-- [patch] `consus_zarr::chunk::write_array` stores every chunk of an unsharded
-  array at the full `chunks` shape and sets the cells of an edge chunk past the
-  array shape to the fill value, the layout `zarr-python` reads (it refuses a
-  chunk at its clipped extent). It applies no byte ceiling to the chunk it
-  writes. Sharded inner chunks stay clipped, the fill element of a v2
-  big-endian dtype stays little-endian, and an integer fill value on a complex
-  dtype fills the element with the integer's bytes.
-- [minor] `ChunkError::ChunkSizeOverflow` and `ChunkError::AllocationFailed`:
-  `write_array` returns them for a chunk shape that overflows `usize` and for a
-  chunk buffer the allocator refuses; a zero chunk extent is
-  `ChunkError::ChunkOutOfBounds`.
 - [patch] `consus-hdf5` reads and writes the character set of a fixed-length
   string in bits 4 to 7 of the class bit field, as the specification and libhdf5
   do. It used a reserved byte, so UTF-8 strings from h5py were reported as ASCII,
@@ -432,9 +412,6 @@
   one, whose bytes in the file can expand. `open_with_budget` changes them. A
   contiguous dataset of variable-length sequences is `UnsupportedFeature` unless the
   caller gives the size of an element. It was read as empty.
-- [patch] `consus-netcdf`, `consus-python`, and the embedded Parquet reader of
-  `consus` read contiguous data through `read_dataset_raw`. They allocated what the
-  shape stated, so a file of a few hundred bytes could end the process.
 - [patch] `consus-hdf5` refuses an object header message of more than 65,535 bytes,
   such as an attribute with a large value, with `CapacityExceeded`. The builder
   returns it when the attribute or its dataset is added, and can go on without it. Its size wrapped, and the file had an object
@@ -444,17 +421,91 @@
   dataset. It was 0, so `H5Dget_storage_size` and `h5dump -p` said that a dataset
   had no storage
   ([#346](https://github.com/ryancinsight/consus/issues/346)).
-- [patch] `consus-hdmf`, `consus-nwb`, and `consus-netcdf` declare text as UTF-8 if
-  it is not ASCII, where they declared ASCII always. The namespace text of
-  `consus-nwb` and the attributes of embedded Parquet data in `consus` are ASCII if
-  they can be, where they were UTF-8 always. Text with a null character is
-  `InvalidFormat`, since readers would cut it there. HDMF text columns and booleans
-  still have other datatypes than those of hdmf
-  ([#325](https://github.com/ryancinsight/consus/issues/325)).
+- [patch] Preserve full edge-chunk strides on HDF5 reads and writes,
+  pad with the dataset fill value and align v1 tree delimiters. Decode
+  predefined v2 filter messages and respect fixed-array offset widths.
+  Reject ambiguous legacy layouts, unsupported index sizes and file
+  addresses that cannot fit the selected offset width. [#272](https://github.com/ryancinsight/consus/issues/272)
+
+## [consus-core / consus-io / consus-compression 0.5.1]
+
+### Added
+
+- [minor] `consus-core`: `Shape::null` and `Shape::is_null`, for an object that
+  has a datatype and no elements.
+- [minor] `consus-compression`: `Codec::decompress_into` and
+  `ShuffleFilter::apply_into` reuse the buffer of the caller. `decompress_into`
+  takes the most bytes that the result may have, and a stream with more is
+  `ResourceLimit`. The deflate codec decodes in one step and stops at that limit.
+- [minor] `codec::flate::MAX_DEFLATE_EXPANSION` (1032): the most output one
+  byte of DEFLATE can decode to (RFC 1951 sections 3.2.5 and 3.2.7).
+- [minor] `FlateFraming::ceiling` has a default body, `max(expected_size,
+  budget.max_alloc_bytes)`, and is `#[must_use]`; the three framings no longer
+  implement it. `flate2_decompress::<ZlibFraming>` under a caller budget now
+  admits a declaration above it, as the gzip and raw framings already did.
+- [minor] `consus-core`: `decode_exact` converts stored integers, floats, booleans
+  and enumerations to any `NumericElement`, which is an integer of 8 to 64 bits,
+  `f32` or `f64`. A value that the type does not hold is an error that names it
+  and its position. `decode_to_u64` wraps a negative integer and `decode_to_f64`
+  rounds a large one, and both stay as they are. `NumericElement::DATATYPE` is the
+  datatype that stores a type, `encode_elements` gives its bytes, and
+  `decode_in_place` reads them into a slice without a second buffer.
+
+### Fixed
+
+- [patch] `consus-compression`: `Fletcher32` is the checksum of libhdf5. It sums
+  big-endian words, puts an odd last byte in the high half of a word, and keeps
+  `0xFFFF` for a multiple of 65535. It gave another value for nearly every input,
+  so `consus-hdf5` rejected the chunks that libhdf5 writes with this filter.
+  libhdf5 read those of Consus only through its fallback for HDF5 1.6.2, which
+  does not cover a multiple of 65535. `consus-hdf5` accepts the values of both
+  libraries, and those of its own earlier versions. The result no longer depends
+  on how the input is divided over `update` calls
+  ([#271](https://github.com/ryancinsight/consus/issues/271)).
+- [patch] `consus-io`: `ReadAt` for `std::fs::File` reads at the position with one
+  system call on Unix and Windows. It moved the cursor that all users of the file
+  share, so threads that read one file got the bytes of each other, or an end of
+  file. `consus-hdf5` with `parallel-io` could return wrong values for that reason
+  ([#320](https://github.com/ryancinsight/consus/issues/320)).
+- [patch] `DeflateCodec`, `ZlibCodec`, `GzipCodec` and `RawDeflateCodec`
+  decode any stream its bytes can carry under any `expected_size`, 0 and
+  `usize::MAX` included. `expected_size` is a capacity hint: the reservation
+  is the smaller of it and 1032 times the compressed length, one the
+  allocator cannot supply is dropped, and the result is shrunk to its length.
+  Zlib held the output to 64 MiB and gzip and raw DEFLATE to `max(declared,
+  64 MiB)`; all four now stop at 1032 times the compressed length.
+  `consus-zip` still passes the member's declared size as its byte ceiling,
+  so its errors are unchanged.
+- [patch] `ParseBudget::read_bounded` treats its initial-capacity argument as
+  a hint: one above the budget is clamped to it, and one the allocator cannot
+  supply is dropped and the buffer grows from the data. A stream above the
+  budget, or a growth the allocator refuses, is `ResourceLimit`.
 
 ## [consus-raster 0.6.1]
 
 - Added bounded pure-Rust RFC 2083 PNG encoding and decoding (`consus_raster::png`, #388).
+
+## [consus-fits / consus-raster 0.6.0]
+
+### Breaking
+
+- [minor] `consus-fits` 0.6.0 types FITS scaling. `Bscale` is an aequitas
+  dimensionless ratio and `Bzero` is an offset in the declared unit, so the
+  two cannot be swapped. `FitsTableColumn::new` is replaced by
+  `FitsTableColumn::from_parts` with named fields (`ByteWidth` and
+  `ColumnOffset` are distinct). `BUNIT` and `TUNITn` parse to an aequitas
+  unit when the grammar matches, and the original text is kept when it does
+  not. `to_physical` applies `BSCALE * stored + BZERO`. The umbrella crate
+  re-exports this API as `consus` 0.7.0. WCS keywords and `DATE-OBS` instants
+  stay untyped until aequitas provides affine positions and an epoch instant
+  (`aequitas#212`, `aequitas#248`).
+- [minor] `consus-raster` 0.6.0. `Orientation::source_coordinate` takes
+  `Extent { width, height }` and `Coord { x, y }`. JFIF APP0 units bytes
+  other than 0, 1, and 2 are rejected. EXIF and JFIF densities are
+  `PixelDensity` values. Decode compares them only when both are physical,
+  in dots per metre using aequitas inch and centimetre scales, and allows
+  half of one JFIF integer count. An aspect-only density is not a disagreement.
+  TODO(aequitas#212): there is still no length-per-pixel quantity.
 
 ## [consus-raster 0.5.1]
 
@@ -501,16 +552,6 @@
 
 - The umbrella crate's opt-in `zarr` feature now re-exports `consus-zarr`
   0.6, including the non-exhaustive `ChunkError` contract.
-
-## [consus-hdf5 0.6.2] - Unreleased
-
-### Fixed
-
-- [patch] Preserve full edge-chunk strides on HDF5 reads and writes,
-  pad with the dataset fill value and align v1 tree delimiters. Decode
-  predefined v2 filter messages and respect fixed-array offset widths.
-  Reject ambiguous legacy layouts, unsupported index sizes and file
-  addresses that cannot fit the selected offset width. [#272](https://github.com/ryancinsight/consus/issues/272)
 
 ## [consus-hdf5 0.6.1]
 
