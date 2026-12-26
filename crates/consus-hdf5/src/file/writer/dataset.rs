@@ -2,7 +2,7 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, dataset_filter_ids, encode_attribute_in,
+    DatasetCreationProps, WriteState, dataset_filter_ids, encode_attribute_in, encode_contiguous,
     encode_dataset_layout, encode_dataspace_in, encode_datatype, encode_filter_pipeline,
     encode_layout, write_chunked_data, write_object_header_v2,
 };
@@ -52,6 +52,16 @@ pub fn write_dataset_header<W: WriteAt>(
                         feature: String::from("chunked write requires fixed-size element datatype"),
                     })?;
             encode_dataset_layout(data_address, props, &state.ctx, shape, element_size)?
+        }
+        DatasetLayout::Contiguous => {
+            let size = shape
+                .current_dims()
+                .iter()
+                .try_fold(datatype.element_size().unwrap_or(0), |size, &extent| {
+                    size.checked_mul(extent)
+                })
+                .ok_or(Error::Overflow)?;
+            encode_contiguous(data_address, size as u64, &state.ctx)
         }
         _ => encode_layout(data_address, props, &state.ctx)?,
     };
@@ -113,7 +123,11 @@ pub(crate) fn write_dataset<W: WriteAt>(
         encode_dataset_layout(index_addr, props, &ctx, shape, element_size)?
     } else {
         let data_addr = write_contiguous_data(sink, state, raw_data)?;
-        encode_layout(data_addr, props, &ctx)?
+        if props.layout == DatasetLayout::Contiguous {
+            encode_contiguous(data_addr, raw_data.len() as u64, &ctx)
+        } else {
+            encode_layout(data_addr, props, &ctx)?
+        }
     };
 
     let mut messages: Vec<(u16, Vec<u8>)> = vec![

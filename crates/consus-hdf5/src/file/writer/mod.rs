@@ -80,7 +80,7 @@ pub(crate) use group::{encode_group_info, encode_link_info};
 #[cfg(feature = "alloc")]
 pub use group::{write_group_header, write_local_heap, write_v1_group_header};
 #[cfg(feature = "alloc")]
-pub(crate) use layout::encode_dataset_layout;
+pub(crate) use layout::{encode_contiguous, encode_dataset_layout};
 #[cfg(feature = "alloc")]
 pub use layout::{encode_layout, encode_layout_with_chunk_index};
 #[cfg(feature = "alloc")]

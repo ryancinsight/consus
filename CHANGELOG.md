@@ -423,6 +423,10 @@
   such as an attribute with a large value, with `CapacityExceeded`. Its size
   wrapped, and the file had an object that no reader could open
   ([#368](https://github.com/ryancinsight/consus/issues/368)).
+- [patch] `consus-hdf5` writes the size of the data in the layout of a contiguous
+  dataset. It was 0, so `H5Dget_storage_size` and `h5dump -p` said that a dataset
+  had no storage
+  ([#346](https://github.com/ryancinsight/consus/issues/346)).
 
 ## [consus-raster 0.6.1]
 

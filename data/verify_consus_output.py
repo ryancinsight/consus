@@ -267,6 +267,7 @@ def _verify_typed_writes(f: h5py.File) -> None:
 
     mask = f["mask"]
     assert mask.dtype == np.dtype("<u8") and mask[:].tolist() == [1, 7, 24]
+    assert mask.id.get_storage_size() == 24, f"size: {mask.id.get_storage_size()}"
     assert f["empty"].shape == (0, 3), f"empty: {f['empty'].shape}"
 
 
