@@ -89,6 +89,13 @@ fn null_shape_has_no_elements() {
     assert!(!Shape::scalar().is_null() && !Shape::fixed(&[0]).is_null());
 }
 
+/// Enums of descriptors have shapes in them, and grow with them.
+#[test]
+fn null_shape_takes_no_space() {
+    let extents = size_of::<smallvec::SmallVec<[Extent; 8]>>();
+    assert_eq!(size_of::<Shape>(), extents);
+}
+
 #[test]
 fn shape_scalar_has_rank_zero() {
     // Theorem: Scalar shape has rank 0.

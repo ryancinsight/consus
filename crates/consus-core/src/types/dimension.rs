@@ -91,35 +91,30 @@ impl Extent {
 /// For rank-0 (scalar), `num_elements() = 1` (empty product convention).
 /// The [null](Self::null) shape also has rank 0, and `num_elements() = 0`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shape {
-    extents: SmallVec<[Extent; 8]>,
-    /// Without elements. Only a shape without extents is null.
-    null: bool,
+pub struct Shape(Repr);
+
+/// An enum, because null then takes a niche of the extents: a shape with a flag
+/// beside them is 8 bytes larger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Repr {
+    Null,
+    Dims(SmallVec<[Extent; 8]>),
 }
 
 impl Shape {
     /// Create a shape from fixed dimension sizes.
     pub fn fixed(dims: &[usize]) -> Self {
-        Self {
-            extents: dims.iter().map(|&d| Extent::Fixed(d)).collect(),
-            null: false,
-        }
+        Self(Repr::Dims(dims.iter().map(|&d| Extent::Fixed(d)).collect()))
     }
 
     /// Create a shape from explicit extents.
     pub fn new(extents: &[Extent]) -> Self {
-        Self {
-            extents: SmallVec::from_slice(extents),
-            null: false,
-        }
+        Self(Repr::Dims(SmallVec::from_slice(extents)))
     }
 
     /// Create a scalar (rank-0) shape.
     pub fn scalar() -> Self {
-        Self {
-            extents: SmallVec::new(),
-            null: false,
-        }
+        Self(Repr::Dims(SmallVec::new()))
     }
 
     /// Create the null shape, of an object that has a datatype and no elements.
@@ -128,25 +123,22 @@ impl Shape {
     /// element, and from a dimension of size 0. HDF5 calls it `H5S_NULL`, and
     /// h5py `Empty`.
     pub fn null() -> Self {
-        Self {
-            extents: SmallVec::new(),
-            null: true,
-        }
+        Self(Repr::Null)
     }
 
     /// Whether this is the [null](Self::null) shape.
     pub fn is_null(&self) -> bool {
-        self.null
+        matches!(self.0, Repr::Null)
     }
 
     /// Number of dimensions (rank).
     pub fn rank(&self) -> usize {
-        self.extents.len()
+        self.extents().len()
     }
 
     /// Whether this is a scalar shape, which has rank 0 and one element.
     pub fn is_scalar(&self) -> bool {
-        self.extents.is_empty() && !self.null
+        matches!(&self.0, Repr::Dims(extents) if extents.is_empty())
     }
 
     /// Total number of elements: product of all current dimension sizes.
@@ -154,26 +146,28 @@ impl Shape {
     /// Returns 1 for scalar (rank-0) shapes per the empty product convention,
     /// and 0 for the null shape.
     pub fn num_elements(&self) -> usize {
-        if self.extents.is_empty() {
-            usize::from(!self.null)
-        } else {
-            self.extents.iter().map(|e| e.current_size()).product()
+        match &self.0 {
+            Repr::Null => 0,
+            Repr::Dims(extents) => extents.iter().map(Extent::current_size).product(),
         }
     }
 
     /// Current dimension sizes.
     pub fn current_dims(&self) -> SmallVec<[usize; 8]> {
-        self.extents.iter().map(|e| e.current_size()).collect()
+        self.extents().iter().map(|e| e.current_size()).collect()
     }
 
     /// Access the underlying extents.
     pub fn extents(&self) -> &[Extent] {
-        &self.extents
+        match &self.0 {
+            Repr::Null => &[],
+            Repr::Dims(extents) => extents,
+        }
     }
 
     /// Whether any dimension is unlimited.
     pub fn has_unlimited(&self) -> bool {
-        self.extents.iter().any(|e| e.is_unlimited())
+        self.extents().iter().any(|e| e.is_unlimited())
     }
 }
 
