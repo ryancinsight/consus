@@ -13,10 +13,13 @@ Tests
 9.  h5py writes multiple datasets → consus lists root group
 10. consus roundtrip: write → read, verify byte-exact values
 11. h5py writes attributes → consus reads their bytes, and the text of strings
-12. h5py writes files with 2- and 4-byte offsets → consus reads
+12. h5py writes files with 2-, 4-, and 8-byte offsets and lengths → consus reads
+13. h5py writes text that is not UTF-8 → consus reads its bytes
+14. h5py writes an attribute over the limit → consus reads the others
 """
 
 import io
+import itertools
 import struct
 import sys
 import tempfile
@@ -332,12 +335,12 @@ def test_h5py_attributes_to_consus() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 12: h5py writes files with 2- and 4-byte offsets → consus reads
+# Test 12: h5py writes files with other offsets and lengths → consus reads
 # ---------------------------------------------------------------------------
 def test_h5py_small_offsets_to_consus() -> None:
-    for size in (2, 4, 8):
+    for sizes in itertools.product((2, 4, 8), repeat=2):
         creation = h5py.h5p.create(h5py.h5p.FILE_CREATE)
-        creation.set_sizes(size, size)
+        creation.set_sizes(*sizes)
         with tempfile.TemporaryDirectory() as directory:
             path = f"{directory}/small.h5"
             file = h5py.h5f.create(path.encode(), h5py.h5f.ACC_TRUNC, fcpl=creation)
@@ -350,7 +353,47 @@ def test_h5py_small_offsets_to_consus() -> None:
         assert hf.dataset_at("values").shape == [3, 4]
         assert hf.read_dataset("values") == struct.pack("<12i", *range(12))
         assert hf.read_dataset("late") == struct.pack("<3i", 9, 9, 9)
-    check("h5py writes 2- and 4-byte offsets → consus reads", True)
+    check("h5py writes other offsets and lengths → consus reads", True)
+
+
+# ---------------------------------------------------------------------------
+# Test 13: h5py writes text that is not UTF-8 → consus reads its bytes
+# ---------------------------------------------------------------------------
+def test_h5py_latin1_text_to_consus() -> None:
+    texts = [b"caf\xe9", b"", b"plain"]
+    buf = io.BytesIO()
+    with h5py.File(buf, "w") as f:
+        f.attrs["one"] = np.array(texts[0], dtype=h5py.string_dtype("ascii"))
+        f.attrs["three"] = np.array(texts, dtype=h5py.string_dtype("ascii"))
+        f.attrs["fixed"] = np.bytes_(texts[0])
+    with h5py.File(buf) as f:
+        # h5py has a surrogate for the byte.
+        assert f.attrs["one"].encode("utf-8", "surrogateescape") == texts[0]
+    found = consus.Hdf5File.open_path(buf.getvalue()).attributes_at("/")
+    assert found == {"one": texts[0], "three": b"\0".join(texts), "fixed": texts[0]}
+    check("h5py writes text that is not UTF-8 → consus reads its bytes", True)
+
+
+# ---------------------------------------------------------------------------
+# Test 14: h5py writes an attribute over the limit → consus reads the others
+# ---------------------------------------------------------------------------
+def test_h5py_large_attribute_to_consus() -> None:
+    data = np.arange(200_000, dtype="<u4")
+    text = "y" * 200_000
+    buf = io.BytesIO()
+    with h5py.File(buf, "w", libver="latest") as f:
+        f.attrs["before"] = np.uint8(1)
+        f.attrs["data"] = data
+        f.attrs["text"] = text
+        f.attrs["words"] = np.array(["a", "b"], dtype=object)
+    limited = consus.Hdf5File.open_path(buf.getvalue(), max_alloc_bytes=100_000)
+    others = {"before": b"\1", "words": b"a\0b"}
+    assert limited.attributes_at("/") == {"data": None, "text": None} | others
+    full = {"data": data.tobytes(), "text": text.encode()} | others
+    for limit in (None, 1 << 20):
+        hf = consus.Hdf5File.open_path(buf.getvalue(), max_alloc_bytes=limit)
+        assert hf.attributes_at("/") == full
+    check("h5py writes a large attribute → consus reads the others", True)
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +414,8 @@ def main() -> None:
     test_consus_roundtrip_byte_exact()
     test_h5py_attributes_to_consus()
     test_h5py_small_offsets_to_consus()
+    test_h5py_latin1_text_to_consus()
+    test_h5py_large_attribute_to_consus()
 
     total = len(_results)
     passed = sum(1 for _, ok, _ in _results if ok)
