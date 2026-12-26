@@ -11,9 +11,8 @@ use consus_core::{Datatype, Shape};
 
 /// Specification for a child dataset to be authored inside a nested group.
 ///
-/// Only [`DatasetLayout::Contiguous`][crate::property_list::DatasetLayout::Contiguous] is supported for `dcpl`. Compact and
-/// Chunked layouts require additional writer parameters not available in this
-/// context.
+/// The layout may be contiguous or chunked, as in
+/// [`Hdf5FileBuilder::add_dataset`](super::Hdf5FileBuilder::add_dataset).
 #[cfg(feature = "alloc")]
 pub struct ChildDatasetSpec<'a> {
     /// Dataset name within the parent group.
@@ -24,7 +23,7 @@ pub struct ChildDatasetSpec<'a> {
     pub shape: &'a Shape,
     /// Raw data bytes in dataset storage order.
     pub raw_data: &'a [u8],
-    /// Dataset creation properties. Only `DatasetLayout::Contiguous` is supported.
+    /// Dataset creation properties.
     pub dcpl: DatasetCreationProps,
     /// Attribute messages attached to this dataset.
     ///
@@ -36,8 +35,6 @@ pub struct ChildDatasetSpec<'a> {
 ///
 /// Supports arbitrary nesting depth: [`sub_groups`][ChildGroupSpec::sub_groups]
 /// can contain further `ChildGroupSpec` values, written recursively.
-///
-/// Only [`DatasetLayout::Contiguous`][crate::property_list::DatasetLayout::Contiguous] is supported for dataset children.
 #[cfg(feature = "alloc")]
 pub struct ChildGroupSpec<'a> {
     /// Name of this group within its parent group.

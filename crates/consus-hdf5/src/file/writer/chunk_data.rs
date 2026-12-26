@@ -15,29 +15,13 @@ use crate::file::{chunk_grid::ChunkGrid, chunk_index::RecordFormat};
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec::Vec};
 #[cfg(feature = "alloc")]
-use consus_core::{Datatype, Error, Result, Shape};
+use consus_core::{Error, Result, Shape};
 #[cfg(feature = "alloc")]
 use consus_io::WriteAt;
 
+/// Write the chunks of a dataset and their index, and return its address.
 #[cfg(feature = "alloc")]
 pub(crate) fn write_chunked_data<W: WriteAt>(
-    sink: &mut W,
-    state: &mut WriteState,
-    datatype: &Datatype,
-    shape: &Shape,
-    raw_data: &[u8],
-    props: &DatasetCreationProps,
-) -> Result<u64> {
-    let element_size = datatype
-        .element_size()
-        .ok_or_else(|| Error::UnsupportedFeature {
-            feature: String::from("chunked write requires fixed-size element datatype"),
-        })?;
-    write_chunked_data_with_element_size(sink, state, element_size, shape, raw_data, props)
-}
-
-#[cfg(feature = "alloc")]
-pub(crate) fn write_chunked_data_with_element_size<W: WriteAt>(
     sink: &mut W,
     state: &mut WriteState,
     element_size: usize,

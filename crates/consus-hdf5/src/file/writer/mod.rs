@@ -57,12 +57,14 @@ pub use builder_specs::{ChildDatasetSpec, ChildGroupSpec};
 #[cfg(feature = "alloc")]
 pub use builder_subgroup::SubGroupBuilder;
 #[cfg(feature = "alloc")]
-pub(crate) use chunk_data::{write_chunked_data, write_chunked_data_with_element_size};
+pub(crate) use chunk_data::write_chunked_data;
 #[cfg(feature = "alloc")]
 pub(crate) use chunk_index::{
     WrittenIndex, fixed_array_length, write_chunk_btree_v1, write_chunk_btree_v2,
     write_chunk_farray,
 };
+#[cfg(feature = "alloc")]
+pub(crate) use dataset::write_dataset;
 #[cfg(feature = "alloc")]
 pub use dataset::{write_contiguous_data, write_dataset_header};
 #[cfg(feature = "alloc")]

@@ -179,6 +179,8 @@
   column-major one that MATLAB, Fortran, and Julia store with its dimensions
   reversed. A contiguous dataset is decoded in blocks, so a volume of 256^3 doubles
   takes 130 MiB and 51 ms, where the raw read and a decode take 258 MiB and 97 ms.
+- [minor] `consus-hdf5` writes chunked datasets in groups too. `SubGroupBuilder`
+  and `add_group_with_children` returned `InvalidFormat` for them.
 
 ### Fixed
 
@@ -410,6 +412,10 @@
   `ResourceLimit`, also through `consus-netcdf`, `consus-nwb`, and `consus-hdmf`.
   The limits stay for a dataset that the file is too short for, and for a chunked
   one, whose bytes in the file can expand. `open_with_budget` changes them.
+- [patch] `consus-hdf5` refuses an object header message of more than 65,535 bytes,
+  such as an attribute with a large value, with `CapacityExceeded`. Its size
+  wrapped, and the file had an object that no reader could open
+  ([#368](https://github.com/ryancinsight/consus/issues/368)).
 
 ## [consus-raster 0.6.1]
 

@@ -2,9 +2,9 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, dataset_filter_ids, encode_dataset_layout,
-    encode_dataspace_in, encode_datatype, encode_filter_pipeline, encode_layout,
-    write_object_header_v2,
+    DatasetCreationProps, WriteState, dataset_filter_ids, encode_attribute_in,
+    encode_dataset_layout, encode_dataspace_in, encode_datatype, encode_filter_pipeline,
+    encode_layout, write_chunked_data, write_object_header_v2,
 };
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
@@ -79,6 +79,67 @@ pub fn write_dataset_header<W: WriteAt>(
 
     let msg_refs: Vec<(u16, &[u8])> = messages.iter().map(|(t, d)| (*t, d.as_slice())).collect();
     write_object_header_v2(sink, state, &msg_refs)
+}
+
+// ---------------------------------------------------------------------------
+// Dataset with its data
+// ---------------------------------------------------------------------------
+
+/// Write the data of a dataset, and then its object header with `attributes`.
+///
+/// Each attribute is `(name, datatype, shape, raw_data)`. Returns the address of
+/// the object header.
+#[cfg(feature = "alloc")]
+pub(crate) fn write_dataset<W: WriteAt>(
+    sink: &mut W,
+    state: &mut WriteState,
+    datatype: &Datatype,
+    shape: &Shape,
+    raw_data: &[u8],
+    props: &DatasetCreationProps,
+    attributes: &[(&str, &Datatype, &Shape, &[u8])],
+) -> Result<u64> {
+    let ctx = state.ctx;
+    let element_size = match datatype {
+        // The length of a string, and the address and index of its heap object.
+        Datatype::VariableString { .. } => Some(4 + ctx.offset_bytes() + 4),
+        _ => datatype.element_size(),
+    };
+    let layout_bytes = if props.layout == DatasetLayout::Chunked {
+        let element_size = element_size.ok_or_else(|| Error::UnsupportedFeature {
+            feature: String::from("chunked write requires fixed-size element datatype"),
+        })?;
+        let index_addr = write_chunked_data(sink, state, element_size, shape, raw_data, props)?;
+        encode_dataset_layout(index_addr, props, &ctx, shape, element_size)?
+    } else {
+        let data_addr = write_contiguous_data(sink, state, raw_data)?;
+        encode_layout(data_addr, props, &ctx)?
+    };
+
+    let mut messages: Vec<(u16, Vec<u8>)> = vec![
+        (message_types::DATATYPE, encode_datatype(datatype)?),
+        (message_types::DATASPACE, encode_dataspace_in(shape, &ctx)?),
+        (message_types::DATA_LAYOUT, layout_bytes),
+    ];
+    let filter_ids = dataset_filter_ids(props);
+    if !filter_ids.is_empty() {
+        messages.push((
+            message_types::FILTER_PIPELINE,
+            encode_filter_pipeline(&filter_ids, &props.compression, element_size.unwrap_or(1))?,
+        ));
+    }
+    for (name, datatype, shape, raw_data) in attributes {
+        messages.push((
+            message_types::ATTRIBUTE,
+            encode_attribute_in(name, datatype, shape, raw_data, &ctx)?,
+        ));
+    }
+
+    let messages: Vec<(u16, &[u8])> = messages
+        .iter()
+        .map(|(kind, data)| (*kind, data.as_slice()))
+        .collect();
+    write_object_header_v2(sink, state, &messages)
 }
 
 // ---------------------------------------------------------------------------

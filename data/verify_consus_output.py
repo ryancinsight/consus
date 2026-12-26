@@ -237,6 +237,16 @@ def _verify_fixed_string_charsets(f: h5py.File) -> None:
         assert stored == text, f"{name}: {stored!r}, not {text!r}"
 
 
+def _verify_chunked_in_groups(f: h5py.File) -> None:
+    """Verify chunked datasets in groups written by both group writers."""
+    expected = np.arange(24, dtype=np.float32).reshape(4, 6)
+    for path in ("built/values", "listed/values"):
+        ds = f[path]
+        assert ds.chunks == (3, 4), f"{path}: chunks {ds.chunks}"
+        assert ds.dtype == np.dtype("<f4"), f"{path}: dtype {ds.dtype}"
+        assert np.array_equal(ds[:], expected), f"{path}: values {ds[:]}"
+
+
 # ---------------------------------------------------------------------------
 # Case registry
 # ---------------------------------------------------------------------------
@@ -263,6 +273,7 @@ CASES = {
     "chunked_3d_f64_v4":       _verify_chunked_3d_f64_v4,
     "int_attr_dataset":        _verify_int_attr_dataset,
     "fixed_string_charsets":   _verify_fixed_string_charsets,
+    "chunked_in_groups":       _verify_chunked_in_groups,
 }
 
 

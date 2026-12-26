@@ -29,6 +29,7 @@
 //! | `dataset_with_attr`     | contiguous  | int32   | scalar    | attribute "answer" |
 //! | `group_nested_dataset`  | contiguous  | int32   | scalar    | grp/nested_value   |
 //! | `fixed_string_charsets` | attributes  | string  | scalar    | ASCII and UTF-8    |
+//! | `chunked_in_groups`     | chunked v4  | float32 | (4,6)     | in two groups      |
 
 use core::num::NonZeroUsize;
 use std::io::Write;
@@ -36,8 +37,13 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
-use consus_core::{ByteOrder as CoreByteOrder, Compression, Datatype, Shape, StringEncoding};
-use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps, Hdf5FileBuilder};
+use consus_core::{
+    ByteOrder as CoreByteOrder, Compression, Datatype, NumericElement, Shape, StringEncoding,
+    encode_elements,
+};
+use consus_hdf5::file::writer::{
+    ChildDatasetSpec, DatasetCreationProps, FileCreationProps, Hdf5FileBuilder,
+};
 
 /// Global lock that serializes Python subprocess spawns within this binary.
 ///
@@ -814,4 +820,43 @@ fn consus_fixed_string_charsets_readable_by_h5py() {
             .unwrap();
     }
     verify_with_h5py(builder.finish().unwrap(), "fixed_string_charsets");
+}
+
+/// Both group writers write a chunked dataset as the root group does.
+#[test]
+fn consus_chunked_datasets_in_groups_readable_by_h5py() {
+    let values: Vec<f32> = (0..24_u8).map(f32::from).collect();
+    let raw = encode_elements(&values);
+    let shape = Shape::fixed(&[4, 6]);
+    let props = || DatasetCreationProps {
+        layout: consus_hdf5::property_list::DatasetLayout::Chunked,
+        chunk_dims: Some(vec![3, 4]),
+        layout_version: Some(4),
+        ..DatasetCreationProps::default()
+    };
+
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    let mut built = builder.begin_group("built");
+    built
+        .add_dataset_with_attributes("values", &f32::DATATYPE, &shape, &raw, &props(), &[])
+        .unwrap();
+    built.finish_with_attributes(&[]).unwrap();
+    let listed = ChildDatasetSpec {
+        name: "values",
+        datatype: &f32::DATATYPE,
+        shape: &shape,
+        raw_data: &raw,
+        dcpl: props(),
+        attributes: &[],
+    };
+    builder
+        .add_group_with_attributes("listed", &[], &[listed])
+        .unwrap();
+    let bytes = builder.finish().unwrap();
+
+    let file = consus_hdf5::Hdf5File::open(consus_io::SliceReader::new(&bytes)).unwrap();
+    for path in ["built/values", "listed/values"] {
+        assert_eq!(file.read_array::<f32>(path).unwrap().values(), values);
+    }
+    verify_with_h5py(bytes, "chunked_in_groups");
 }
