@@ -10,6 +10,7 @@
 //! 4. Dataset metadata decoding through `dataset_at`.
 //! 5. Attribute message decoding through `attributes_at`.
 //! 6. Chunked B-tree data reads through `read_chunked_dataset_all_bytes`.
+//! 7. Typed reads of either layout through `read_array_at`.
 //!
 //! All `Result` errors are discarded; only panics cause fuzzer failures.
 #![no_main]
@@ -46,5 +47,8 @@ fuzz_target!(|data: &[u8]| {
         // Returns InvalidFormat for contiguous/compact layouts; both code
         // paths are exercised without panicking.
         let _ = file.read_chunked_dataset_all_bytes(*addr);
+
+        // Contiguous reads in blocks, fill values, and number conversion.
+        let _ = file.read_array_at::<f64>(*addr);
     }
 });
