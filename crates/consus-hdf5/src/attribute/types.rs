@@ -295,7 +295,7 @@ impl Hdf5Attribute {
             });
         }
         let ds_bytes = &data[offset..offset + size];
-        crate::dataspace::parse_dataspace(ds_bytes, ctx.offset_size)
+        crate::dataspace::parse_dataspace(ds_bytes, ctx.length_size)
     }
 
     /// Read raw data bytes from `data[offset..]`.

@@ -14,7 +14,7 @@
 //! | 4      | 1    | Version (1) |
 //! | 5      | 3    | Reserved |
 //! | 8      | L    | Collection size (length_size bytes) |
-//! | 8+L    | var  | Heap objects |
+//! | 16     | var  | Heap objects |
 //!
 //! ### Global Heap Object Layout
 //!
@@ -24,7 +24,10 @@
 //! | 2      | 2    | Reference count |
 //! | 4      | 4    | Reserved |
 //! | 8      | L    | Object size (length_size bytes) |
-//! | 8+L    | size | Object data (padded to 8-byte boundary) |
+//! | 16     | size | Object data (padded to 8-byte boundary) |
+//!
+//! Both headers are padded to a multiple of 8 bytes, so they have 16 bytes for
+//! every length size.
 //!
 //! ## Invariants
 //!

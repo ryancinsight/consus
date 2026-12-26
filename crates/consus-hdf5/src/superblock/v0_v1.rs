@@ -23,7 +23,7 @@ use consus_core::Result;
 use consus_io::ReadAt;
 
 use super::Superblock;
-use crate::primitives::read_offset;
+use crate::address::ParseContext;
 
 /// Parse version 0 or 1 superblock at the given offset.
 pub(super) fn parse<R: ReadAt>(source: &R, offset: u64) -> Result<Superblock> {
@@ -38,7 +38,8 @@ pub(super) fn parse<R: ReadAt>(source: &R, offset: u64) -> Result<Superblock> {
     let group_internal_k = LittleEndian::read_u16(&buf[18..20]);
     let consistency_flags = LittleEndian::read_u32(&buf[20..24]);
 
-    let s = offset_size as usize;
+    let ctx = ParseContext::new(offset_size, length_size);
+    let s = ctx.offset_bytes();
     let mut pos = 24;
 
     // v1 has additional indexed storage internal node K (2 bytes) + reserved (2 bytes)
@@ -46,21 +47,21 @@ pub(super) fn parse<R: ReadAt>(source: &R, offset: u64) -> Result<Superblock> {
         pos += 4; // skip indexed storage K + reserved
     }
 
-    let base_address = read_offset(&buf[pos..], s);
+    let base_address = ctx.read_offset(&buf[pos..]);
     pos += s;
-    let _free_space_address = read_offset(&buf[pos..], s);
+    let _free_space_address = ctx.read_offset(&buf[pos..]);
     pos += s;
-    let eof_address = read_offset(&buf[pos..], s);
+    let eof_address = ctx.read_offset(&buf[pos..]);
     pos += s;
-    let _driver_info_address = read_offset(&buf[pos..], s);
+    let _driver_info_address = ctx.read_offset(&buf[pos..]);
     pos += s;
 
     // Root group symbol table entry follows
     // The symbol table entry contains: link name offset (S), object header address (S),
     // cache type (4), reserved (4), scratch (16)
-    let _link_name_offset = read_offset(&buf[pos..], s);
+    let _link_name_offset = ctx.read_offset(&buf[pos..]);
     pos += s;
-    let root_group_address = read_offset(&buf[pos..], s);
+    let root_group_address = ctx.read_offset(&buf[pos..]);
 
     Ok(Superblock {
         offset,

@@ -13,7 +13,7 @@
 use super::{
     Block, CHECKSUM, ChunkRecord, Content, IndexWalk, PREFIX, RecordFormat, bit, checked, verify,
 };
-use crate::address::ParseContext;
+use crate::{address::ParseContext, constants::UNDEFINED_ADDRESS};
 use consus_core::{Error, Result};
 
 const HEADER: [u8; 4] = *b"FAHD";
@@ -67,7 +67,7 @@ impl IndexWalk<'_> {
             });
         }
         let address = self.ctx.read_offset(&body[2 + self.ctx.length_bytes()..]);
-        if self.ctx.is_undefined(address) {
+        if address == UNDEFINED_ADDRESS {
             return Ok(());
         }
         let content = if array.count <= array.page {

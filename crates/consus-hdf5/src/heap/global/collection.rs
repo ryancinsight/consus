@@ -21,6 +21,16 @@ pub struct GlobalHeapObject {
     pub data: Vec<u8>,
 }
 
+/// Bytes of the header of a collection, and of an object in it.
+///
+/// Both are 8 bytes and a length, and libhdf5 aligns what follows to 8 bytes
+/// (`H5HG_SIZEOF_HDR` and `H5HG_SIZEOF_OBJHDR`). The padding is only there with
+/// lengths of 2 or 4 bytes.
+#[cfg(feature = "alloc")]
+const fn padded_header(ctx: &ParseContext) -> usize {
+    (8 + ctx.length_bytes()).next_multiple_of(8)
+}
+
 /// A parsed global heap collection.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
@@ -51,9 +61,9 @@ impl GlobalHeapCollection {
     /// - [`Error::InvalidFormat`] if the version is not 1.
     /// - [`Error::InvalidFormat`] if the collection is truncated.
     pub fn parse<R: ReadAt>(source: &R, address: u64, ctx: &ParseContext) -> Result<Self> {
-        let l = ctx.length_bytes();
-        // Header: signature(4) + version(1) + reserved(3) + collection_size(L)
-        let header_size = 8 + l;
+        // Header: signature(4) + version(1) + reserved(3) + collection_size(L),
+        // padded like the objects.
+        let header_size = padded_header(ctx);
         let mut header_buf = vec![0u8; header_size];
         source.read_at(address, &mut header_buf)?;
 
@@ -107,8 +117,8 @@ impl GlobalHeapCollection {
         let mut objects = Vec::new();
         let mut cursor = 0usize;
 
-        // Object header: index(2) + ref_count(2) + reserved(4) + size(L) = 8 + L bytes
-        let obj_header_size = 8 + l;
+        // Object header: index(2) + ref_count(2) + reserved(4) + size(L), padded.
+        let obj_header_size = padded_header(ctx);
 
         while cursor
             .checked_add(obj_header_size)

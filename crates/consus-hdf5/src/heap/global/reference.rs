@@ -7,6 +7,8 @@ use consus_core::{Error, Result};
 use consus_io::ReadAt;
 
 use crate::address::ParseContext;
+#[cfg(feature = "alloc")]
+use crate::constants::UNDEFINED_ADDRESS;
 
 #[cfg(feature = "alloc")]
 use super::collection::GlobalHeapCollection;
@@ -30,18 +32,7 @@ struct PendingReference {
 /// heap collection once, and copies each referenced object into the returned
 /// value at its original element position.
 ///
-/// ## Undefined Address Sentinel
-///
-/// The sentinel is offset-size-dependent: all bits set within the
-/// `offset_bytes`-wide address field.
-///
-/// | offset_bytes | sentinel value |
-/// |---|---|
-/// | 4 | `0xFFFF_FFFF` |
-/// | 8 | `0xFFFF_FFFF_FFFF_FFFF` |
-///
-/// This matches the HDF5 specification and the `UNDEFINED_ADDRESS` constant
-/// for 8-byte offset files.
+/// A reference with the undefined address or length 0 is an empty value.
 ///
 /// ## Errors
 ///
@@ -93,7 +84,7 @@ pub fn resolve_vl_references<R: ReadAt>(
             chunk[object_index_offset + 3],
         ]);
 
-        if collection_address == undefined_address(offset_bytes) || sequence_length == 0 {
+        if collection_address == UNDEFINED_ADDRESS || sequence_length == 0 {
             continue;
         }
 
@@ -186,14 +177,5 @@ fn record_failure(failure: &mut Option<(usize, Error)>, output: usize, error: Er
     match failure {
         Some((earliest, _)) if *earliest <= output => {}
         _ => *failure = Some((output, error)),
-    }
-}
-
-#[cfg(feature = "alloc")]
-const fn undefined_address(offset_bytes: usize) -> u64 {
-    if offset_bytes == 8 {
-        u64::MAX
-    } else {
-        (1_u64 << (offset_bytes * 8)).wrapping_sub(1)
     }
 }

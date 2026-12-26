@@ -44,11 +44,11 @@ pub(crate) use record::RecordFormat;
 use super::chunk_grid::{ChunkGrid, MAX_RANK};
 use crate::{
     address::ParseContext,
+    block::{CHECKSUM, PREFIX, checked, verify},
+    constants::UNDEFINED_ADDRESS,
     dataset::layout::{ChunkIndex, ChunkedLayout},
 };
 use alloc::{format, vec::Vec};
-use byteorder::{ByteOrder, LittleEndian};
-use consus_compression::{Checksum, Lookup3};
 use consus_core::{Error, Result};
 use order::ArrayOrder;
 
@@ -61,12 +61,6 @@ pub(super) type Limits = [Option<u64>; MAX_RANK];
 /// An index entry is not much larger, and the nodes of a B-tree are at least
 /// half full, so an index of allowed size stays below the limit.
 const INDEX_BYTES_FACTOR: u64 = 4;
-
-/// Bytes of a checksum.
-const CHECKSUM: usize = 4;
-
-/// Signature(4), version(1), and class or type(1), which start each block.
-const PREFIX: usize = 6;
 
 /// Storage of one allocated chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +161,7 @@ impl<'a> IndexWalk<'a> {
             last_key: None,
         };
         // An index is created with the first chunk.
-        if grid.cells == 0 || ctx.is_undefined(layout.address) {
+        if grid.cells == 0 || layout.address == UNDEFINED_ADDRESS {
             return Ok(walk);
         }
         let (length, content) = match layout.index {
@@ -271,7 +265,7 @@ impl<'a> IndexWalk<'a> {
 
     /// Record a chunk. One without an address is not allocated.
     fn record(&mut self, cell: usize, address: u64, size: Option<u64>, mask: u32) -> Result<()> {
-        if self.ctx.is_undefined(address) {
+        if address == UNDEFINED_ADDRESS {
             return Ok(());
         }
         self.push(ChunkRecord {
@@ -307,7 +301,7 @@ impl<'a> IndexWalk<'a> {
             });
         }
         self.last_key = Some(record.cell);
-        if self.ctx.is_undefined(record.address) {
+        if record.address == UNDEFINED_ADDRESS {
             return Ok(());
         }
         self.push(record)
@@ -318,7 +312,7 @@ impl<'a> IndexWalk<'a> {
     fn elements(&mut self, format: RecordFormat, first: u64, elements: &[u8]) -> Result<()> {
         for (index, element) in (first..).zip(elements.chunks_exact(format.length())) {
             let (address, size, mask) = format.decode(self.ctx, element);
-            if self.ctx.is_undefined(address) {
+            if address == UNDEFINED_ADDRESS {
                 continue;
             }
             if let Some(cell) = self.order.cell(self.grid, index) {
@@ -367,39 +361,6 @@ fn reserve<T>(items: &mut Vec<T>) -> Result<()> {
         requested: items.len() as u64 + 1,
         limit: items.len() as u64,
     })
-}
-
-/// Verify the signature, version 0, and checksum of a block. Returns its class
-/// or type byte, and what is between that and the checksum.
-///
-/// `bytes` has room for at least the prefix and the checksum.
-fn checked(bytes: &[u8], signature: [u8; 4]) -> Result<(u8, &[u8])> {
-    let content = verify(bytes, signature)?;
-    if content[..4] != signature || content[4] != 0 {
-        return Err(Error::InvalidFormat {
-            message: format!(
-                "expected {} version 0, found {:02x?}",
-                signature.escape_ascii(),
-                &content[..5]
-            ),
-        });
-    }
-    Ok((content[5], &content[PREFIX..]))
-}
-
-/// Verify the lookup3 checksum in the last four bytes, and remove it.
-fn verify(bytes: &[u8], signature: [u8; 4]) -> Result<&[u8]> {
-    let (content, checksum) = bytes.split_at(bytes.len() - CHECKSUM);
-    let (stored, computed) = (LittleEndian::read_u32(checksum), Lookup3::compute(content));
-    if stored != computed {
-        return Err(Error::Corrupted {
-            message: format!(
-                "{} checksum mismatch: stored {stored:#010x}, computed {computed:#010x}",
-                signature.escape_ascii()
-            ),
-        });
-    }
-    Ok(content)
 }
 
 /// Whether bit `index` of a page bitmap is set. The first bit is the high bit

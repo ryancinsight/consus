@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::{btree::v2::record_type, dataset::layout::ChunkIndex};
+use consus_compression::{Checksum, Lookup3};
 use consus_core::ParseBudget;
 
 const ROOT: u64 = 0x100;

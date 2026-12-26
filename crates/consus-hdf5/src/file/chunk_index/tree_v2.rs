@@ -18,6 +18,7 @@ use crate::{
         BTREE_V2_INTERNAL_SIGNATURE, BTREE_V2_LEAF_SIGNATURE, BTREE_V2_SIGNATURE, BTreeV2Header,
         child_count_widths, read_variable_width_uint, record_type,
     },
+    constants::UNDEFINED_ADDRESS,
 };
 use alloc::vec::Vec;
 use byteorder::{ByteOrder, LittleEndian};
@@ -75,7 +76,7 @@ impl IndexWalk<'_> {
     }
 
     fn tree_v2_child(&mut self, address: u64, node: Node) -> Result<()> {
-        if self.ctx.is_undefined(address) || (node.depth == 0 && node.records == 0) {
+        if address == UNDEFINED_ADDRESS || (node.depth == 0 && node.records == 0) {
             return Ok(());
         }
         // Read what the records use, not the whole node.

@@ -181,7 +181,7 @@ pub fn read_dataset_metadata(
         find_message(header, message_types::DATASPACE).ok_or_else(|| Error::InvalidFormat {
             message: String::from("dataset object header missing dataspace message"),
         })?;
-    let shape = crate::dataspace::parse_dataspace(&ds_msg.data, ctx.offset_size)?;
+    let shape = crate::dataspace::parse_dataspace(&ds_msg.data, ctx.length_size)?;
 
     // --- Layout ---
     let layout_msg =

@@ -53,7 +53,7 @@ impl<'a> ChunkedRead<'a> {
         registry: &'a dyn CompressionRegistry,
     ) -> Result<Self> {
         let dataset = reader::read_dataset_metadata(header, ctx)?;
-        if dataset.layout != crate::dataset::StorageLayout::Chunked {
+        if dataset.layout != crate::dataset::StorageLayout::Chunked || dataset.shape.is_null() {
             return Err(Error::InvalidFormat {
                 message: "dataset is not chunked".into(),
             });
@@ -100,7 +100,7 @@ impl<'a> ChunkedRead<'a> {
         let dataspace = message(message_types::DATASPACE, "dataspace")?;
         for ((limit, max), (&current, &extent)) in limits
             .iter_mut()
-            .zip(max_dims(&dataspace.data, &dims))
+            .zip(max_dims(&dataspace.data, ctx.length_size)?)
             .zip(dims.iter().zip(&shape))
         {
             if max.is_some_and(|max| max < current as u64) {

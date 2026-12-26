@@ -8,6 +8,8 @@ use super::{
 };
 use crate::attribute::Hdf5Attribute;
 #[cfg(feature = "alloc")]
+use crate::constants::UNDEFINED_ADDRESS;
+#[cfg(feature = "alloc")]
 use crate::dataset::pipeline::ChunkBuffers;
 use crate::dataset::{Hdf5Dataset, StorageLayout};
 use crate::object_header::message_types;
@@ -143,6 +145,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     ///
     /// A dataset that was created and never written may have no storage. Its
     /// elements have the fill value of the dataset, or are zero if it has none.
+    /// A dataset with a null dataspace has no elements, so the result is empty.
     ///
     /// For variable-length element types (`VariableString`, `VarLen`) the
     /// element size is unknown; `variable_element_size` supplies the on-disk
@@ -161,6 +164,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         dataset: &Hdf5Dataset,
         variable_element_size: Option<usize>,
     ) -> Result<Vec<u8>> {
+        if dataset.shape.is_null() {
+            return Ok(Vec::new());
+        }
         match dataset.layout {
             StorageLayout::Contiguous => {
                 let element_size = match &dataset.datatype {
@@ -184,7 +190,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
                     u64::try_from(n_bytes).map_err(|_| Error::Overflow)?,
                     "contiguous dataset output",
                 )?;
-                if self.ctx.is_undefined(data_addr) {
+                if data_addr == UNDEFINED_ADDRESS {
                     let address = dataset.object_header_address;
                     self.fill_unallocated(address, element_size, &mut buf)?;
                 } else {
@@ -216,14 +222,6 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         if reader::find_message(&header, message_types::EXTERNAL_FILES).is_some() {
             return Err(Error::UnsupportedFeature {
                 feature: String::from("dataset with raw data in external files"),
-            });
-        }
-        // A null dataspace has no elements, where its shape says one.
-        if reader::find_message(&header, message_types::DATASPACE)
-            .is_some_and(|space| matches!(space.data.as_slice(), [2, _, _, 2, ..]))
-        {
-            return Err(Error::UnsupportedFeature {
-                feature: String::from("dataset with a null dataspace"),
             });
         }
         let value = reader::unallocated_value(&header);

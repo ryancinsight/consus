@@ -24,12 +24,8 @@ pub fn decode_attribute_value(
 ) -> consus_core::Result<consus_core::AttributeValue> {
     use consus_core::{AttributeValue, Datatype, Error};
 
-    let total_elements: usize = if shape.rank() == 0 {
-        1
-    } else {
-        shape.num_elements()
-    };
-    let is_scalar = shape.rank() == 0;
+    let total_elements = shape.num_elements();
+    let is_scalar = shape.is_scalar();
 
     match dtype {
         Datatype::Boolean => {

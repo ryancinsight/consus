@@ -5,9 +5,9 @@ use super::attribute_payloads::RootAttributePayloads;
 #[cfg(feature = "alloc")]
 use super::{
     ChildDatasetSpec, ChildGroupSpec, DatasetCreationProps, FileCreationProps, SubGroupBuilder,
-    WriteState, dataset_filter_ids, encode_attribute, encode_dataset_layout, encode_dataspace,
-    encode_datatype, encode_filter_pipeline, encode_group_info, encode_hard_link, encode_layout,
-    encode_link_info, update_superblock_eof, write_chunked_data,
+    WriteState, dataset_filter_ids, encode_attribute_in, encode_dataset_layout,
+    encode_dataspace_in, encode_datatype, encode_filter_pipeline, encode_group_info,
+    encode_hard_link, encode_layout, encode_link_info, update_superblock_eof, write_chunked_data,
     write_chunked_data_with_element_size, write_contiguous_data, write_dataset_header,
     write_group_node, write_object_header_v2, write_superblock, write_v1_group_header,
 };
@@ -159,8 +159,8 @@ impl Hdf5FileBuilder {
         };
 
         let dt_bytes = encode_datatype(dt)?;
-        let ds_bytes = encode_dataspace(shape)?;
         let ctx = self.state.ctx;
+        let ds_bytes = encode_dataspace_in(shape, &ctx)?;
         let filter_ids = dataset_filter_ids(dcpl);
         let element_size = if matches!(dt, Datatype::VariableString { .. }) {
             Some(vlen_ref_size)
@@ -191,7 +191,7 @@ impl Hdf5FileBuilder {
         }
 
         for (attr_name, attr_dt, attr_shape, attr_data) in attributes {
-            let attr_bytes = encode_attribute(attr_name, attr_dt, attr_shape, attr_data)?;
+            let attr_bytes = encode_attribute_in(attr_name, attr_dt, attr_shape, attr_data, &ctx)?;
             msgs.push((message_types::ATTRIBUTE, attr_bytes));
         }
 
@@ -255,7 +255,7 @@ impl Hdf5FileBuilder {
         shape: &Shape,
         raw_data: &[u8],
     ) -> Result<()> {
-        let bytes = encode_attribute(name, dt, shape, raw_data)?;
+        let bytes = encode_attribute_in(name, dt, shape, raw_data, &self.state.ctx)?;
         self.root_attributes.push(bytes);
         Ok(())
     }

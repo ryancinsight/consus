@@ -6,6 +6,7 @@
 
 use consus_core::ParseBudget;
 
+use crate::constants::UNDEFINED_ADDRESS;
 use crate::primitives::{read_length, read_offset};
 
 /// Parsing context derived from the superblock.
@@ -47,21 +48,22 @@ impl ParseContext {
     }
 
     /// Read a file offset from a buffer using this context's offset size.
+    ///
+    /// The undefined address has all bits set in that size. It is read as
+    /// [`UNDEFINED_ADDRESS`] for every size, as `H5F_addr_decode` does, so a
+    /// caller compares with that one value.
     pub fn read_offset(&self, buf: &[u8]) -> u64 {
-        read_offset(buf, self.offset_size as usize)
+        let address = read_offset(buf, self.offset_size as usize);
+        if address == all_ones(self.offset_size) {
+            UNDEFINED_ADDRESS
+        } else {
+            address
+        }
     }
 
     /// Read a file length from a buffer using this context's length size.
     pub fn read_length(&self, buf: &[u8]) -> u64 {
         read_length(buf, self.length_size as usize)
-    }
-
-    /// Whether an address read with [`read_offset`](Self::read_offset) is the
-    /// undefined address, which has all bits set in the offset size of the file.
-    #[cfg(feature = "alloc")]
-    pub(crate) fn is_undefined(&self, address: u64) -> bool {
-        let unused = u64::BITS.saturating_sub(8 * u32::from(self.offset_size));
-        crate::constants::UNDEFINED_ADDRESS.checked_shr(unused) == Some(address)
     }
 
     /// Offset size as usize for buffer arithmetic.
@@ -72,5 +74,35 @@ impl ParseContext {
     /// Length size as usize for buffer arithmetic.
     pub const fn length_bytes(&self) -> usize {
         self.length_size as usize
+    }
+}
+
+/// The largest value of a field of `size` bytes, at most 8.
+///
+/// It is the undefined address in an offset and the unlimited extent in a
+/// dimension.
+pub(crate) fn all_ones(size: u8) -> u64 {
+    let unused = u64::BITS.saturating_sub(8 * u32::from(size));
+    u64::MAX.checked_shr(unused).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `H5F_addr_decode_len` of libhdf5 gives `HADDR_UNDEF` for all bits set in
+    /// any size. HDF5 File Format Specification version 3.0, section I.C.
+    #[test]
+    fn undefined_address_of_each_offset_size() {
+        for size in [2u8, 4, 8] {
+            let ctx = ParseContext::new(size, size);
+            let mut field = [0xFF; 8];
+            assert_eq!(ctx.read_offset(&field), UNDEFINED_ADDRESS, "{size}");
+            field[0] = 0xFE;
+            assert_eq!(ctx.read_offset(&field), all_ones(size) - 1, "{size}");
+            assert_eq!(ctx.read_length(&[0xFF; 8]), all_ones(size), "{size}");
+        }
+        assert_eq!(all_ones(2), 0xFFFF);
+        assert_eq!(all_ones(4), 0xFFFF_FFFF);
     }
 }

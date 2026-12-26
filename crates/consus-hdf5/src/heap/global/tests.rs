@@ -17,13 +17,15 @@ fn ctx4() -> ParseContext {
 /// Build a minimal global heap collection with one object.
 fn build_collection_one_object(ctx: &ParseContext, obj_data: &[u8]) -> Vec<u8> {
     let l = ctx.length_bytes();
-    let obj_header_size = 8 + l;
+    // `H5HG_SIZEOF_OBJHDR` and `H5HG_SIZEOF_HDR` pad 8 + l to 16 bytes, also
+    // with lengths of 4 bytes.
+    let obj_header_size = 16;
     let padded_data_size = (obj_data.len() + 7) & !7;
     // End marker object header (index=0)
     let end_marker_size = obj_header_size;
 
     let body_size = obj_header_size + padded_data_size + end_marker_size;
-    let header_size = 8 + l;
+    let header_size = 16;
     let collection_size = header_size + body_size;
 
     let mut buf = vec![0u8; collection_size];

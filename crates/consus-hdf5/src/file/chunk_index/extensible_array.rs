@@ -18,7 +18,7 @@
 //! and to one super block for each later level.
 
 use super::{CHECKSUM, Content, IndexWalk, PREFIX, RecordFormat, bit, checked, verify};
-use crate::address::ParseContext;
+use crate::{address::ParseContext, constants::UNDEFINED_ADDRESS};
 use consus_core::{Error, Result};
 
 const HEADER: [u8; 4] = *b"EAHD";
@@ -154,7 +154,7 @@ impl IndexWalk<'_> {
         }
 
         let address = self.ctx.read_offset(&rest[6 * self.ctx.length_bytes()..]);
-        if self.ctx.is_undefined(address) {
+        if address == UNDEFINED_ADDRESS {
             return Ok(());
         }
         // At most 255 elements, 254 data blocks and 65 super blocks.
@@ -188,7 +188,7 @@ impl IndexWalk<'_> {
             .rev()
         {
             let address = self.ctx.read_offset(pointer);
-            if self.ctx.is_undefined(address) {
+            if address == UNDEFINED_ADDRESS {
                 continue;
             }
             let length = self
@@ -227,7 +227,7 @@ impl IndexWalk<'_> {
         first: u64,
         address: u64,
     ) -> Result<()> {
-        if self.ctx.is_undefined(address) || first >= self.order.end {
+        if address == UNDEFINED_ADDRESS || first >= self.order.end {
             return Ok(());
         }
         let length = array
@@ -264,7 +264,7 @@ impl IndexWalk<'_> {
             };
             if pages == 0 {
                 self.extensible_data_block(array, level, first, address)?;
-            } else if !self.ctx.is_undefined(address) {
+            } else if address != UNDEFINED_ADDRESS {
                 self.extensible_pages(array, pages, bitmap, block * pages, first, address)?;
             }
         }
