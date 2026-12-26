@@ -195,8 +195,8 @@
   that the other writers take, and `encode_fixed_strings` encodes a dataset of
   text.
 - [minor] `consus-hdf5`: `datatype::charset_from_flags` and `datatype::map_string`
-  are deprecated. They expect the character set in a place where no string has it,
-  and nothing uses them.
+  are deprecated. The place of the character set depends on the kind of string,
+  which they do not take into account, and nothing uses them.
 
 ### Fixed
 
@@ -436,8 +436,8 @@
   `consus` read contiguous data through `read_dataset_raw`. They allocated what the
   shape stated, so a file of a few hundred bytes could end the process.
 - [patch] `consus-hdf5` refuses an object header message of more than 65,535 bytes,
-  such as an attribute with a large value, with `CapacityExceeded`, and writes no
-  data for the dataset that has it. Its size wrapped, and the file had an object
+  such as an attribute with a large value, with `CapacityExceeded`. The builder
+  returns it when the attribute or its dataset is added, and can go on without it. Its size wrapped, and the file had an object
   that no reader could open
   ([#368](https://github.com/ryancinsight/consus/issues/368)).
 - [patch] `consus-hdf5` writes the size of the data in the layout of a contiguous
