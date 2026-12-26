@@ -11,6 +11,7 @@
 //! 5. Attribute message decoding through `attributes_at`.
 //! 6. Chunked B-tree data reads through `read_chunked_dataset_all_bytes`.
 //! 7. Typed reads of either layout through `read_array_at`.
+//! 8. Path lookup with soft links through `find_path`.
 //!
 //! All `Result` errors are discarded; only panics cause fuzzer failures.
 #![no_main]
@@ -36,7 +37,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     // Stage 3: per-entry dataset metadata, attribute, and chunked-data paths.
-    for (_name, addr, _link_type) in &entries {
+    for (name, addr, _link_type) in &entries {
         // Dataset layout message and dataspace/datatype decoding.
         let _ = file.dataset_at(*addr);
 
@@ -50,5 +51,8 @@ fuzz_target!(|data: &[u8]| {
 
         // Contiguous reads in blocks, fill values, and number conversion.
         let _ = file.read_array_at::<f64>(*addr);
+
+        // Names of links, which the lookup follows and counts.
+        let _ = file.find_path(name);
     }
 });
