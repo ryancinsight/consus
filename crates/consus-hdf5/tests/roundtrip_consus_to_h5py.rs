@@ -30,6 +30,7 @@
 //! | `group_nested_dataset`  | contiguous  | int32   | scalar    | grp/nested_value   |
 //! | `fixed_string_charsets` | attributes  | string  | scalar    | ASCII and UTF-8    |
 //! | `chunked_in_groups`     | chunked v4  | float32 | (4,6)     | in two groups      |
+//! | `typed_writes`          | both        | several | several   | from Rust values   |
 
 use core::num::NonZeroUsize;
 use std::io::Write;
@@ -38,11 +39,12 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use consus_core::{
-    ByteOrder as CoreByteOrder, Compression, Datatype, NumericElement, Shape, StringEncoding,
-    encode_elements,
+    ByteOrder as CoreByteOrder, Compression, Datatype, Layout, NumericElement, Shape,
+    StringEncoding, encode_elements,
 };
 use consus_hdf5::file::writer::{
-    ChildDatasetSpec, DatasetCreationProps, FileCreationProps, Hdf5FileBuilder,
+    ArraySpec, AttributeSpec, ChildDatasetSpec, DatasetCreationProps, FileCreationProps,
+    Hdf5FileBuilder,
 };
 
 /// Global lock that serializes Python subprocess spawns within this binary.
@@ -859,4 +861,45 @@ fn consus_chunked_datasets_in_groups_readable_by_h5py() {
         assert_eq!(file.read_array::<f32>(path).unwrap().values(), values);
     }
     verify_with_h5py(bytes, "chunked_in_groups");
+}
+
+/// Attributes and arrays from Rust values are what h5py expects, with the
+/// dimensions of a column-major array reversed.
+#[test]
+fn consus_typed_writes_readable_by_h5py() {
+    let volume: Vec<f32> = (0..4_u8)
+        .flat_map(|k| (0..3_u8).flat_map(move |j| (0..2_u8).map(move |i| (i, j, k))))
+        .map(|(i, j, k)| 100.0 * f32::from(i) + 10.0 * f32::from(j) + f32::from(k))
+        .collect();
+
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    builder
+        .add_root_attributes(&[
+            AttributeSpec::text("kind", "input").unwrap(),
+            AttributeSpec::texts("axes", &["x", "time"]).unwrap(),
+            AttributeSpec::number("steps", 2500_u64),
+            AttributeSpec::numbers("spacing", &[0.5_f32, 0.25]),
+        ])
+        .unwrap();
+    builder
+        .add_array(&ArraySpec::new("mask", &[3], &[1_u64, 7, 24]))
+        .unwrap();
+    builder
+        .add_array(&ArraySpec::new("empty", &[0, 3], &[] as &[f64]))
+        .unwrap();
+    let mut fields = builder.begin_group("fields");
+    fields
+        .add_array(&ArraySpec {
+            layout: Layout::ColumnMajor,
+            dcpl: DatasetCreationProps {
+                layout: consus_hdf5::property_list::DatasetLayout::Chunked,
+                chunk_dims: Some(vec![2, 3, 2]),
+                ..DatasetCreationProps::default()
+            },
+            attributes: &[AttributeSpec::text("unit", "Pa").unwrap()],
+            ..ArraySpec::new("volume", &[2, 3, 4], &volume)
+        })
+        .unwrap();
+    fields.finish_with_attributes(&[]).unwrap();
+    verify_with_h5py(builder.finish().unwrap(), "typed_writes");
 }

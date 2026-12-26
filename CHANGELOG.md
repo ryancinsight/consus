@@ -181,6 +181,13 @@
   takes 130 MiB and 51 ms, where the raw read and a decode take 258 MiB and 97 ms.
 - [minor] `consus-hdf5` writes chunked datasets in groups too. `SubGroupBuilder`
   and `add_group_with_children` returned `InvalidFormat` for them.
+- [minor] `consus-hdf5`: `file::writer::ArraySpec` and `AttributeSpec` describe a
+  dataset and an attribute in Rust values, and `add_array` and
+  `add_root_attributes` write them. The datatype comes from the values. Text is an
+  ASCII string of fixed length, or a UTF-8 one if it has to be. The dimensions of a
+  column-major array are stored reversed. `add_array` checks that the dimensions
+  have as many elements as there are values. `AttributeSpec::parts` is the form
+  that the other writers take.
 
 ### Fixed
 

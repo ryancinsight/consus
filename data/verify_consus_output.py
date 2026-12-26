@@ -247,6 +247,29 @@ def _verify_chunked_in_groups(f: h5py.File) -> None:
         assert np.array_equal(ds[:], expected), f"{path}: values {ds[:]}"
 
 
+def _verify_typed_writes(f: h5py.File) -> None:
+    """Verify attributes and arrays that Consus wrote from Rust values."""
+    text = h5py.check_string_dtype(f.attrs.get_id("kind").dtype)
+    assert (text.encoding, text.length) == ("ascii", 5), f"kind: {text}"
+    assert f.attrs["kind"] == b"input", f"kind: {f.attrs['kind']!r}"
+    assert f.attrs["axes"].tolist() == [b"x", b"time"], f"axes: {f.attrs['axes']!r}"
+    assert f.attrs["steps"].dtype == np.dtype("<u8") and f.attrs["steps"] == 2500
+    assert f.attrs["spacing"].dtype == np.dtype("<f4")
+    assert f.attrs["spacing"].tolist() == [0.5, 0.25]
+
+    # MATLAB would show a 2 x 3 x 4 array with element (i, j, k) = 100 i + 10 j + k.
+    volume = f["fields/volume"]
+    i, j, k = np.meshgrid(range(2), range(3), range(4), indexing="ij")
+    assert volume.dtype == np.dtype("<f4"), f"dtype: {volume.dtype}"
+    assert volume.chunks == (2, 3, 2), f"chunks: {volume.chunks}"
+    assert np.array_equal(volume[:].T, 100 * i + 10 * j + k), f"values: {volume[:]}"
+    assert volume.attrs["unit"] == b"Pa", f"unit: {volume.attrs['unit']!r}"
+
+    mask = f["mask"]
+    assert mask.dtype == np.dtype("<u8") and mask[:].tolist() == [1, 7, 24]
+    assert f["empty"].shape == (0, 3), f"empty: {f['empty'].shape}"
+
+
 # ---------------------------------------------------------------------------
 # Case registry
 # ---------------------------------------------------------------------------
@@ -274,6 +297,7 @@ CASES = {
     "int_attr_dataset":        _verify_int_attr_dataset,
     "fixed_string_charsets":   _verify_fixed_string_charsets,
     "chunked_in_groups":       _verify_chunked_in_groups,
+    "typed_writes":            _verify_typed_writes,
 }
 
 

@@ -45,6 +45,8 @@ mod links;
 mod state;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "alloc")]
+mod typed;
 
 #[cfg(feature = "alloc")]
 pub(crate) use attributes::write_group_node;
@@ -91,3 +93,5 @@ pub(crate) use state::{chunk_size_encoding, write_chunk_size, write_offset, writ
 // Re-export property list types so consumers can import them via this module.
 #[cfg(feature = "alloc")]
 pub use crate::property_list::{DatasetCreationProps, FileCreationProps};
+#[cfg(feature = "alloc")]
+pub use typed::{ArraySpec, AttributeSpec};
