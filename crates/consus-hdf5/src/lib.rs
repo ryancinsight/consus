@@ -110,3 +110,8 @@ pub use file::Hdf5File;
 /// File-writer builder facade (root re-export).
 #[cfg(feature = "alloc")]
 pub use file::writer::Hdf5FileBuilder;
+
+/// Compiles and runs the example in the README.
+#[cfg(all(doctest, feature = "alloc"))]
+#[doc = include_str!("../README.md")]
+struct Readme;

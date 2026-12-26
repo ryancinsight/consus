@@ -75,6 +75,22 @@ consus = { version = "0.4", features = ["hdf5", "zarr", "netcdf"] }
 | `parquet` | no | Parquet backend |
 | `arrow` | no | Arrow backend |
 
+## Arrays in HDF5 Files
+
+`Hdf5File::read_array::<T>(path)` reads a whole dataset of numbers, and
+`Hdf5FileBuilder::add_array` writes one. The type `T` is an integer of 8 to 64
+bits, `f32`, or `f64`. A stored number that `T` does not hold is an error that names
+the number and its position.
+
+HDF5 dimensions are row-major. A program with column-major arrays, such as MATLAB,
+Fortran, or k-Wave, stores the values in the order that it has them and reverses the
+dimensions. So a 2 x 3 x 4 array from MATLAB is a 4 x 3 x 2 dataset, and
+`dims(Layout::ColumnMajor)` returns `[2, 3, 4]`. Element (i, j, k) is then
+`values[i + 2 * (j + 3 * k)]`.
+
+`find_array` returns `None` if nothing has the path. A dataset that is there and
+cannot be read is an error.
+
 ## Python Interoperability
 
 Zarr metadata (`.zarray`, `.zgroup`, `.zattrs`, `zarr.json`, `.zmetadata`) is

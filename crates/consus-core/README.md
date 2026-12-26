@@ -17,6 +17,8 @@ consus-core = { version = "0.4", default-features = false }
 - `core::traits` — `File`, `Group`, `Dataset`, `Attribute`, `Link`, and
   `Selection` abstractions that format crates implement.
 - `core::error` — the shared error hierarchy and `Result` alias.
+- `decode` — numbers from stored bytes. `decode_exact` converts them to any
+  `NumericElement` without loss, and `encode_elements` is the way back.
 - `types` — canonical definitions (single source of truth) for `Datatype`,
   `ByteOrder`, `StringEncoding`, `CompoundField`, `EnumMember`, `Extent`,
   `Shape`, `ChunkShape`, `Layout`, and `Selection`.
