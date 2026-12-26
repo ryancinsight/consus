@@ -28,6 +28,7 @@
 //! | `deflate_chunked_1d_i32`| chunked v1  | int32   | (8,)      | deflate level 6    |
 //! | `dataset_with_attr`     | contiguous  | int32   | scalar    | attribute "answer" |
 //! | `group_nested_dataset`  | contiguous  | int32   | scalar    | grp/nested_value   |
+//! | `fixed_string_charsets` | attributes  | string  | scalar    | ASCII and UTF-8    |
 
 use core::num::NonZeroUsize;
 use std::io::Write;
@@ -35,7 +36,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
-use consus_core::{ByteOrder as CoreByteOrder, Compression, Datatype, Shape};
+use consus_core::{ByteOrder as CoreByteOrder, Compression, Datatype, Shape, StringEncoding};
 use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps, Hdf5FileBuilder};
 
 /// Global lock that serializes Python subprocess spawns within this binary.
@@ -793,4 +794,24 @@ fn consus_int_attr_dataset_readable_by_h5py() {
         .unwrap();
     let bytes = builder.finish().unwrap();
     verify_with_h5py(bytes, "int_attr_dataset");
+}
+
+/// Consus declares the character set of a fixed-length string where libhdf5
+/// looks for it.
+#[test]
+fn consus_fixed_string_charsets_readable_by_h5py() {
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    for (name, text, encoding) in [
+        ("unit", "m/s", StringEncoding::Ascii),
+        ("place", "Z\u{fc}rich", StringEncoding::Utf8),
+    ] {
+        let datatype = Datatype::FixedString {
+            length: text.len(),
+            encoding,
+        };
+        builder
+            .add_root_attribute(name, &datatype, &Shape::scalar(), text.as_bytes())
+            .unwrap();
+    }
+    verify_with_h5py(builder.finish().unwrap(), "fixed_string_charsets");
 }

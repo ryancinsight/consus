@@ -375,6 +375,12 @@
   `write_array` returns them for a chunk shape that overflows `usize` and for a
   chunk buffer the allocator refuses; a zero chunk extent is
   `ChunkError::ChunkOutOfBounds`.
+- [patch] `consus-hdf5` reads and writes the character set of a fixed-length
+  string in bits 4 to 7 of the class bit field, as the specification and libhdf5
+  do. It used a reserved byte, so UTF-8 strings from h5py were reported as ASCII,
+  and those of Consus declared ASCII to other readers. UTF-8 strings written by
+  0.6.1 and earlier still read as UTF-8. The padding type is not reported yet
+  ([#374](https://github.com/ryancinsight/consus/issues/374)).
 
 ## [consus-raster 0.6.1]
 

@@ -225,6 +225,18 @@ def _verify_int_attr_dataset(f: h5py.File) -> None:
     assert np.allclose(ds[:], expected), f"values mismatch: {ds[:]}"
 
 
+def _verify_fixed_string_charsets(f: h5py.File) -> None:
+    """Verify the character set that each fixed-length string attribute declares."""
+    for name, encoding, text in [("unit", "ascii", "m/s"), ("place", "utf-8", "Zürich")]:
+        kind = f.attrs.get_id(name).get_type()
+        declared = {h5py.h5t.CSET_ASCII: "ascii", h5py.h5t.CSET_UTF8: "utf-8"}[kind.get_cset()]
+        assert declared == encoding, f"{name}: declares {declared}, not {encoding}"
+        assert kind.get_strpad() == h5py.h5t.STR_NULLPAD, f"{name}: padding {kind.get_strpad()}"
+        stored = f.attrs[name]
+        stored = stored.decode(encoding) if isinstance(stored, bytes) else stored
+        assert stored == text, f"{name}: {stored!r}, not {text!r}"
+
+
 # ---------------------------------------------------------------------------
 # Case registry
 # ---------------------------------------------------------------------------
@@ -250,6 +262,7 @@ CASES = {
     "multi_attrs_dataset":     _verify_multi_attrs_dataset,
     "chunked_3d_f64_v4":       _verify_chunked_3d_f64_v4,
     "int_attr_dataset":        _verify_int_attr_dataset,
+    "fixed_string_charsets":   _verify_fixed_string_charsets,
 }
 
 

@@ -130,12 +130,11 @@ pub fn encode_datatype(dt: &Datatype) -> Result<Vec<u8>> {
         Datatype::FixedString { length, encoding } => {
             let mut buf = vec![0u8; 8]; // header only, no additional properties
             buf[0] = 0x13; // class=3 (string), version=1
-            // flags byte 0: padding type = 1 (null-pad)
-            // flags byte 1: charset (0=ASCII, 1=UTF-8)
-            buf[1] = 0x01; // null-pad
-            buf[2] = match encoding {
-                consus_core::StringEncoding::Ascii => 0x00,
-                consus_core::StringEncoding::Utf8 => 0x01,
+            // Bits 0-3: padding type, 1 = null-pad.
+            // Bits 4-7: character set, 0 = ASCII, 1 = UTF-8.
+            buf[1] = match encoding {
+                consus_core::StringEncoding::Ascii => 0x01,
+                consus_core::StringEncoding::Utf8 => 0x11,
             };
             LittleEndian::write_u32(&mut buf[4..8], *length as u32);
             Ok(buf)
