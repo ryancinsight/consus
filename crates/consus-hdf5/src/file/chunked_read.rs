@@ -136,17 +136,28 @@ impl<'a> ChunkedRead<'a> {
         IndexWalk::new(&self.layout, &self.grid, &self.limits, self.ctx)
     }
 
-    /// The dataset as it is without any chunk.
+    /// Bytes of the dataset, which are within the budget.
+    pub(super) fn byte_count(&self) -> usize {
+        self.bytes
+    }
+
+    /// Write the dataset as it is without any chunk over a buffer of zeros.
     ///
     /// The fill value is written only if a chunk is missing.
+    pub(super) fn fill_missing(&self, chunks: &ChunkList, out: &mut [u8]) -> Result<()> {
+        if chunks.complete {
+            return Ok(());
+        }
+        fill_elements(out, self.fill.as_deref(), self.element_size)
+    }
+
+    /// The dataset as it is without any chunk, in a new buffer.
     pub(super) fn output(&self, chunks: &ChunkList) -> Result<Vec<u8>> {
         let mut out = self
             .ctx
             .budget
             .zeroed(self.bytes as u64, "chunked dataset output")?;
-        if !chunks.complete {
-            fill_elements(&mut out, self.fill.as_deref(), self.element_size)?;
-        }
+        self.fill_missing(chunks, &mut out)?;
         Ok(out)
     }
 
@@ -240,13 +251,18 @@ pub(super) fn needs_confirmation(length: usize, buffer: &Vec<u8>) -> bool {
 
 /// Set the length of a buffer whose content the next read replaces.
 pub(super) fn resize(buffer: &mut Vec<u8>, length: usize) -> Result<()> {
+    reserve(buffer, length)?;
+    buffer.resize(length, 0);
+    Ok(())
+}
+
+/// Allocate room for `length` elements in all, or fail without an abort.
+pub(super) fn reserve<T>(buffer: &mut Vec<T>, length: usize) -> Result<()> {
     buffer
         .try_reserve_exact(length.saturating_sub(buffer.len()))
         .map_err(|_| Error::ResourceLimit {
-            what: "chunk read buffer",
+            what: "dataset read buffer",
             requested: length as u64,
             limit: buffer.capacity() as u64,
-        })?;
-    buffer.resize(length, 0);
-    Ok(())
+        })
 }

@@ -20,3 +20,4 @@
 | [0009](0009-parquet-codec-spec.md) | Parquet codec numbers and GZIP framing follow the specification | Accepted |
 | [0010](0010-mat-v5-variable-selection.md) | Select Level-5 variables in the Consus MAT reader | Accepted |
 | [0011](0011-exact-ieee-dataset-admission.md) | Opt-in exact IEEE dataset admission | Accepted |
+| [0012](0012-typed-hdf5-arrays.md) | Typed reads and writes of whole HDF5 datasets | Accepted |

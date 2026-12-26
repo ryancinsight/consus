@@ -225,6 +225,52 @@ def _verify_int_attr_dataset(f: h5py.File) -> None:
     assert np.allclose(ds[:], expected), f"values mismatch: {ds[:]}"
 
 
+def _verify_fixed_string_charsets(f: h5py.File) -> None:
+    """Verify the character set that each fixed-length string attribute declares."""
+    for name, encoding, text in [("unit", "ascii", "m/s"), ("place", "utf-8", "Zürich")]:
+        kind = f.attrs.get_id(name).get_type()
+        declared = {h5py.h5t.CSET_ASCII: "ascii", h5py.h5t.CSET_UTF8: "utf-8"}[kind.get_cset()]
+        assert declared == encoding, f"{name}: declares {declared}, not {encoding}"
+        assert kind.get_strpad() == h5py.h5t.STR_NULLPAD, f"{name}: padding {kind.get_strpad()}"
+        stored = f.attrs[name]
+        stored = stored.decode(encoding) if isinstance(stored, bytes) else stored
+        assert stored == text, f"{name}: {stored!r}, not {text!r}"
+
+
+def _verify_chunked_in_groups(f: h5py.File) -> None:
+    """Verify chunked datasets in groups written by both group writers."""
+    expected = np.arange(24, dtype=np.float32).reshape(4, 6)
+    for path in ("built/values", "listed/values"):
+        ds = f[path]
+        assert ds.chunks == (3, 4), f"{path}: chunks {ds.chunks}"
+        assert ds.dtype == np.dtype("<f4"), f"{path}: dtype {ds.dtype}"
+        assert np.array_equal(ds[:], expected), f"{path}: values {ds[:]}"
+
+
+def _verify_typed_writes(f: h5py.File) -> None:
+    """Verify attributes and arrays that Consus wrote from Rust values."""
+    text = h5py.check_string_dtype(f.attrs.get_id("kind").dtype)
+    assert (text.encoding, text.length) == ("ascii", 5), f"kind: {text}"
+    assert f.attrs["kind"] == b"input", f"kind: {f.attrs['kind']!r}"
+    assert f.attrs["axes"].tolist() == [b"x", b"time"], f"axes: {f.attrs['axes']!r}"
+    assert f.attrs["steps"].dtype == np.dtype("<u8") and f.attrs["steps"] == 2500
+    assert f.attrs["spacing"].dtype == np.dtype("<f4")
+    assert f.attrs["spacing"].tolist() == [0.5, 0.25]
+
+    # MATLAB would show a 2 x 3 x 4 array with element (i, j, k) = 100 i + 10 j + k.
+    volume = f["fields/volume"]
+    i, j, k = np.meshgrid(range(2), range(3), range(4), indexing="ij")
+    assert volume.dtype == np.dtype("<f4"), f"dtype: {volume.dtype}"
+    assert volume.chunks == (2, 3, 2), f"chunks: {volume.chunks}"
+    assert np.array_equal(volume[:].T, 100 * i + 10 * j + k), f"values: {volume[:]}"
+    assert volume.attrs["unit"] == b"Pa", f"unit: {volume.attrs['unit']!r}"
+
+    mask = f["mask"]
+    assert mask.dtype == np.dtype("<u8") and mask[:].tolist() == [1, 7, 24]
+    assert mask.id.get_storage_size() == 24, f"size: {mask.id.get_storage_size()}"
+    assert f["empty"].shape == (0, 3), f"empty: {f['empty'].shape}"
+
+
 # ---------------------------------------------------------------------------
 # Case registry
 # ---------------------------------------------------------------------------
@@ -250,6 +296,9 @@ CASES = {
     "multi_attrs_dataset":     _verify_multi_attrs_dataset,
     "chunked_3d_f64_v4":       _verify_chunked_3d_f64_v4,
     "int_attr_dataset":        _verify_int_attr_dataset,
+    "fixed_string_charsets":   _verify_fixed_string_charsets,
+    "chunked_in_groups":       _verify_chunked_in_groups,
+    "typed_writes":            _verify_typed_writes,
 }
 
 

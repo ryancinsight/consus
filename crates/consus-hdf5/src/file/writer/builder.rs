@@ -5,20 +5,16 @@ use super::attribute_payloads::RootAttributePayloads;
 #[cfg(feature = "alloc")]
 use super::{
     ChildDatasetSpec, ChildGroupSpec, DatasetCreationProps, FileCreationProps, SubGroupBuilder,
-    WriteState, dataset_filter_ids, encode_attribute_in, encode_dataset_layout,
-    encode_dataspace_in, encode_datatype, encode_filter_pipeline, encode_group_info,
-    encode_hard_link, encode_layout, encode_link_info, update_superblock_eof, write_chunked_data,
-    write_chunked_data_with_element_size, write_contiguous_data, write_dataset_header,
+    WriteState, check_message_sizes, encode_attribute_in, encode_datatype, encode_group_info,
+    encode_hard_link, encode_link_info, update_superblock_eof, write_dataset, write_dataset_header,
     write_group_node, write_object_header_v2, write_superblock, write_v1_group_header,
 };
 #[cfg(feature = "alloc")]
 use crate::object_header::message_types;
 #[cfg(feature = "alloc")]
-use crate::property_list::DatasetLayout;
-#[cfg(feature = "alloc")]
 use alloc::{string::String, vec, vec::Vec};
 #[cfg(feature = "alloc")]
-use consus_core::{Datatype, Error, Result, Shape};
+use consus_core::{Datatype, Result, Shape};
 
 // ---------------------------------------------------------------------------
 // High-level file builder
@@ -66,14 +62,14 @@ impl Hdf5FileBuilder {
         }
     }
 
-    /// Add a contiguous dataset to the root group.
+    /// Add a dataset to the root group.
     ///
     /// The dataset is written immediately (data block + object header).
     /// Returns the object header address.
     ///
     /// ## Errors
     ///
-    /// - [`Error::InvalidFormat`] or [`Error::UnsupportedFeature`] if the
+    /// - [`Error::InvalidFormat`](consus_core::Error::InvalidFormat) or [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) if the
     ///   datatype is not encodable.
     pub fn add_dataset(
         &mut self,
@@ -83,28 +79,7 @@ impl Hdf5FileBuilder {
         raw_data: &[u8],
         dcpl: &DatasetCreationProps,
     ) -> Result<u64> {
-        let vlen_ref_size = 4 + self.state.ctx.offset_bytes() + 4;
-        let data_addr = match dcpl.layout {
-            DatasetLayout::Chunked => {
-                if matches!(dt, Datatype::VariableString { .. }) {
-                    write_chunked_data_with_element_size(
-                        &mut self.sink,
-                        &mut self.state,
-                        vlen_ref_size,
-                        shape,
-                        raw_data,
-                        dcpl,
-                    )?
-                } else {
-                    write_chunked_data(&mut self.sink, &mut self.state, dt, shape, raw_data, dcpl)?
-                }
-            }
-            _ => write_contiguous_data(&mut self.sink, &mut self.state, raw_data)?,
-        };
-        let header_addr =
-            write_dataset_header(&mut self.sink, &mut self.state, dt, shape, data_addr, dcpl)?;
-        self.root_links.push((String::from(name), header_addr));
-        Ok(header_addr)
+        self.add_dataset_with_attributes(name, dt, shape, raw_data, dcpl, &[])
     }
 
     /// Add a dataset to the root group, pointing to a predefined data address.
@@ -139,65 +114,15 @@ impl Hdf5FileBuilder {
         dcpl: &DatasetCreationProps,
         attributes: &[(&str, &Datatype, &Shape, &[u8])],
     ) -> Result<u64> {
-        let vlen_ref_size = 4 + self.state.ctx.offset_bytes() + 4;
-        let data_addr = match dcpl.layout {
-            DatasetLayout::Chunked => {
-                if matches!(dt, Datatype::VariableString { .. }) {
-                    write_chunked_data_with_element_size(
-                        &mut self.sink,
-                        &mut self.state,
-                        vlen_ref_size,
-                        shape,
-                        raw_data,
-                        dcpl,
-                    )?
-                } else {
-                    write_chunked_data(&mut self.sink, &mut self.state, dt, shape, raw_data, dcpl)?
-                }
-            }
-            _ => write_contiguous_data(&mut self.sink, &mut self.state, raw_data)?,
-        };
-
-        let dt_bytes = encode_datatype(dt)?;
-        let ctx = self.state.ctx;
-        let ds_bytes = encode_dataspace_in(shape, &ctx)?;
-        let filter_ids = dataset_filter_ids(dcpl);
-        let element_size = if matches!(dt, Datatype::VariableString { .. }) {
-            Some(vlen_ref_size)
-        } else {
-            dt.element_size()
-        };
-        let layout_bytes = match dcpl.layout {
-            DatasetLayout::Chunked => {
-                let element_size = element_size.ok_or_else(|| Error::UnsupportedFeature {
-                    feature: String::from("chunked write requires fixed-size element datatype"),
-                })?;
-                encode_dataset_layout(data_addr, dcpl, &ctx, shape, element_size)?
-            }
-            _ => encode_layout(data_addr, dcpl, &ctx)?,
-        };
-
-        let mut msgs: Vec<(u16, Vec<u8>)> = vec![
-            (message_types::DATATYPE, dt_bytes),
-            (message_types::DATASPACE, ds_bytes),
-            (message_types::DATA_LAYOUT, layout_bytes),
-        ];
-
-        if !filter_ids.is_empty() {
-            msgs.push((
-                message_types::FILTER_PIPELINE,
-                encode_filter_pipeline(&filter_ids, &dcpl.compression, element_size.unwrap_or(1))?,
-            ));
-        }
-
-        for (attr_name, attr_dt, attr_shape, attr_data) in attributes {
-            let attr_bytes = encode_attribute_in(attr_name, attr_dt, attr_shape, attr_data, &ctx)?;
-            msgs.push((message_types::ATTRIBUTE, attr_bytes));
-        }
-
-        let msg_refs: Vec<(u16, &[u8])> = msgs.iter().map(|(t, d)| (*t, d.as_slice())).collect();
-        let header_addr = write_object_header_v2(&mut self.sink, &mut self.state, &msg_refs)?;
-
+        let header_addr = write_dataset(
+            &mut self.sink,
+            &mut self.state,
+            dt,
+            shape,
+            raw_data,
+            dcpl,
+            attributes,
+        )?;
         self.root_links.push((String::from(name), header_addr));
         Ok(header_addr)
     }
@@ -216,7 +141,7 @@ impl Hdf5FileBuilder {
     ///
     /// ## Errors
     ///
-    /// - [`Error::InvalidFormat`] or [`Error::UnsupportedFeature`] if the
+    /// - [`Error::InvalidFormat`](consus_core::Error::InvalidFormat) or [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) if the
     ///   datatype cannot be encoded.
     pub fn add_named_datatype(&mut self, name: &str, datatype: &Datatype) -> Result<u64> {
         let dt_bytes = encode_datatype(datatype)?;
@@ -246,8 +171,10 @@ impl Hdf5FileBuilder {
     ///
     /// ## Errors
     ///
-    /// - [`Error::InvalidFormat`] or [`Error::UnsupportedFeature`] if the
+    /// - [`Error::InvalidFormat`](consus_core::Error::InvalidFormat) or [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) if the
     ///   datatype is not encodable.
+    /// - [`Error::CapacityExceeded`](consus_core::Error::CapacityExceeded) if it
+    ///   has more than 65,535 bytes. The file can be finished without it.
     pub fn add_root_attribute(
         &mut self,
         name: &str,
@@ -256,6 +183,7 @@ impl Hdf5FileBuilder {
         raw_data: &[u8],
     ) -> Result<()> {
         let bytes = encode_attribute_in(name, dt, shape, raw_data, &self.state.ctx)?;
+        check_message_sizes([(message_types::ATTRIBUTE, bytes.as_slice())])?;
         self.root_attributes.push(bytes);
         Ok(())
     }
@@ -304,7 +232,7 @@ impl Hdf5FileBuilder {
     /// ## Write model
     ///
     /// For each child in `children`:
-    /// 1. Data bytes are written as a contiguous block.
+    /// 1. Data bytes are written, as a contiguous block or in chunks.
     /// 2. A dataset object header is written with Datatype + Dataspace + Layout
     ///    messages and optional attribute messages.
     ///
@@ -317,7 +245,6 @@ impl Hdf5FileBuilder {
     /// ## Errors
     ///
     /// Returns an error if any datatype or layout cannot be encoded.
-    /// `ChildDatasetSpec::dcpl` must specify `DatasetLayout::Contiguous`.
     pub fn add_group_with_attributes(
         &mut self,
         group_name: &str,

@@ -5,8 +5,8 @@
 //! toolchain on Windows, so `cargo fuzz build` runs only in CI. This test
 //! exercises the exact calls that target makes — including the
 //! `list_root_group` / `dataset_at` / `attributes_at` /
-//! `read_chunked_dataset_all_bytes` chain reached only after a successful
-//! `open` — so a rename or signature change in the fuzzed surface breaks the
+//! `read_chunked_dataset_all_bytes` / `read_array_at` chain reached only after a
+//! successful `open` — so a rename or signature change in the fuzzed surface breaks the
 //! ordinary gate rather than the weekly fuzz job.
 //!
 //! Adversarial *behaviour* is covered by `adversarial_input.rs`; this file
@@ -35,5 +35,6 @@ fn hdf5_parser_fuzz_surface_is_callable() {
         let _ = file.dataset_at(*addr);
         let _ = file.attributes_at(*addr);
         let _ = file.read_chunked_dataset_all_bytes(*addr);
+        let _ = file.read_array_at::<f64>(*addr);
     }
 }

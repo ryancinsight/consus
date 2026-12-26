@@ -143,6 +143,15 @@ jobs:
       - name: Normalize lock onto current provider heads
         shell: bash
         run: cargo metadata --format-version 1 --all-features > /dev/null
+      # The interoperability tests skip without h5py and scipy, so these come
+      # first and the variable turns a skip into a failure (#276). One OS is
+      # enough, since the bytes of a file do not depend on it.
+      - name: Install the reference packages of the interoperability tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install numpy h5py scipy
+          echo "CONSUS_REQUIRE_INTEROP=1" >> "$GITHUB_ENV"
       # One workspace-level invocation replaces the former one-job-per-crate
       # matrix (16 Test jobs per OS): every crate's tests still run, in one
       # build. nextest does not execute doctests, so they run as their own

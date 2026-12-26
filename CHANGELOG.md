@@ -103,7 +103,7 @@
   ([#339](https://github.com/ryancinsight/consus/issues/339)).
 - [minor] `consus-hdf5`: `Hdf5File::open_with_budget` and
   `AsyncHdf5File::open_with_budget` set the limits on what the metadata of a file
-  may take. In the Python binding, `Hdf5File.open_path` has the argument
+  and a chunked dataset may take. In the Python binding, `Hdf5File.open_path` has the argument
   `max_alloc_bytes`.
 - [minor] `consus-hdf5`: `encode_dataspace_in` and `encode_attribute_in` encode for
   the length size of a file. `encode_dataspace` and `encode_attribute` stay for
@@ -165,6 +165,38 @@
   budget.max_alloc_bytes)`, and is `#[must_use]`; the three framings no longer
   implement it. `flate2_decompress::<ZlibFraming>` under a caller budget now
   admits a declaration above it, as the gzip and raw framings already did.
+- [minor] `consus-hdf5`: `Hdf5File::find_path` gives the address of an object that
+  may be absent, or `None`. It is `open_path` with `None` for `NotFound`, so a
+  group that cannot be read is still an error.
+- [minor] `consus-core`: `decode_exact` converts stored integers, floats, booleans
+  and enumerations to any `NumericElement`, which is an integer of 8 to 64 bits,
+  `f32` or `f64`. A value that the type does not hold is an error that names it
+  and its position. `decode_to_u64` wraps a negative integer and `decode_to_f64`
+  rounds a large one, and both stay as they are. `NumericElement::DATATYPE` is the
+  datatype that stores a type, `encode_elements` gives its bytes, and
+  `decode_in_place` reads them into a slice without a second buffer.
+- [minor] `consus-hdf5`: `Hdf5File::read_array` reads a whole dataset as numbers of
+  the type that the caller names, with the conversion of
+  `consus_core::decode_exact`, and `find_array` one that may be absent.
+  `Hdf5Array::dims` gives its dimensions for a row-major array, or for the
+  column-major one that MATLAB, Fortran, and Julia store with its dimensions
+  reversed. Numbers that take only some of the bits of an element, and floats that
+  are not IEEE 754, are `UnsupportedFeature`. A volume of 256^3 doubles takes
+  131 MiB and 61 ms, where the raw read and a decode take 258 MiB and 104 ms. In
+  chunks of 64^3 it takes 133 MiB and 60 ms, not 260 MiB and 126 ms.
+- [minor] `consus-hdf5` writes chunked datasets in groups too. `SubGroupBuilder`
+  and `add_group_with_children` returned `InvalidFormat` for them.
+- [minor] `consus-hdf5`: `file::writer::ArraySpec` and `AttributeSpec` describe a
+  dataset and an attribute in Rust values, and `add_array` and
+  `add_root_attributes` write them. The datatype comes from the values. Text is an
+  ASCII string of fixed length, or a UTF-8 one if it has to be. The dimensions of a
+  column-major array are stored reversed. `add_array` checks that the dimensions
+  have as many elements as there are values. `AttributeSpec::parts` is the form
+  that the other writers take, and `encode_fixed_strings` encodes a dataset of
+  text.
+- [minor] `consus-hdf5`: `datatype::charset_from_flags` and `datatype::map_string`
+  are deprecated. The place of the character set depends on the kind of string,
+  which they do not take into account, and nothing uses them.
 
 ### Fixed
 
@@ -377,6 +409,48 @@
   `write_array` returns them for a chunk shape that overflows `usize` and for a
   chunk buffer the allocator refuses; a zero chunk extent is
   `ChunkError::ChunkOutOfBounds`.
+- [patch] `consus-hdf5` reads and writes the character set of a fixed-length
+  string in bits 4 to 7 of the class bit field, as the specification and libhdf5
+  do. It used a reserved byte, so UTF-8 strings from h5py were reported as ASCII,
+  and those of Consus declared ASCII to other readers. UTF-8 strings written by
+  0.6.1 and earlier still read as UTF-8. The padding type is not reported yet
+  ([#374](https://github.com/ryancinsight/consus/issues/374)).
+- [patch] `consus-hdf5` follows the soft links of a version 1 group, which is the
+  format that h5py and MATLAB write by default. `open_path` had `NotFound` for
+  such a link, and the listing of the group left it out. `open_path` also said
+  that nothing was there if a version 1 group or the link
+  information of a version 2 group was damaged. It returns the error now. The
+  listing of an empty version 2 root group is empty, where it was an error.
+  `consus-netcdf` and `consus-mat` leave out soft and external links, which failed
+  the read of a file with version 2 groups. `.` in a path or a link is the group
+  itself. A lookup follows at most 40 links in all, so a small file of links that
+  name each other twice cannot take forever.
+- [patch] `consus-hdf5`: `read_dataset_raw` reads a contiguous dataset of any size
+  if the file has all its bytes. More than 64 MiB or 16 Mi elements were
+  `ResourceLimit`, also through `consus-nwb` and `consus-hdmf`.
+  The limits stay for a dataset that the file is too short for, and for a chunked
+  one, whose bytes in the file can expand. `open_with_budget` changes them. A
+  contiguous dataset of variable-length sequences is `UnsupportedFeature` unless the
+  caller gives the size of an element. It was read as empty.
+- [patch] `consus-netcdf`, `consus-python`, and the embedded Parquet reader of
+  `consus` read contiguous data through `read_dataset_raw`. They allocated what the
+  shape stated, so a file of a few hundred bytes could end the process.
+- [patch] `consus-hdf5` refuses an object header message of more than 65,535 bytes,
+  such as an attribute with a large value, with `CapacityExceeded`. The builder
+  returns it when the attribute or its dataset is added, and can go on without it. Its size wrapped, and the file had an object
+  that no reader could open
+  ([#368](https://github.com/ryancinsight/consus/issues/368)).
+- [patch] `consus-hdf5` writes the size of the data in the layout of a contiguous
+  dataset. It was 0, so `H5Dget_storage_size` and `h5dump -p` said that a dataset
+  had no storage
+  ([#346](https://github.com/ryancinsight/consus/issues/346)).
+- [patch] `consus-hdmf`, `consus-nwb`, and `consus-netcdf` declare text as UTF-8 if
+  it is not ASCII, where they declared ASCII always. The namespace text of
+  `consus-nwb` and the attributes of embedded Parquet data in `consus` are ASCII if
+  they can be, where they were UTF-8 always. Text with a null character is
+  `InvalidFormat`, since readers would cut it there. HDMF text columns and booleans
+  still have other datatypes than those of hdmf
+  ([#325](https://github.com/ryancinsight/consus/issues/325)).
 
 ## [consus-raster 0.6.1]
 

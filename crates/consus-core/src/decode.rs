@@ -24,6 +24,8 @@
 //! - `Integer { bits ∈ {8, 16, 32, 64} }` → `f64` (signed/unsigned per
 //!   datatype; `u64` values above `2^53` lose precision by construction).
 //! - `Boolean` → `f64` (0.0 / 1.0).
+//! - Any of these → any [`NumericElement`], with an error where a value would
+//!   change ([`decode_exact`]).
 //!
 //! Unsupported or variable-length datatypes fail closed with
 //! [`Error::UnsupportedFeature`] / [`Error::InvalidFormat`]; a buffer whose
@@ -41,6 +43,8 @@ use super::types::datatype::ByteOrder;
 use super::types::datatype::Datatype;
 
 mod endian;
+#[cfg(feature = "alloc")]
+mod numeric;
 
 pub use endian::{
     EndianScalar, decode_each, read_int_width, read_integer, read_length, read_offset,
@@ -51,6 +55,8 @@ pub use endian::{
 pub use endian::{decode_extend, extend_encoded};
 #[cfg(feature = "std")]
 pub use endian::{read_extend, read_from, write_to};
+#[cfg(feature = "alloc")]
+pub use numeric::{NumericElement, decode_exact, decode_in_place, encode_elements};
 
 /// Decodes every `T` in `bytes` in `byte_order`, mapping each through `map`.
 ///
@@ -91,7 +97,8 @@ macro_rules! decode_integer_bytes_as {
 /// Decode a raw buffer of fixed-size numeric elements into `Vec<f64>`.
 ///
 /// Supports `Float { 32, 64 }` (32-bit widened exactly), `Integer
-/// { 8, 16, 32, 64 }` signed or unsigned, and `Boolean`.
+/// { 8, 16, 32, 64 }` signed or unsigned, and `Boolean`. An integer above `2^53`
+/// may be rounded, which [`decode_exact`] rejects.
 ///
 /// # Errors
 ///
@@ -208,7 +215,8 @@ pub fn decode_bytes_to_f64(
 /// Decode a raw buffer of fixed-size integer elements into `Vec<u64>`.
 ///
 /// Signed integers are widened with Rust's `as u64` cast, preserving the input
-/// bit pattern modulo two's-complement sign extension.
+/// bit pattern modulo two's-complement sign extension. A negative integer becomes
+/// a large one, which [`decode_exact`] rejects.
 ///
 /// # Errors
 ///

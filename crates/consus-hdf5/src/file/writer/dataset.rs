@@ -2,9 +2,9 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, dataset_filter_ids, encode_dataset_layout,
-    encode_dataspace_in, encode_datatype, encode_filter_pipeline, encode_layout,
-    write_object_header_v2,
+    DatasetCreationProps, WriteState, check_message_sizes, dataset_filter_ids, encode_attribute_in,
+    encode_contiguous, encode_dataset_layout, encode_dataspace_in, encode_datatype,
+    encode_filter_pipeline, encode_layout, write_chunked_data, write_object_header_v2,
 };
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
@@ -53,6 +53,16 @@ pub fn write_dataset_header<W: WriteAt>(
                     })?;
             encode_dataset_layout(data_address, props, &state.ctx, shape, element_size)?
         }
+        DatasetLayout::Contiguous => {
+            let size = shape
+                .current_dims()
+                .iter()
+                .try_fold(datatype.element_size().unwrap_or(0), |size, &extent| {
+                    size.checked_mul(extent)
+                })
+                .ok_or(Error::Overflow)?;
+            encode_contiguous(data_address, size as u64, &state.ctx)
+        }
         _ => encode_layout(data_address, props, &state.ctx)?,
     };
 
@@ -79,6 +89,70 @@ pub fn write_dataset_header<W: WriteAt>(
 
     let msg_refs: Vec<(u16, &[u8])> = messages.iter().map(|(t, d)| (*t, d.as_slice())).collect();
     write_object_header_v2(sink, state, &msg_refs)
+}
+
+// ---------------------------------------------------------------------------
+// Dataset with its data
+// ---------------------------------------------------------------------------
+
+/// Write the data of a dataset, and then its object header with `attributes`.
+///
+/// Each attribute is `(name, datatype, shape, raw_data)`. Returns the address of
+/// the object header.
+#[cfg(feature = "alloc")]
+pub(crate) fn write_dataset<W: WriteAt>(
+    sink: &mut W,
+    state: &mut WriteState,
+    datatype: &Datatype,
+    shape: &Shape,
+    raw_data: &[u8],
+    props: &DatasetCreationProps,
+    attributes: &[(&str, &Datatype, &Shape, &[u8])],
+) -> Result<u64> {
+    let ctx = state.ctx;
+    let element_size = datatype.element_size();
+    let mut messages: Vec<(u16, Vec<u8>)> = vec![
+        (message_types::DATATYPE, encode_datatype(datatype)?),
+        (message_types::DATASPACE, encode_dataspace_in(shape, &ctx)?),
+    ];
+    let filter_ids = dataset_filter_ids(props);
+    if !filter_ids.is_empty() {
+        messages.push((
+            message_types::FILTER_PIPELINE,
+            encode_filter_pipeline(&filter_ids, &props.compression, element_size.unwrap_or(1))?,
+        ));
+    }
+    for (name, datatype, shape, raw_data) in attributes {
+        messages.push((
+            message_types::ATTRIBUTE,
+            encode_attribute_in(name, datatype, shape, raw_data, &ctx)?,
+        ));
+    }
+
+    // Nothing is written for a dataset that no object header can describe.
+    check_message_sizes(messages.iter().map(|(kind, data)| (*kind, data.as_slice())))?;
+
+    let layout_bytes = if props.layout == DatasetLayout::Chunked {
+        let element_size = element_size.ok_or_else(|| Error::UnsupportedFeature {
+            feature: String::from("chunked write requires fixed-size element datatype"),
+        })?;
+        let index_addr = write_chunked_data(sink, state, element_size, shape, raw_data, props)?;
+        encode_dataset_layout(index_addr, props, &ctx, shape, element_size)?
+    } else {
+        let data_addr = write_contiguous_data(sink, state, raw_data)?;
+        if props.layout == DatasetLayout::Contiguous {
+            encode_contiguous(data_addr, raw_data.len() as u64, &ctx)
+        } else {
+            encode_layout(data_addr, props, &ctx)?
+        }
+    };
+    messages.insert(2, (message_types::DATA_LAYOUT, layout_bytes));
+
+    let messages: Vec<(u16, &[u8])> = messages
+        .iter()
+        .map(|(kind, data)| (*kind, data.as_slice()))
+        .collect();
+    write_object_header_v2(sink, state, &messages)
 }
 
 // ---------------------------------------------------------------------------

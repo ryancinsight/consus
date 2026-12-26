@@ -87,10 +87,15 @@ pub(crate) fn parse_floating_point(
 ///
 /// ### Class Bit Fields
 ///
-/// | Byte | Bits | Meaning                                           |
-/// |------|------|---------------------------------------------------|
+/// | Byte | Bits | Meaning                                                  |
+/// |------|------|----------------------------------------------------------|
 /// | 0    | 0-3  | Padding: 0 = null-terminate, 1 = null-pad, 2 = space-pad |
-/// | 1    | 0-3  | Character set: 0 = ASCII, 1 = UTF-8              |
+/// | 0    | 4-7  | Character set: 0 = ASCII, 1 = UTF-8                      |
+/// | 1-2  | all  | Reserved, zero                                           |
+///
+/// `consus-hdf5` 0.6.1 and earlier wrote the character set of UTF-8 strings to
+/// byte 1, where a variable-length string has it. Such a file still reads as
+/// UTF-8.
 ///
 /// ### Properties
 ///
@@ -101,7 +106,10 @@ pub(crate) fn parse_floating_point(
 /// `FixedString` with `length = 0` should be interpreted accordingly by
 /// the caller.
 pub(crate) fn parse_string(size: usize, flags: [u8; 3]) -> Result<(Datatype, usize)> {
-    let charset = flags[1] & 0x0F;
+    let charset = match flags[0] >> 4 {
+        0 => u8::from(flags[1] == 1),
+        charset => charset,
+    };
     let encoding = charset_to_encoding(charset)?;
     Ok((
         Datatype::FixedString {

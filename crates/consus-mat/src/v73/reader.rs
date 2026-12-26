@@ -10,7 +10,7 @@ mod imp {
         MatStructArray,
     };
     use alloc::{format, string::String, vec, vec::Vec};
-    use consus_core::{AttributeValue, Datatype, NodeType, ParseBudget};
+    use consus_core::{AttributeValue, Datatype, LinkType, NodeType, ParseBudget};
     use consus_hdf5::dataset::{Hdf5Dataset, StorageLayout};
     use consus_hdf5::file::Hdf5File;
     use consus_io::{ReadAt, SliceReader};
@@ -59,8 +59,8 @@ mod imp {
         walk.list_links(root.len())?;
         let mut vars = Vec::new();
         for entry in root {
-            let (name, addr, _) = entry;
-            if name.starts_with("#") || name == "refs" {
+            let (name, addr, link_type) = entry;
+            if name.starts_with("#") || name == "refs" || link_type != LinkType::Hard {
                 continue;
             }
             let array = load_variable(file, addr, &mut walk)?;
@@ -188,40 +188,15 @@ mod imp {
             }
         }
     }
-    /// Read the `numel` elements of a dataset.
+    /// Read the elements of a dataset.
     fn raw_bytes<R: ReadAt + Sync>(
         file: &Hdf5File<R>,
         ds: &Hdf5Dataset,
-        numel: usize,
     ) -> Result<Vec<u8>, MatError> {
         match ds.layout {
-            StorageLayout::Contiguous => {
-                let n = numel
-                    .checked_mul(ds.datatype.element_size().unwrap_or(0))
-                    .ok_or(consus_core::Error::Overflow)?;
-                let da = ds.data_address.ok_or_else(|| {
-                    MatError::InvalidFormat(String::from(
-                        "v7.3: contiguous dataset has no data address",
-                    ))
-                })?;
-                if da == consus_hdf5::constants::UNDEFINED_ADDRESS {
-                    // Never written, so without storage: the fill value.
-                    return file.read_dataset_raw(ds, None).map_err(MatError::from);
-                }
-                // The last byte must exist before `n` sizes the buffer.
-                if let Some(last) = n.checked_sub(1) {
-                    let last = u64::try_from(last).map_err(|_| consus_core::Error::Overflow)?;
-                    file.read_contiguous_dataset_bytes(da, last, &mut [0])
-                        .map_err(MatError::from)?;
-                }
-                let mut buf = vec![0u8; n];
-                file.read_contiguous_dataset_bytes(da, 0, &mut buf)
-                    .map_err(MatError::from)?;
-                Ok(buf)
+            StorageLayout::Contiguous | StorageLayout::Chunked => {
+                file.read_dataset_raw(ds, None).map_err(MatError::from)
             }
-            StorageLayout::Chunked => file
-                .read_chunked_dataset_all_bytes(ds.object_header_address)
-                .map_err(MatError::from),
             StorageLayout::Compact => Err(MatError::UnsupportedFeature(String::from(
                 "v7.3 compact layout",
             ))),
@@ -296,15 +271,17 @@ mod imp {
             )));
         }
         let shape: Vec<usize> = ds.shape.current_dims().into_iter().rev().collect();
-        let numel = checked_numel(&shape)?;
+        // The HDF5 reader multiplies in the other order, so a dimension of 0 can hide
+        // an overflow from it that the array has.
+        checked_numel(&shape)?;
         match class {
             "logical" => {
-                let raw = raw_bytes(file, &ds, numel)?;
+                let raw = raw_bytes(file, &ds)?;
                 let data: Vec<bool> = raw.iter().map(|&b| b != 0).collect();
                 Ok(MatArray::Logical(MatLogicalArray::new(shape, data)?))
             }
             "char" => {
-                let raw = raw_bytes(file, &ds, numel)?;
+                let raw = raw_bytes(file, &ds)?;
                 let budget = &file.context().budget;
                 let array = decode_char_data(&raw, &ds.datatype, shape, budget)?;
                 Ok(MatArray::Char(array))
@@ -337,7 +314,7 @@ mod imp {
                                     "v7.3: complex field lies outside its element",
                                 )));
                             }
-                            let raw = raw_bytes(file, &ds, numel)?;
+                            let raw = raw_bytes(file, &ds)?;
                             let mut rd = Vec::new();
                             let mut id = Vec::new();
                             for e in raw.chunks_exact(sz) {
@@ -346,10 +323,10 @@ mod imp {
                             }
                             (rd, Some(id))
                         } else {
-                            (raw_bytes(file, &ds, numel)?, None)
+                            (raw_bytes(file, &ds)?, None)
                         }
                     }
-                    _ => (raw_bytes(file, &ds, numel)?, None),
+                    _ => (raw_bytes(file, &ds)?, None),
                 };
                 Ok(MatArray::Numeric(MatNumericArray {
                     class: nc,
@@ -376,8 +353,10 @@ mod imp {
                 "v7.3 sparse datasets are not supported",
             )));
         }
-        let children = file.list_group_at(addr).map_err(MatError::from)?;
+        let mut children = file.list_group_at(addr).map_err(MatError::from)?;
         walk.list_links(children.len())?;
+        // MATLAB writes hard links only. Another link has no object here.
+        children.retain(|(_, _, link_type)| *link_type == LinkType::Hard);
         if class == "struct" {
             // Preserve struct array shape from the MATLAB_dims attribute.
             // For a non-scalar struct array, MATLAB_dims encodes [M, N, ...].

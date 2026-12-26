@@ -44,6 +44,9 @@ use consus_core::{Error, Result, Shape};
 /// | 2 | 1 | Dimensionality (rank + 1) |
 /// | 3 | S | B-tree v1 address |
 /// | 3+S | 4×(rank+1) | Chunk dimension sizes |
+///
+/// The data size of a contiguous layout depends on the shape and datatype, which
+/// this function does not have, so it is 0. The builders write the size.
 #[cfg(feature = "alloc")]
 pub fn encode_layout(
     data_address: u64,
@@ -51,6 +54,18 @@ pub fn encode_layout(
     ctx: &ParseContext,
 ) -> Result<Vec<u8>> {
     encode_layout_with_chunk_index(data_address, props, ctx, None, None)
+}
+
+/// Encode the data layout message of a contiguous dataset of `size` bytes.
+#[cfg(feature = "alloc")]
+pub(crate) fn encode_contiguous(data_address: u64, size: u64, ctx: &ParseContext) -> Vec<u8> {
+    let offset_size = ctx.offset_bytes();
+    let mut buf = vec![0u8; 2 + offset_size + ctx.length_bytes()];
+    buf[0] = 3; // version 3
+    buf[1] = 1; // contiguous
+    write_offset(&mut buf[2..], offset_size, data_address);
+    write_offset(&mut buf[2 + offset_size..], ctx.length_bytes(), size);
+    buf
 }
 
 /// Encode a data layout message for a dataset with fixed dimensions.
@@ -106,16 +121,7 @@ fn encode_with_index(
     let s = ctx.offset_bytes();
 
     match props.layout {
-        DatasetLayout::Contiguous => {
-            let l = ctx.length_bytes();
-            let total = 2 + s + l;
-            let mut buf = vec![0u8; total];
-            buf[0] = 3; // version 3
-            buf[1] = 1; // contiguous
-            write_offset(&mut buf[2..], s, data_address);
-            // Data size = 0 placeholder (computed from shape × element_size at write time)
-            Ok(buf)
-        }
+        DatasetLayout::Contiguous => Ok(encode_contiguous(data_address, 0, ctx)),
         DatasetLayout::Compact => {
             let mut buf = vec![0u8; 4];
             buf[0] = 3; // version 3

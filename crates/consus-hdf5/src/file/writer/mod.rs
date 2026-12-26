@@ -45,7 +45,11 @@ mod links;
 mod state;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "alloc")]
+mod typed;
 
+#[cfg(feature = "alloc")]
+use attributes::check_message_sizes;
 #[cfg(feature = "alloc")]
 pub(crate) use attributes::write_group_node;
 #[cfg(feature = "alloc")]
@@ -57,12 +61,14 @@ pub use builder_specs::{ChildDatasetSpec, ChildGroupSpec};
 #[cfg(feature = "alloc")]
 pub use builder_subgroup::SubGroupBuilder;
 #[cfg(feature = "alloc")]
-pub(crate) use chunk_data::{write_chunked_data, write_chunked_data_with_element_size};
+pub(crate) use chunk_data::write_chunked_data;
 #[cfg(feature = "alloc")]
 pub(crate) use chunk_index::{
     WrittenIndex, fixed_array_length, write_chunk_btree_v1, write_chunk_btree_v2,
     write_chunk_farray,
 };
+#[cfg(feature = "alloc")]
+pub(crate) use dataset::write_dataset;
 #[cfg(feature = "alloc")]
 pub use dataset::{write_contiguous_data, write_dataset_header};
 #[cfg(feature = "alloc")]
@@ -76,7 +82,7 @@ pub(crate) use group::{encode_group_info, encode_link_info};
 #[cfg(feature = "alloc")]
 pub use group::{write_group_header, write_local_heap, write_v1_group_header};
 #[cfg(feature = "alloc")]
-pub(crate) use layout::encode_dataset_layout;
+pub(crate) use layout::{encode_contiguous, encode_dataset_layout};
 #[cfg(feature = "alloc")]
 pub use layout::{encode_layout, encode_layout_with_chunk_index};
 #[cfg(feature = "alloc")]
@@ -89,3 +95,5 @@ pub(crate) use state::{chunk_size_encoding, write_chunk_size, write_offset, writ
 // Re-export property list types so consumers can import them via this module.
 #[cfg(feature = "alloc")]
 pub use crate::property_list::{DatasetCreationProps, FileCreationProps};
+#[cfg(feature = "alloc")]
+pub use typed::{ArraySpec, AttributeSpec, encode_fixed_strings};

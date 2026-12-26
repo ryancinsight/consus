@@ -73,19 +73,30 @@ fn parse_fixed_string_ascii() {
     }
 }
 
+/// h5py and this crate write the first row, padded with NUL, and C programs the
+/// second, terminated by NUL. Version 0.6.1 of this crate wrote the third.
 #[test]
 fn parse_fixed_string_utf8() {
-    // charset = 1 (UTF-8)
-    let hdr = dt_header(STRING, 1, [0x00, 0x01, 0], 32);
-    let msg = hdr.to_vec();
-    let dt = parse_datatype(&msg, &ParseBudget::DEFAULT).unwrap();
-    match dt {
-        Datatype::FixedString { length, encoding } => {
-            assert_eq!(length, 32);
-            assert_eq!(encoding, StringEncoding::Utf8);
-        }
-        other => panic!("expected FixedString, got: {other:?}"),
+    for flags in [[0x11, 0, 0], [0x10, 0, 0], [0x01, 0x01, 0]] {
+        let msg = dt_header(STRING, 1, flags, 32).to_vec();
+        assert_eq!(
+            parse_datatype(&msg, &ParseBudget::DEFAULT).unwrap(),
+            Datatype::FixedString {
+                length: 32,
+                encoding: StringEncoding::Utf8,
+            },
+            "{flags:x?}"
+        );
     }
+}
+
+#[test]
+fn a_fixed_string_of_an_unknown_character_set_is_refused() {
+    let msg = dt_header(STRING, 1, [0x20, 0, 0], 32).to_vec();
+    assert!(matches!(
+        parse_datatype(&msg, &ParseBudget::DEFAULT),
+        Err(Error::UnsupportedFeature { .. })
+    ));
 }
 
 // -- Class 4: Bitfield ---------------------------------------------------

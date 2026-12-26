@@ -3,7 +3,7 @@
 use super::{Hdf5File, checked_dataset_byte_count, reader};
 #[cfg(feature = "alloc")]
 use super::{
-    chunk_index::ChunkRecord,
+    chunk_index::{ChunkList, ChunkRecord},
     chunked_read::{ChunkedRead, fill_elements, needs_confirmation, resize},
 };
 use crate::attribute::Hdf5Attribute;
@@ -19,7 +19,7 @@ use crate::object_header::{ObjectHeader, shared::DATASET_MESSAGES};
 use alloc::string::String;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
-use consus_core::{Datatype, Error, Result};
+use consus_core::{Error, Result};
 use consus_io::ReadAt;
 
 impl<R: ReadAt + Sync> Hdf5File<R> {
@@ -75,30 +75,48 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         let registry = consus_compression::DefaultCodecRegistry::new();
         let plan = ChunkedRead::new(&header, &self.ctx, variable_element_size, &registry)?;
 
-        let mut buffers = ChunkBuffers::default();
+        let chunks = self.chunk_list(&plan)?;
+        let mut out = plan.output(&chunks)?;
+        self.read_chunks(&plan, &chunks, &mut out)?;
+        Ok(out)
+    }
+
+    /// Walk the index of a chunked dataset.
+    #[cfg(feature = "alloc")]
+    pub(super) fn chunk_list(&self, plan: &ChunkedRead<'_>) -> Result<ChunkList> {
+        let mut block_data = Vec::new();
         let mut index = plan.index()?;
         while let Some(block) = index.next_block()? {
-            read_confirmed(&self.source, block.address, block.length, &mut buffers.data)?;
-            index.accept(&block, &buffers.data)?;
+            read_confirmed(&self.source, block.address, block.length, &mut block_data)?;
+            index.accept(&block, &block_data)?;
         }
-        let chunks = index.finish();
+        Ok(index.finish())
+    }
 
-        let mut out = plan.output(&chunks)?;
+    /// Read every chunk into `out`, which is the whole dataset and has the value of
+    /// the missing ones.
+    #[cfg(feature = "alloc")]
+    pub(super) fn read_chunks(
+        &self,
+        plan: &ChunkedRead<'_>,
+        chunks: &ChunkList,
+        out: &mut [u8],
+    ) -> Result<()> {
         #[cfg(feature = "parallel-io")]
         if plan.is_filtered() {
-            self.read_chunks_in_parallel(&plan, &chunks.records, &mut out)?;
-            return Ok(out);
+            return self.read_chunks_in_parallel(plan, &chunks.records, out);
         }
         // Only one chunk is in memory at a time.
+        let mut buffers = ChunkBuffers::default();
         for chunk in &chunks.records {
-            if let Some(target) = plan.direct(chunk, &mut out)? {
+            if let Some(target) = plan.direct(chunk, out)? {
                 self.source.read_at(chunk.address, target)?;
             } else {
-                self.read_chunk(&plan, chunk, &mut buffers)?;
-                plan.copy(chunk, &buffers.data, &mut out)?;
+                self.read_chunk(plan, chunk, &mut buffers)?;
+                plan.copy(chunk, &buffers.data, out)?;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Read and decode one chunk into `buffers.data`.
@@ -165,8 +183,13 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// ## Errors
     ///
     /// - [`Error::InvalidFormat`] — contiguous dataset has no data address.
-    /// - [`Error::UnsupportedFeature`] — compact or virtual layout, or raw data
-    ///   in external files.
+    /// - [`Error::UnsupportedFeature`] — compact or virtual layout, raw data in
+    ///   external files, or a variable-length element type without
+    ///   `variable_element_size`.
+    /// - [`Error::ResourceLimit`] — more bytes or elements than the
+    ///   [budget](Self::open_with_budget) allows. A contiguous dataset may have
+    ///   any size if the file has all its bytes. A chunked dataset may not, since
+    ///   a few stored bytes can expand to many.
     /// - Propagates HDF5 I/O and chunk-index errors.
     #[cfg(feature = "alloc")]
     pub fn read_dataset_raw(
@@ -179,27 +202,24 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         }
         match dataset.layout {
             StorageLayout::Contiguous => {
-                let element_size = match &dataset.datatype {
-                    Datatype::VariableString { .. } => {
-                        variable_element_size.ok_or_else(|| Error::UnsupportedFeature {
-                            feature: String::from(
-                                "variable-length contiguous dataset read needs an element size",
-                            ),
-                        })?
-                    }
-                    other => other.element_size().unwrap_or(0),
-                };
-                let n_bytes = checked_dataset_byte_count(&self.ctx, &dataset.shape, element_size)?;
+                let element_size = dataset
+                    .datatype
+                    .element_size()
+                    .or(variable_element_size)
+                    .ok_or_else(|| Error::UnsupportedFeature {
+                        feature: String::from(
+                            "variable-length contiguous dataset read needs an element size",
+                        ),
+                    })?;
+                let n_bytes = self.contiguous_byte_count(dataset, element_size)?;
                 if n_bytes == 0 {
                     return Ok(Vec::new());
                 }
                 let data_addr = dataset.data_address.ok_or_else(|| Error::InvalidFormat {
                     message: String::from("contiguous dataset has no data address"),
                 })?;
-                let mut buf = self.ctx.budget.zeroed(
-                    u64::try_from(n_bytes).map_err(|_| Error::Overflow)?,
-                    "contiguous dataset output",
-                )?;
+                let mut buf = Vec::new();
+                resize(&mut buf, n_bytes)?;
                 if data_addr == UNDEFINED_ADDRESS {
                     let address = dataset.object_header_address;
                     self.fill_unallocated(address, element_size, &mut buf)?;
@@ -216,6 +236,32 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
             StorageLayout::Virtual => Err(Error::UnsupportedFeature {
                 feature: String::from("virtual dataset layout is not supported"),
             }),
+        }
+    }
+
+    /// The bytes of a contiguous dataset, which may be allocated.
+    ///
+    /// The shape in the file is not to be trusted, so the count is within the
+    /// budget, or the file has the last of the bytes.
+    #[cfg(feature = "alloc")]
+    pub(super) fn contiguous_byte_count(
+        &self,
+        dataset: &Hdf5Dataset,
+        element_size: usize,
+    ) -> Result<usize> {
+        let within_budget = checked_dataset_byte_count(&self.ctx, &dataset.shape, element_size);
+        if !matches!(within_budget, Err(Error::ResourceLimit { .. })) {
+            return within_budget;
+        }
+        let bytes = dataset
+            .shape
+            .current_dims()
+            .iter()
+            .try_fold(element_size, |bytes, &extent| bytes.checked_mul(extent))
+            .ok_or(Error::Overflow)?;
+        match dataset.data_address {
+            Some(address) if confirm_region(&self.source, address, bytes).is_ok() => Ok(bytes),
+            _ => within_budget,
         }
     }
 
@@ -246,6 +292,18 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     }
 }
 
+/// Check that the source has `length` bytes at `address`, by reading the last.
+#[cfg(feature = "alloc")]
+pub(super) fn confirm_region<R: ReadAt>(source: &R, address: u64, length: usize) -> Result<()> {
+    let Some(before_last) = length.checked_sub(1) else {
+        return Ok(());
+    };
+    let last = address
+        .checked_add(before_last as u64)
+        .ok_or(Error::Overflow)?;
+    source.read_at(last, &mut [0])
+}
+
 /// Read `length` bytes into `buffer`, replacing its content and reusing its
 /// allocation.
 ///
@@ -260,10 +318,7 @@ fn read_confirmed<R: ReadAt>(
     buffer: &mut Vec<u8>,
 ) -> Result<()> {
     if needs_confirmation(length, buffer) {
-        let last = address
-            .checked_add(length as u64 - 1)
-            .ok_or(Error::Overflow)?;
-        source.read_at(last, &mut [0])?;
+        confirm_region(source, address, length)?;
     }
     resize(buffer, length)?;
     source.read_at(address, buffer)

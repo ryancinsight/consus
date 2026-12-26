@@ -157,33 +157,12 @@ impl PyHdf5File {
             let file = self.open_file()?;
             let address = file.open_path(path).map_err(from_consus)?;
             let ds = file.dataset_at(address).map_err(from_consus)?;
-            match ds.layout {
-                StorageLayout::Chunked => file
-                    .read_chunked_dataset_all_bytes(address)
-                    .map_err(from_consus),
-                StorageLayout::Contiguous | StorageLayout::Compact => {
-                    let elem_size = ds.datatype.element_size().ok_or_else(|| {
-                        PyRuntimeError::new_err(
-                            "variable-length datasets are not supported by read_dataset",
-                        )
-                    })?;
-                    let total = ds.shape.num_elements() * elem_size;
-                    let data_address = ds.data_address.ok_or_else(|| {
-                        PyRuntimeError::new_err("contiguous dataset has no data address")
-                    })?;
-                    if data_address == consus_hdf5::constants::UNDEFINED_ADDRESS {
-                        // Never written, so without storage: the fill value.
-                        return file.read_dataset_raw(&ds, None).map_err(from_consus);
-                    }
-                    let mut buf = vec![0u8; total];
-                    file.read_contiguous_dataset_bytes(data_address, 0, &mut buf)
-                        .map_err(from_consus)?;
-                    Ok(buf)
-                }
-                StorageLayout::Virtual => Err(PyRuntimeError::new_err(
-                    "virtual datasets are not supported",
-                )),
+            if ds.datatype.is_variable_length() {
+                return Err(PyRuntimeError::new_err(
+                    "variable-length datasets are not supported by read_dataset",
+                ));
             }
+            file.read_dataset_raw(&ds, None).map_err(from_consus)
         })?;
         Ok(PyBytes::new(py, &bytes).unbind())
     }

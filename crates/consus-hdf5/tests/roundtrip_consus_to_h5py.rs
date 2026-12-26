@@ -12,7 +12,8 @@
 //! 3. Invokes `data/verify_consus_output.py --file <path> --case <name>`.
 //! 4. Asserts exit code 0.
 //!
-//! All tests skip gracefully when Python or h5py is unavailable.
+//! The tests skip when Python or h5py is unavailable, or fail if
+//! `CONSUS_REQUIRE_INTEROP` is set, as in CI.
 //!
 //! ## Coverage
 //!
@@ -28,6 +29,9 @@
 //! | `deflate_chunked_1d_i32`| chunked v1  | int32   | (8,)      | deflate level 6    |
 //! | `dataset_with_attr`     | contiguous  | int32   | scalar    | attribute "answer" |
 //! | `group_nested_dataset`  | contiguous  | int32   | scalar    | grp/nested_value   |
+//! | `fixed_string_charsets` | attributes  | string  | scalar    | ASCII and UTF-8    |
+//! | `chunked_in_groups`     | chunked v4  | float32 | (4,6)     | in two groups      |
+//! | `typed_writes`          | both        | several | several   | from Rust values   |
 
 use core::num::NonZeroUsize;
 use std::io::Write;
@@ -35,8 +39,14 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
-use consus_core::{ByteOrder as CoreByteOrder, Compression, Datatype, Shape};
-use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps, Hdf5FileBuilder};
+use consus_core::{
+    ByteOrder as CoreByteOrder, Compression, Datatype, Layout, NumericElement, Shape,
+    StringEncoding, encode_elements,
+};
+use consus_hdf5::file::writer::{
+    ArraySpec, AttributeSpec, ChildDatasetSpec, DatasetCreationProps, FileCreationProps,
+    Hdf5FileBuilder,
+};
 
 /// Global lock that serializes Python subprocess spawns within this binary.
 ///
@@ -58,6 +68,16 @@ fn verifier_script() -> PathBuf {
         .unwrap()
         .join("data")
         .join("verify_consus_output.py")
+}
+
+/// Report why a test cannot run. It fails if `CONSUS_REQUIRE_INTEROP` is set, as
+/// in CI, and is skipped otherwise.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("CONSUS_REQUIRE_INTEROP").is_none(),
+        "CONSUS_REQUIRE_INTEROP is set: {reason}"
+    );
+    eprintln!("Skipping: {reason}");
 }
 
 /// Locate a Python interpreter that has `h5py` importable.
@@ -94,19 +114,10 @@ fn write_temp(bytes: Vec<u8>) -> tempfile::NamedTempFile {
 fn verify_with_h5py(bytes: Vec<u8>, case: &str) {
     let script = verifier_script();
     if !script.exists() {
-        eprintln!(
-            "Skipping {case}: verifier script not found at {:?}. \
-             Run `data/verify_consus_output.py` after generating it.",
-            script
-        );
-        return;
+        return skip(&format!("{case}: no verifier at {script:?}"));
     }
-    let python = match find_python() {
-        Some(p) => p,
-        None => {
-            eprintln!("Skipping {case}: Python interpreter with h5py not found");
-            return;
-        }
+    let Some(python) = find_python() else {
+        return skip(&format!("{case}: no Python interpreter with h5py"));
     };
 
     let tmp = write_temp(bytes);
@@ -793,4 +804,104 @@ fn consus_int_attr_dataset_readable_by_h5py() {
         .unwrap();
     let bytes = builder.finish().unwrap();
     verify_with_h5py(bytes, "int_attr_dataset");
+}
+
+/// Consus declares the character set of a fixed-length string where libhdf5
+/// looks for it.
+#[test]
+fn consus_fixed_string_charsets_readable_by_h5py() {
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    for (name, text, encoding) in [
+        ("unit", "m/s", StringEncoding::Ascii),
+        ("place", "Z\u{fc}rich", StringEncoding::Utf8),
+    ] {
+        let datatype = Datatype::FixedString {
+            length: text.len(),
+            encoding,
+        };
+        builder
+            .add_root_attribute(name, &datatype, &Shape::scalar(), text.as_bytes())
+            .unwrap();
+    }
+    verify_with_h5py(builder.finish().unwrap(), "fixed_string_charsets");
+}
+
+/// Both group writers write a chunked dataset as the root group does.
+#[test]
+fn consus_chunked_datasets_in_groups_readable_by_h5py() {
+    let values: Vec<f32> = (0..24_u8).map(f32::from).collect();
+    let raw = encode_elements(&values);
+    let shape = Shape::fixed(&[4, 6]);
+    let props = || DatasetCreationProps {
+        layout: consus_hdf5::property_list::DatasetLayout::Chunked,
+        chunk_dims: Some(vec![3, 4]),
+        layout_version: Some(4),
+        ..DatasetCreationProps::default()
+    };
+
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    let mut built = builder.begin_group("built");
+    built
+        .add_dataset_with_attributes("values", &f32::DATATYPE, &shape, &raw, &props(), &[])
+        .unwrap();
+    built.finish_with_attributes(&[]).unwrap();
+    let listed = ChildDatasetSpec {
+        name: "values",
+        datatype: &f32::DATATYPE,
+        shape: &shape,
+        raw_data: &raw,
+        dcpl: props(),
+        attributes: &[],
+    };
+    builder
+        .add_group_with_attributes("listed", &[], &[listed])
+        .unwrap();
+    let bytes = builder.finish().unwrap();
+
+    let file = consus_hdf5::Hdf5File::open(consus_io::SliceReader::new(&bytes)).unwrap();
+    for path in ["built/values", "listed/values"] {
+        assert_eq!(file.read_array::<f32>(path).unwrap().values(), values);
+    }
+    verify_with_h5py(bytes, "chunked_in_groups");
+}
+
+/// Attributes and arrays from Rust values are what h5py expects, with the
+/// dimensions of a column-major array reversed.
+#[test]
+fn consus_typed_writes_readable_by_h5py() {
+    let volume: Vec<f32> = (0..4_u8)
+        .flat_map(|k| (0..3_u8).flat_map(move |j| (0..2_u8).map(move |i| (i, j, k))))
+        .map(|(i, j, k)| 100.0 * f32::from(i) + 10.0 * f32::from(j) + f32::from(k))
+        .collect();
+
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    builder
+        .add_root_attributes(&[
+            AttributeSpec::text("kind", "input").unwrap(),
+            AttributeSpec::texts("axes", &["x", "time"]).unwrap(),
+            AttributeSpec::number("steps", 2500_u64),
+            AttributeSpec::numbers("spacing", &[0.5_f32, 0.25]),
+        ])
+        .unwrap();
+    builder
+        .add_array(&ArraySpec::new("mask", &[3], &[1_u64, 7, 24]))
+        .unwrap();
+    builder
+        .add_array(&ArraySpec::new("empty", &[0, 3], &[] as &[f64]))
+        .unwrap();
+    let mut fields = builder.begin_group("fields");
+    fields
+        .add_array(&ArraySpec {
+            layout: Layout::ColumnMajor,
+            dcpl: DatasetCreationProps {
+                layout: consus_hdf5::property_list::DatasetLayout::Chunked,
+                chunk_dims: Some(vec![2, 3, 2]),
+                ..DatasetCreationProps::default()
+            },
+            attributes: &[AttributeSpec::text("unit", "Pa").unwrap()],
+            ..ArraySpec::new("volume", &[2, 3, 4], &volume)
+        })
+        .unwrap();
+    fields.finish_with_attributes(&[]).unwrap();
+    verify_with_h5py(builder.finish().unwrap(), "typed_writes");
 }

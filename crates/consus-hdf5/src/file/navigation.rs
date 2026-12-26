@@ -5,106 +5,94 @@ use super::{Hdf5File, reader};
 use alloc::string::String;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
-use consus_core::{Datatype, Error, NodeType, Result};
+use consus_core::{Datatype, Error, LinkType, NodeType, Result};
 use consus_io::ReadAt;
 
 impl<R: ReadAt + Sync> Hdf5File<R> {
     /// Navigate to an object by slash-separated path, returning its
     /// object header address.
     ///
-    /// Leading  is accepted and ignored. Empty components (double
-    /// slashes) are skipped. Returns  if any component
-    /// is absent.
+    /// A leading `/` is accepted and ignored, and so are empty components
+    /// (double slashes). A `.` is the group that it is in, as in libhdf5, and `..`
+    /// has no meaning. [`Self::find_path`] is for an object that may be absent.
     ///
     /// ## Soft Link Resolution
     ///
-    /// Soft links (type 1) are resolved recursively up to a depth of 40
-    /// hops to break potential cycles. Absolute soft link targets (beginning
-    /// with ) are resolved from the root group. Relative targets are
-    /// resolved within the current group.
-    ///
-    /// External links return .
+    /// Absolute targets (beginning with `/`) are resolved from the root group, and
+    /// relative targets within the current group. One lookup follows at most 40
+    /// soft links, so that a cycle ends. libhdf5 follows 16 by default.
     ///
     /// ## Errors
     ///
-    /// -  if any path component is missing.
-    /// -  if an object header is malformed or a
-    ///   soft link cycle exceeds the maximum depth of 40.
-    /// -  if an external link is traversed.
+    /// - [`Error::NotFound`] if a path component, or the target of a soft link,
+    ///   is missing. It names the component.
+    /// - [`Error::InvalidFormat`] if an object header or a group is malformed, or
+    ///   if there are more than 40 soft links to follow.
+    /// - [`Error::UnsupportedFeature`] if an external link is traversed.
     #[cfg(feature = "alloc")]
     pub fn open_path(&self, path: &str) -> Result<u64> {
-        self.open_path_from(self.superblock.root_group_address, path, 0)
+        self.open_path_from(self.superblock.root_group_address, path, &mut 0)
     }
-    /// Resolve a path from a given group address with cycle-break depth tracking.
+
+    /// Navigate to an object that may be absent: [`Self::open_path`] with `None`
+    /// where that has [`Error::NotFound`].
     ///
-    /// Called by [] and recursively for soft link resolution.
-    ///  increments on each soft link hop; exceeding
-    /// returns [] to break cycles.
+    /// A soft link to a missing object has no object, so it is `None` too.
+    ///
+    /// # Errors
+    ///
+    /// The other errors of [`Self::open_path`]. A group that cannot be read is an
+    /// error, not an absent object.
     #[cfg(feature = "alloc")]
-    #[cfg(feature = "alloc")]
-    fn open_path_from(&self, start: u64, path: &str, depth: usize) -> Result<u64> {
-        const MAX_LINK_DEPTH: usize = 40;
-        if depth > MAX_LINK_DEPTH {
-            return Err(Error::InvalidFormat {
-                message: alloc::string::String::from(
-                    "soft link cycle detected: maximum link depth exceeded",
-                ),
-            });
+    pub fn find_path(&self, path: &str) -> Result<Option<u64>> {
+        match self.open_path(path) {
+            Ok(address) => Ok(Some(address)),
+            Err(Error::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
         }
+    }
+
+    /// Resolve a path from the group at `start`.
+    ///
+    /// `followed` counts the soft links of the whole lookup, and not only those
+    /// that lead here, since each of a chain may name the next one twice.
+    #[cfg(feature = "alloc")]
+    fn open_path_from(&self, start: u64, path: &str, followed: &mut usize) -> Result<u64> {
+        const MAX_SOFT_LINKS: usize = 40;
 
         let mut current = start;
-        for component in path.split('/').filter(|s| !s.is_empty()) {
+        for component in path.split('/').filter(|s| !matches!(*s, "" | ".")) {
             let header = reader::read_unresolved_header(&self.source, current, &self.ctx)?;
-            let mut found: Option<u64> = None;
-
-            // Try v2 link messages first (dense or compact).
-            let v2 = reader::list_group_v2(&self.source, &header, &self.ctx)?;
-            for (name, addr, link_type, soft_target) in &v2 {
-                if name == component {
-                    match link_type {
-                        consus_core::LinkType::Hard => {
-                            found = Some(*addr);
-                        }
-                        consus_core::LinkType::Soft => {
-                            if let Some(target) = soft_target {
-                                let resolved = if target.starts_with('/') {
-                                    self.open_path_from(
-                                        self.superblock.root_group_address,
-                                        target,
-                                        depth + 1,
-                                    )?
-                                } else {
-                                    self.open_path_from(current, target, depth + 1)?
-                                };
-                                found = Some(resolved);
-                            }
-                        }
-                        consus_core::LinkType::External => {
-                            return Err(Error::UnsupportedFeature {
-                                feature: alloc::string::String::from("external link resolution"),
-                            });
-                        }
+            let link = self
+                .group_links(&header)?
+                .into_iter()
+                .find(|(name, ..)| name == component);
+            let found = match link {
+                Some((_, address, LinkType::Hard, _)) => Some(address),
+                Some((_, _, LinkType::Soft, Some(target))) => {
+                    *followed += 1;
+                    if *followed > MAX_SOFT_LINKS {
+                        return Err(Error::InvalidFormat {
+                            message: String::from("path with too many soft links, or a cycle"),
+                        });
                     }
-                    break;
+                    let start = if target.starts_with('/') {
+                        self.superblock.root_group_address
+                    } else {
+                        current
+                    };
+                    Some(self.open_path_from(start, &target, followed)?)
                 }
-            }
-
-            // Fall back to v1 symbol table. v2 groups have no SYMBOL_TABLE
-            // message, so list_group_v1 returns InvalidFormat in that case
-            // treat failure as an empty list rather than propagating the error.
-            if found.is_none()
-                && let Ok(v1) = reader::list_group_v1(&self.source, &header, &self.ctx)
-            {
-                for (name, addr) in &v1 {
-                    if name.as_str() == component {
-                        found = Some(*addr);
-                        break;
-                    }
+                Some((_, _, LinkType::External, _)) => {
+                    return Err(Error::UnsupportedFeature {
+                        feature: String::from("external link resolution"),
+                    });
                 }
-            }
+                Some((_, _, LinkType::Soft, None)) | None => None,
+            };
 
             current = found.ok_or_else(|| Error::NotFound {
-                path: alloc::string::String::from(component),
+                path: String::from(component),
             })?;
         }
         Ok(current)
@@ -113,14 +101,11 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     ///
     /// Returns `(name, object_header_address, link_type)` triples.
     ///
-    /// Tries v2 compact/dense link messages first.  Falls back to the v1
-    /// symbol-table path only when a `SYMBOL_TABLE` message is present in
-    /// the object header; v2 groups with no children have no such message
-    /// and correctly return an empty list rather than an error.
+    /// The address of a soft or external link is undefined, all ones.
     #[cfg(feature = "alloc")]
-    pub fn list_group_at(&self, address: u64) -> Result<Vec<(String, u64, consus_core::LinkType)>> {
+    pub fn list_group_at(&self, address: u64) -> Result<Vec<(String, u64, LinkType)>> {
         let header = reader::read_unresolved_header(&self.source, address, &self.ctx)?;
-        self.list_group_children_from_header(&header, false)
+        self.group_children(&header)
     }
     /// Classify the object at the given object header address.
     #[cfg(feature = "alloc")]

@@ -3,8 +3,8 @@
 #[cfg(feature = "alloc")]
 use super::{
     ChildDatasetSpec, ChildGroupSpec, WriteState, chunk_size_encoding, encode_dataspace_in,
-    encode_datatype, encode_group_info, encode_hard_link, encode_layout, encode_link_info,
-    write_chunk_size, write_contiguous_data, write_v2_message,
+    encode_datatype, encode_group_info, encode_hard_link, encode_link_info, write_chunk_size,
+    write_dataset, write_v2_message,
 };
 #[cfg(feature = "alloc")]
 use crate::{address::ParseContext, object_header::message_types};
@@ -15,13 +15,35 @@ use byteorder::{ByteOrder, LittleEndian};
 #[cfg(feature = "alloc")]
 use consus_compression::Checksum;
 #[cfg(feature = "alloc")]
-use consus_core::{Datatype, Result, Shape};
+use consus_core::{Datatype, Error, Result, Shape};
 #[cfg(feature = "alloc")]
 use consus_io::WriteAt;
 
 // ---------------------------------------------------------------------------
 // Generalised V2 object header writer
 // ---------------------------------------------------------------------------
+
+/// Check that the size field of each message can hold its size.
+///
+/// ## Errors
+///
+/// [`Error::CapacityExceeded`] for the first message over 65,535 bytes.
+#[cfg(feature = "alloc")]
+pub(super) fn check_message_sizes<'a>(
+    messages: impl IntoIterator<Item = (u16, &'a [u8])>,
+) -> Result<()> {
+    for (kind, data) in messages {
+        if data.len() > usize::from(u16::MAX) {
+            return Err(Error::CapacityExceeded {
+                message: alloc::format!(
+                    "object header message of type {kind:#06x} has {} bytes, and at most 65535 fit",
+                    data.len()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
 
 /// Write a v2 object header containing the given messages.
 ///
@@ -34,12 +56,18 @@ use consus_io::WriteAt;
 ///
 /// Uses at least 4 bytes for chunk data to accommodate a minimal NIL
 /// message when `messages` is empty, preventing a CRC-field buffer overflow.
+///
+/// ## Errors
+///
+/// [`Error::CapacityExceeded`] if a message has more than 65,535 bytes, which its
+/// size field does not hold. This limits the value of an attribute.
 #[cfg(feature = "alloc")]
 pub fn write_object_header_v2<W: WriteAt>(
     sink: &mut W,
     state: &mut WriteState,
     messages: &[(u16, &[u8])],
 ) -> Result<u64> {
+    check_message_sizes(messages.iter().copied())?;
     let chunk_data_size: usize = messages.iter().map(|(_, d)| 4 + d.len()).sum();
     // Minimum 4 bytes: a NIL message header (type:1 + size:2 + flags:1).
     let effective_size = chunk_data_size.max(4);
@@ -167,7 +195,7 @@ pub fn encode_attribute_in(
 ///
 /// ### Write order (depth-first, leaf-first)
 ///
-/// 1. Each dataset in `datasets`: contiguous data block → object header.
+/// 1. Each dataset in `datasets`: data blocks → object header.
 /// 2. Each sub-group in `sub_groups`: recurse into `write_group_node`.
 /// 3. Group object header containing LINK messages for all children and
 ///    ATTRIBUTE messages for `group_attributes`.
@@ -182,30 +210,17 @@ pub(crate) fn write_group_node(
     let ctx = state.ctx;
     let mut child_links: Vec<(String, u64)> = Vec::with_capacity(datasets.len() + sub_groups.len());
 
-    // Step 1: write each child dataset (data block + object header).
+    // Step 1: write each child dataset (data blocks + object header).
     for child in datasets {
-        let data_addr = write_contiguous_data(sink, state, child.raw_data)?;
-
-        let dt_bytes = encode_datatype(child.datatype)?;
-        let ds_bytes = encode_dataspace_in(child.shape, &ctx)?;
-        let layout_bytes = encode_layout(data_addr, &child.dcpl, &ctx)?;
-
-        let mut child_msgs: Vec<(u16, Vec<u8>)> = vec![
-            (message_types::DATATYPE, dt_bytes),
-            (message_types::DATASPACE, ds_bytes),
-            (message_types::DATA_LAYOUT, layout_bytes),
-        ];
-
-        for (attr_name, attr_dt, attr_shape, attr_data) in child.attributes {
-            child_msgs.push((
-                message_types::ATTRIBUTE,
-                encode_attribute_in(attr_name, attr_dt, attr_shape, attr_data, &ctx)?,
-            ));
-        }
-
-        let msg_refs: Vec<(u16, &[u8])> =
-            child_msgs.iter().map(|(t, d)| (*t, d.as_slice())).collect();
-        let child_addr = write_object_header_v2(sink, state, &msg_refs)?;
+        let child_addr = write_dataset(
+            sink,
+            state,
+            child.datatype,
+            child.shape,
+            child.raw_data,
+            &child.dcpl,
+            child.attributes,
+        )?;
         child_links.push((String::from(child.name), child_addr));
     }
 

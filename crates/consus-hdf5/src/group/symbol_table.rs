@@ -303,8 +303,8 @@ impl SymbolTableEntry {
 /// A symbol table node is a leaf-level structure referenced by a B-tree v1
 /// (group type). Each node contains a fixed-capacity array of
 /// [`SymbolTableEntry`] values. Deleted entries are identified by an
-/// [`UNDEFINED_ADDRESS`] in the
-/// `object_header_address` field and are excluded from the parsed result.
+/// [`UNDEFINED_ADDRESS`] in the `object_header_address` field, without a symbolic
+/// link in the cache, and are excluded from the parsed result.
 ///
 /// ## Layout
 ///
@@ -318,8 +318,8 @@ impl SymbolTableEntry {
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 pub struct SymbolTableNode {
-    /// Parsed symbol table entries with valid (non-undefined) object
-    /// header addresses. Deleted entries are excluded.
+    /// Parsed symbol table entries: symbolic links, and objects with a valid
+    /// (non-undefined) object header address. Deleted entries are excluded.
     pub entries: Vec<SymbolTableEntry>,
 }
 
@@ -344,10 +344,10 @@ impl SymbolTableNode {
     ///
     /// # Deleted Entry Filtering
     ///
-    /// Entries whose `object_header_address` equals
-    /// [`UNDEFINED_ADDRESS`] are
+    /// Entries whose `object_header_address` equals [`UNDEFINED_ADDRESS`] are
     /// interpreted as deleted (freed) slots and are excluded from the
-    /// returned `entries` vector.
+    /// returned `entries` vector. A symbolic link has that address too, since it
+    /// names a path and not an object, and is included.
     pub fn parse<R: ReadAt>(source: &R, address: u64, ctx: &ParseContext) -> Result<Self> {
         // -- Read fixed header (8 bytes) ---------------------------------------
         let mut header = [0u8; SNOD_HEADER_SIZE];
@@ -396,7 +396,9 @@ impl SymbolTableNode {
         for i in 0..num_symbols {
             let offset = i * entry_size;
             let entry = SymbolTableEntry::parse(&data[offset..], ctx)?;
-            if entry.object_header_address != UNDEFINED_ADDRESS {
+            if entry.object_header_address != UNDEFINED_ADDRESS
+                || matches!(entry.cache, SymbolCacheType::SymbolicLink { .. })
+            {
                 entries.push(entry);
             }
         }
@@ -767,7 +769,7 @@ mod tests {
                 },
                 SymbolTableEntry {
                     name_offset: 32,
-                    object_header_address: 0x5000,
+                    object_header_address: UNDEFINED_ADDRESS, // as libhdf5 writes it
                     cache: SymbolCacheType::SymbolicLink {
                         link_target_offset: 48,
                     },
@@ -779,7 +781,6 @@ mod tests {
             let node = SymbolTableNode::parse(&reader, 0, &ctx).expect("node parse must succeed");
             assert_eq!(node.entries.len(), 2, "deleted entry must be filtered out");
             assert_eq!(node.entries[0].object_header_address, 0x1000);
-            assert_eq!(node.entries[1].object_header_address, 0x5000);
             assert_eq!(
                 node.entries[1].cache,
                 SymbolCacheType::SymbolicLink {

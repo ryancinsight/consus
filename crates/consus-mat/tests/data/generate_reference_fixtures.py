@@ -56,6 +56,17 @@ def supported_arrays(file):
     put(group, "a", "double", np.array([[7.5]]))
 
 
+def soft_links(file):
+    """Links that MATLAB does not write, beside arrays that it does."""
+    put(file, "d", "double", np.array([[1.0, 2.0]]))
+    file["again"] = h5py.SoftLink("/d")
+    file["gone"] = h5py.SoftLink("/nowhere")
+    group = file.create_group("s")
+    group.attrs["MATLAB_class"] = np.bytes_("struct")
+    put(group, "a", "double", np.array([[7.5]]))
+    group["b"] = h5py.SoftLink("/nowhere")
+
+
 def empty_array(file):
     """zeros(0,3): the dataset holds the dimensions."""
     dataset = put(file, "e", "double", np.array([0, 3], "<u8"))
@@ -162,6 +173,7 @@ def main():
     write_v73(here / "shared_groups_v73.mat", shared_groups, "latest")
     write_v73(here / "unwritten_v73.mat", unwritten_array, size=4)
     write_v73(here / "null_v73.mat", null_array)
+    write_v73(here / "soft_links_v73.mat", soft_links)
 
     # The values that reference_files.rs asserts, as the reference reader has them.
     for name in ("struct_array_v5", "sparse_v5", "text_v4", "text_v5"):

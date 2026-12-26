@@ -1,9 +1,7 @@
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, vec, vec::Vec};
 
-use core::num::NonZeroUsize;
-
-use consus_core::{ByteOrder, Datatype, Result, Shape, StringEncoding};
-use consus_hdf5::file::writer::Hdf5FileBuilder;
+use consus_core::{Datatype, NumericElement, Result, Shape, encode_elements};
+use consus_hdf5::file::writer::{ArraySpec, AttributeSpec, Hdf5FileBuilder, encode_fixed_strings};
 use consus_hdf5::property_list::{DatasetCreationProps, FileCreationProps};
 
 use super::{
@@ -23,66 +21,23 @@ fn make_object_id(counter: u32) -> String {
     format!("{:08x}-0000-4000-8000-{:012x}", counter, counter)
 }
 
-// ---------------------------------------------------------------------------
-// Encoding helpers
-// ---------------------------------------------------------------------------
-
-/// Encode a fixed-length ASCII string attribute value.
-fn fixed_string_bytes(value: &str) -> (Datatype, Vec<u8>) {
-    let len = value.len().max(1);
-    let dt = Datatype::FixedString {
-        length: len,
-        encoding: StringEncoding::Ascii,
-    };
-    let mut raw = value.as_bytes().to_vec();
-    raw.resize(len, 0u8);
-    (dt, raw)
-}
-
-/// Encode a 1-D fixed-string attribute for the `colnames` array.
+/// The attributes that identify an HDMF object, in the order of the file.
 ///
-/// Each entry is padded to the maximum column-name length so all elements
-/// share a uniform stride.
-fn colnames_attr_bytes(colnames: &[String]) -> (Datatype, Shape, Vec<u8>) {
-    let max_len = colnames.iter().map(|s| s.len()).max().unwrap_or(1).max(1);
-    let dt = Datatype::FixedString {
-        length: max_len,
-        encoding: StringEncoding::Ascii,
-    };
-    let shape = Shape::fixed(&[colnames.len()]);
-    let mut raw = vec![0u8; colnames.len() * max_len];
-    for (i, name) in colnames.iter().enumerate() {
-        let src = name.as_bytes();
-        let start = i * max_len;
-        raw[start..start + src.len().min(max_len)].copy_from_slice(&src[..src.len().min(max_len)]);
+/// `counter` makes the object identifier.
+fn object_attributes(
+    data_type: &str,
+    description: Option<&str>,
+    counter: u32,
+) -> Result<Vec<AttributeSpec<'static>>> {
+    let mut attributes = vec![
+        AttributeSpec::text("data_type", data_type)?,
+        AttributeSpec::text("namespace", HDMF_COMMON_NS)?,
+    ];
+    if let Some(description) = description {
+        attributes.push(AttributeSpec::text("description", description)?);
     }
-    (dt, shape, raw)
-}
-
-/// Integer datatype helper (little-endian, signed).
-fn int64_le() -> Datatype {
-    Datatype::Integer {
-        bits: NonZeroUsize::new(64).expect("64 is a non-zero bit width"),
-        signed: true,
-        byte_order: ByteOrder::LittleEndian,
-    }
-}
-
-/// Unsigned 64-bit integer datatype helper (little-endian).
-fn uint64_le() -> Datatype {
-    Datatype::Integer {
-        bits: NonZeroUsize::new(64).expect("64 is a non-zero bit width"),
-        signed: false,
-        byte_order: ByteOrder::LittleEndian,
-    }
-}
-
-/// Float 64-bit datatype helper (little-endian).
-fn float64_le() -> Datatype {
-    Datatype::Float {
-        bits: NonZeroUsize::new(64).expect("64 is a non-zero bit width"),
-        byte_order: ByteOrder::LittleEndian,
-    }
+    attributes.push(AttributeSpec::text("object_id", &make_object_id(counter))?);
+    Ok(attributes)
 }
 
 /// Builder for an HDF5 file containing a single HDMF DynamicTable at root.
@@ -218,141 +173,58 @@ impl HdmfFileBuilder {
     /// writer encounters a structural error.
     pub fn finish(self) -> Result<Vec<u8>> {
         let mut hdf5 = Hdf5FileBuilder::new(FileCreationProps::default());
-        let scalar = Shape::scalar();
         let dcpl = DatasetCreationProps::default();
 
-        let n_rows: usize = self
-            .columns
-            .first()
-            .map(|column| column.data.len())
-            .unwrap_or(0);
-
         // --- id dataset (ElementIdentifiers) ---
-        let id_dt = int64_le();
-        let id_raw: Vec<u8> = (0i64..n_rows as i64)
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        let id_shape = Shape::fixed(&[n_rows]);
-        let id_uuid = make_object_id(0);
-        let (id_dt_attr, id_dt_raw) = fixed_string_bytes(TYPE_ELEMENT_IDENTIFIERS);
-        let (id_ns_dt, id_ns_raw) = fixed_string_bytes(HDMF_COMMON_NS);
-        let (id_oid_dt, id_oid_raw) = fixed_string_bytes(&id_uuid);
-        hdf5.add_dataset_with_attributes(
-            "id",
-            &id_dt,
-            &id_shape,
-            &id_raw,
-            &dcpl,
-            &[
-                ("data_type", &id_dt_attr, &scalar, &id_dt_raw),
-                ("namespace", &id_ns_dt, &scalar, &id_ns_raw),
-                ("object_id", &id_oid_dt, &scalar, &id_oid_raw),
-            ],
-        )?;
+        let n_rows = self.columns.first().map_or(0, |column| column.data.len());
+        let ids: Vec<i64> = (0..n_rows as i64).collect();
+        hdf5.add_array(&ArraySpec {
+            attributes: &object_attributes(TYPE_ELEMENT_IDENTIFIERS, None, 0)?,
+            ..ArraySpec::new("id", &[n_rows], &ids)
+        })?;
 
         // --- column datasets ---
         let mut col_counter: u32 = 1;
         for column in &self.columns {
-            let col_name = &column.name;
-            let col_desc = &column.description;
-            let col_data = &column.data;
-            let col_index = &column.index;
-            let col_unit = &column.unit;
-            let (dtype, raw_bytes, shape) = encode_column_data(col_data)?;
-            let col_uuid = make_object_id(col_counter);
+            let name = column.name.as_str();
+            let description = column.description.as_str();
+            let mut attributes =
+                object_attributes(TYPE_VECTOR_DATA, Some(description), col_counter)?;
             col_counter += 1;
-
-            let (vd_dt, vd_raw) = fixed_string_bytes(TYPE_VECTOR_DATA);
-            let (ns_dt, ns_raw) = fixed_string_bytes(HDMF_COMMON_NS);
-            let (desc_dt, desc_raw) = fixed_string_bytes(col_desc.as_str());
-            let (unit_dt, unit_raw) = col_unit
-                .map(|unit| fixed_string_bytes(unit.attribute()))
-                .unzip();
-            let (oid_dt, oid_raw) = fixed_string_bytes(&col_uuid);
-
-            let mut attributes = vec![
-                ("data_type", &vd_dt, &scalar, vd_raw.as_slice()),
-                ("namespace", &ns_dt, &scalar, ns_raw.as_slice()),
-                ("description", &desc_dt, &scalar, desc_raw.as_slice()),
-                ("object_id", &oid_dt, &scalar, oid_raw.as_slice()),
-            ];
-            if let (Some(unit_dt), Some(unit_raw)) = (&unit_dt, &unit_raw) {
-                attributes.push(("unit", unit_dt, &scalar, unit_raw.as_slice()));
+            if let Some(unit) = &column.unit {
+                attributes.push(AttributeSpec::text("unit", unit.attribute())?);
             }
-            hdf5.add_dataset_with_attributes(
-                col_name.as_str(),
-                &dtype,
-                &shape,
-                &raw_bytes,
-                &dcpl,
-                &attributes,
-            )?;
+            let attributes: Vec<_> = attributes.iter().map(AttributeSpec::parts).collect();
+            let (dtype, raw_bytes, shape) = encode_column_data(&column.data)?;
+            hdf5.add_dataset_with_attributes(name, &dtype, &shape, &raw_bytes, &dcpl, &attributes)?;
 
             // --- VectorIndex (ragged column) ---
-            if let Some(index) = col_index {
-                let idx_name = format!("{}_index", col_name.as_str());
-                let idx_uuid = make_object_id(col_counter);
+            if let Some(index) = &column.index {
+                let description = format!("Index for VectorData '{name}'");
+                hdf5.add_array(&ArraySpec {
+                    attributes: &object_attributes(
+                        TYPE_VECTOR_INDEX,
+                        Some(&description),
+                        col_counter,
+                    )?,
+                    ..ArraySpec::new(&format!("{name}_index"), &[index.len()], index.as_slice())
+                })?;
                 col_counter += 1;
-
-                let idx_dt = uint64_le();
-                let idx_raw: Vec<u8> = index.iter().flat_map(|v| v.to_le_bytes()).collect();
-                let idx_shape = Shape::fixed(&[index.len()]);
-
-                let idx_desc_str = format!("Index for VectorData '{}'", col_name.as_str());
-                let (vi_dt, vi_raw) = fixed_string_bytes(TYPE_VECTOR_INDEX);
-                let (vi_ns_dt, vi_ns_raw) = fixed_string_bytes(HDMF_COMMON_NS);
-                let (vi_desc_dt, vi_desc_raw) = fixed_string_bytes(&idx_desc_str);
-                let (vi_oid_dt, vi_oid_raw) = fixed_string_bytes(&idx_uuid);
-
-                hdf5.add_dataset_with_attributes(
-                    &idx_name,
-                    &idx_dt,
-                    &idx_shape,
-                    &idx_raw,
-                    &dcpl,
-                    &[
-                        ("data_type", &vi_dt, &scalar, &vi_raw),
-                        ("namespace", &vi_ns_dt, &scalar, &vi_ns_raw),
-                        ("description", &vi_desc_dt, &scalar, &vi_desc_raw),
-                        ("object_id", &vi_oid_dt, &scalar, &vi_oid_raw),
-                    ],
-                )?;
             }
         }
 
         // --- root group attributes ---
-        let colnames: Vec<String> = self
+        hdf5.add_root_attributes(&object_attributes(
+            TYPE_DYNAMIC_TABLE,
+            Some(&self.description),
+            col_counter,
+        )?)?;
+        let colnames: Vec<&str> = self
             .columns
             .iter()
-            .map(|column| column.name.as_str().to_owned())
+            .map(|column| column.name.as_str())
             .collect();
-        let table_uuid = make_object_id(col_counter);
-
-        let (dt_dt, dt_raw) = fixed_string_bytes(TYPE_DYNAMIC_TABLE);
-        hdf5.add_root_attribute("data_type", &dt_dt, &scalar, &dt_raw)?;
-
-        let (ns_dt, ns_raw) = fixed_string_bytes(HDMF_COMMON_NS);
-        hdf5.add_root_attribute("namespace", &ns_dt, &scalar, &ns_raw)?;
-
-        let (desc_dt, desc_raw) = fixed_string_bytes(&self.description);
-        hdf5.add_root_attribute("description", &desc_dt, &scalar, &desc_raw)?;
-
-        let (oid_dt, oid_raw) = fixed_string_bytes(&table_uuid);
-        hdf5.add_root_attribute("object_id", &oid_dt, &scalar, &oid_raw)?;
-
-        // colnames as 1-D fixed-string array
-        if !colnames.is_empty() {
-            let (cn_dt, cn_shape, cn_raw) = colnames_attr_bytes(&colnames);
-            hdf5.add_root_attribute("colnames", &cn_dt, &cn_shape, &cn_raw)?;
-        } else {
-            // Empty colnames: write a zero-element FixedString(1) array
-            let empty_dt = Datatype::FixedString {
-                length: 1,
-                encoding: StringEncoding::Ascii,
-            };
-            let empty_shape = Shape::fixed(&[0]);
-            hdf5.add_root_attribute("colnames", &empty_dt, &empty_shape, &[])?;
-        }
+        hdf5.add_root_attributes(&[AttributeSpec::texts("colnames", &colnames)?])?;
 
         hdf5.finish()
     }
@@ -364,46 +236,17 @@ impl HdmfFileBuilder {
 
 /// Encode column data into (Datatype, raw_bytes, Shape).
 #[cfg(feature = "alloc")]
-fn encode_column_data(data: &ColumnData) -> Result<(Datatype, Vec<u8>, Shape)> {
-    match data {
-        ColumnData::F64(v) => {
-            let dtype = float64_le();
-            let raw: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
-            let shape = Shape::fixed(&[v.len()]);
-            Ok((dtype, raw, shape))
-        }
-        ColumnData::I64(v) => {
-            let dtype = int64_le();
-            let raw: Vec<u8> = v.iter().flat_map(|i| i.to_le_bytes()).collect();
-            let shape = Shape::fixed(&[v.len()]);
-            Ok((dtype, raw, shape))
-        }
-        ColumnData::U64(v) => {
-            let dtype = uint64_le();
-            let raw: Vec<u8> = v.iter().flat_map(|u| u.to_le_bytes()).collect();
-            let shape = Shape::fixed(&[v.len()]);
-            Ok((dtype, raw, shape))
-        }
-        ColumnData::Bool(v) => {
-            let dtype = Datatype::Boolean;
-            let raw: Vec<u8> = v.iter().map(|&b| if b { 1u8 } else { 0u8 }).collect();
-            let shape = Shape::fixed(&[v.len()]);
-            Ok((dtype, raw, shape))
-        }
+fn encode_column_data(data: &ColumnData) -> Result<(Datatype, Cow<'_, [u8]>, Shape)> {
+    let shape = Shape::fixed(&[data.len()]);
+    let (dtype, raw) = match data {
+        ColumnData::F64(v) => (f64::DATATYPE, encode_elements(v)),
+        ColumnData::I64(v) => (i64::DATATYPE, encode_elements(v)),
+        ColumnData::U64(v) => (u64::DATATYPE, encode_elements(v)),
+        ColumnData::Bool(v) => (Datatype::Boolean, v.iter().map(|&b| u8::from(b)).collect()),
         ColumnData::Str(v) => {
-            let max_len = v.iter().map(|s| s.len()).max().unwrap_or(1).max(1);
-            let dtype = Datatype::FixedString {
-                length: max_len,
-                encoding: StringEncoding::Ascii,
-            };
-            let mut raw = vec![0u8; v.len() * max_len];
-            for (i, s) in v.iter().enumerate() {
-                let src = s.as_bytes();
-                let n = src.len().min(max_len);
-                raw[i * max_len..i * max_len + n].copy_from_slice(&src[..n]);
-            }
-            let shape = Shape::fixed(&[v.len()]);
-            Ok((dtype, raw, shape))
+            let (dtype, raw) = encode_fixed_strings(v)?;
+            (dtype, raw.into())
         }
-    }
+    };
+    Ok((dtype, raw, shape))
 }

@@ -15,10 +15,48 @@ runtime or trait family.
 consus-hdf5 = { version = "0.4", default-features = false }
 ```
 
+## Arrays of numbers
+
+```rust
+use consus_core::Layout;
+use consus_hdf5::file::writer::{ArraySpec, AttributeSpec, FileCreationProps};
+use consus_hdf5::{Hdf5File, Hdf5FileBuilder};
+use consus_io::MemCursor;
+
+fn main() -> consus_core::Result<()> {
+    let speed = [1500.0_f32, 1480.0, 1520.0, 1500.0, 1540.0, 1510.0];
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    builder.add_array(&ArraySpec {
+        attributes: &[AttributeSpec::text("unit", "m/s")?],
+        ..ArraySpec::new("speed", &[2, 3], &speed)
+    })?;
+
+    let file = Hdf5File::open(MemCursor::from_bytes(builder.finish()?))?;
+    let read = file.read_array::<f64>("speed")?;
+    let [rows, columns] = read.dims(Layout::RowMajor)?;
+    assert_eq!((rows, columns, read.values()[4]), (2, 3, 1540.0));
+    assert!(file.find_array::<f64>("density")?.is_none());
+    Ok(())
+}
+```
+
+`read_array` takes contiguous and chunked datasets, any integer from 8 to 64 bits,
+32- and 64-bit floats, and either byte order. It converts them to the type that you
+name, or fails if a value would change: `u64` refuses -1, and `f32` refuses a 64-bit
+float. Numbers with fewer bits than their element, such as those of a 12-bit
+converter, are `UnsupportedFeature`. MATLAB, Fortran, and Julia store a column-major array with its dimensions
+reversed, and `Layout::ColumnMajor` gives and takes the dimensions of that array. The
+values are never reordered.
+
+A contiguous dataset may have any size that the file has. A chunked one may have
+64 MiB and 16 Mi elements, because a few stored bytes can expand to many. Raise that
+with `Hdf5File::open_with_budget` for files that you trust.
+
 ## Coverage
 
 Read: superblocks v0/v1/v2/v3, object headers, datatype and dataspace parsing, link
-traversal (including soft-link path resolution), attribute parsing, contiguous
+traversal (including soft-link path resolution in both group formats), attribute
+parsing, contiguous
 dataset reads (including a streaming `std::io::Read` over the
 payload, `Hdf5File::contiguous_dataset_reader`), chunked dataset reads, and
 dense link/attribute enumeration.
@@ -44,7 +82,7 @@ and Fletcher-32, and the codecs that are enabled in `consus-compression`.
 
 Write: superblock v2, object header v2, datatype/dataspace/layout encoding,
 contiguous dataset data blocks, hard- and soft-link encoding, attribute
-encoding, and chunked datasets. Data layout version 3 has a version 1 B-tree of
+encoding, and chunked datasets, at the root and in groups. Data layout version 3 has a version 1 B-tree of
 one leaf (up to 64 chunks). Version 4 has a fixed array for fixed dimensions, and
 a version 2 B-tree of one leaf (up to 65,535 chunks) for unlimited ones.
 Edge chunks occupy the full chunk shape on disk. The writer pads the

@@ -29,7 +29,7 @@
 #[cfg(feature = "alloc")]
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
-use consus_core::{Datatype, Error, NodeType, ReferenceType, Result};
+use consus_core::{Datatype, Error, LinkType, NodeType, ReferenceType, Result};
 use consus_hdf5::attribute::Hdf5Attribute;
 use consus_io::ReadAt;
 
@@ -123,25 +123,16 @@ where
         Err(_) => {}
     }
 
-    // list_group_at falls back to v1 when v2 returns empty; v2-format
-    // groups with no children have no SYMBOL_TABLE message, producing
-    // InvalidFormat("v1 group missing symbol table message").  This is
-    // structurally correct for an empty group written by the v2 writer;
-    // treat it as an empty child list rather than propagating the error.
-    let children = match file.list_group_at(group_addr) {
-        Ok(c) => c,
-        Err(Error::InvalidFormat { message })
-            if message.contains("v1 group missing symbol table") =>
-        {
-            alloc::vec![]
-        }
-        Err(e) => return Err(e),
-    };
+    let children = file.list_group_at(group_addr)?;
 
     let mut dimension_scale_names: BTreeMap<u64, String> = BTreeMap::new();
     let mut variable_children: Vec<(String, u64, Vec<Hdf5Attribute>)> = Vec::new();
 
-    for (child_name, child_addr, _link_type) in children {
+    for (child_name, child_addr, link_type) in children {
+        // A soft or external link names an object elsewhere, or none.
+        if link_type != LinkType::Hard {
+            continue;
+        }
         let node_type = file.node_type_at(child_addr)?;
         match node_type {
             NodeType::Dataset => {

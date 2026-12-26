@@ -8,9 +8,7 @@
 //! object-header address before calling `build_variable`; this module performs
 //! the semantic mapping into the canonical netCDF variable descriptor.
 //!
-//! Full-byte reads are supported for:
-//! - contiguous datasets via `Hdf5File::read_contiguous_dataset_bytes`
-//! - chunked datasets via `Hdf5File::read_chunked_dataset_all_bytes`
+//! `Hdf5File::read_dataset_raw` reads the bytes of contiguous and chunked datasets.
 //!
 //! ## Invariants
 //!
@@ -29,14 +27,10 @@
 //! - Compact and virtual layouts are rejected until a real bridge exists.
 
 #[cfg(feature = "alloc")]
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
 
 use consus_core::{Error, Result};
-use consus_hdf5::{
-    attribute::Hdf5Attribute,
-    dataset::{Hdf5Dataset, StorageLayout},
-    file::Hdf5File,
-};
+use consus_hdf5::{attribute::Hdf5Attribute, dataset::Hdf5Dataset, file::Hdf5File};
 use consus_io::ReadAt;
 
 use crate::variable::NetcdfVariable;
@@ -104,10 +98,9 @@ pub fn build_variable(
 ///
 /// - `variable.object_header_address` must be present.
 /// - The referenced HDF5 dataset must use a fixed-size datatype.
-/// - Contiguous datasets are read directly from their data address. One that was
-///   never written has no storage, and gives the HDF5 fill value.
-/// - Chunked datasets are assembled through the HDF5 chunk reader.
-/// - Compact and virtual datasets are rejected until a real bridge exists.
+/// - [`Hdf5File::read_dataset_raw`] reads the data and has the limits on its size.
+///   A variable that was never written has the HDF5 fill value.
+/// - Compact and virtual datasets are `UnsupportedFeature`.
 #[cfg(feature = "std")]
 pub fn read_variable_bytes<R>(file: &Hdf5File<R>, variable: &NetcdfVariable) -> Result<Vec<u8>>
 where
@@ -122,41 +115,12 @@ where
     })?;
 
     let dataset = file.dataset_at(object_header_address)?;
-    let element_size =
-        dataset
-            .datatype
-            .element_size()
-            .ok_or_else(|| Error::UnsupportedFeature {
-                feature: String::from(
-                    "netCDF variable byte reads require a fixed-size HDF5 datatype",
-                ),
-            })?;
-
-    match dataset.layout {
-        StorageLayout::Contiguous => {
-            let data_address = dataset.data_address.ok_or_else(|| Error::InvalidFormat {
-                message: String::from("contiguous HDF5 dataset is missing its data address"),
-            })?;
-            if data_address == consus_hdf5::constants::UNDEFINED_ADDRESS {
-                return file.read_dataset_raw(&dataset, None);
-            }
-            let total_bytes = dataset.shape.num_elements() * element_size;
-            let mut buf = vec![0u8; total_bytes];
-            file.read_contiguous_dataset_bytes(data_address, 0, &mut buf)?;
-            Ok(buf)
-        }
-        StorageLayout::Chunked => file.read_chunked_dataset_all_bytes(object_header_address),
-        StorageLayout::Compact => Err(Error::UnsupportedFeature {
-            feature: String::from(
-                "netCDF variable byte reads for compact HDF5 datasets are not implemented",
-            ),
-        }),
-        StorageLayout::Virtual => Err(Error::UnsupportedFeature {
-            feature: String::from(
-                "netCDF variable byte reads for virtual HDF5 datasets are not implemented",
-            ),
-        }),
+    if dataset.datatype.is_variable_length() {
+        return Err(Error::UnsupportedFeature {
+            feature: String::from("netCDF variable byte reads require a fixed-size HDF5 datatype"),
+        });
     }
+    file.read_dataset_raw(&dataset, None)
 }
 
 #[cfg(test)]
@@ -388,5 +352,30 @@ mod tests {
         );
         let values = read_variable_bytes(&file, &variable).expect("zeros");
         assert_eq!(values, [0; 12]);
+    }
+
+    /// The file states 4 TiB at an address that it has. The read has to fail
+    /// before it allocates them.
+    #[test]
+    #[cfg(feature = "std")]
+    fn a_shape_larger_than_the_file_is_refused() {
+        let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+        let address = builder
+            .add_virtual_dataset(
+                "t",
+                &f32_dt(),
+                &Shape::fixed(&[1 << 40]),
+                48,
+                &DatasetCreationProps::default(),
+            )
+            .expect("header");
+        let image = builder.finish().expect("image");
+        let file = Hdf5File::open(SliceReader::new(&image)).expect("open");
+        let variable = NetcdfVariable::new(String::from("t"), f32_dt(), Vec::new())
+            .with_object_header_address(address);
+        assert!(matches!(
+            read_variable_bytes(&file, &variable),
+            Err(Error::ResourceLimit { .. })
+        ));
     }
 }

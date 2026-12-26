@@ -2,9 +2,8 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, encode_attribute_in, encode_dataspace_in, encode_datatype,
-    encode_group_info, encode_hard_link, encode_layout, encode_link_info, write_contiguous_data,
-    write_object_header_v2,
+    DatasetCreationProps, WriteState, encode_attribute_in, encode_group_info, encode_hard_link,
+    encode_link_info, write_dataset, write_object_header_v2,
 };
 #[cfg(feature = "alloc")]
 use crate::object_header::message_types;
@@ -46,9 +45,9 @@ pub struct SubGroupBuilder<'a> {
 }
 #[cfg(feature = "alloc")]
 impl<'a> SubGroupBuilder<'a> {
-    /// Write a contiguous dataset with attached attributes into this group.
+    /// Write a dataset with attached attributes into this group.
     ///
-    /// The dataset is written immediately (data block + object header).
+    /// The dataset is written immediately (data blocks + object header).
     /// Returns the object-header address, which can be used in subsequent
     /// `DIMENSION_LIST` attribute bytes for other datasets in the same group.
     pub fn add_dataset_with_attributes(
@@ -60,28 +59,15 @@ impl<'a> SubGroupBuilder<'a> {
         dcpl: &DatasetCreationProps,
         attributes: &[(&str, &Datatype, &Shape, &[u8])],
     ) -> Result<u64> {
-        let data_addr = write_contiguous_data(&mut *self.sink, &mut *self.state, raw_data)?;
-
-        let dt_bytes = encode_datatype(dt)?;
-        let ctx = self.state.ctx;
-        let ds_bytes = encode_dataspace_in(shape, &ctx)?;
-        let layout_bytes = encode_layout(data_addr, dcpl, &ctx)?;
-
-        let mut msgs: Vec<(u16, Vec<u8>)> = vec![
-            (message_types::DATATYPE, dt_bytes),
-            (message_types::DATASPACE, ds_bytes),
-            (message_types::DATA_LAYOUT, layout_bytes),
-        ];
-
-        for (attr_name, attr_dt, attr_shape, attr_data) in attributes {
-            msgs.push((
-                message_types::ATTRIBUTE,
-                encode_attribute_in(attr_name, attr_dt, attr_shape, attr_data, &ctx)?,
-            ));
-        }
-
-        let msg_refs: Vec<(u16, &[u8])> = msgs.iter().map(|(t, d)| (*t, d.as_slice())).collect();
-        let header_addr = write_object_header_v2(&mut *self.sink, &mut *self.state, &msg_refs)?;
+        let header_addr = write_dataset(
+            &mut *self.sink,
+            &mut *self.state,
+            dt,
+            shape,
+            raw_data,
+            dcpl,
+            attributes,
+        )?;
         self.child_links.push((String::from(name), header_addr));
         Ok(header_addr)
     }

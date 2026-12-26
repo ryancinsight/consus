@@ -101,9 +101,17 @@ pub mod primitives;
 pub mod property_list;
 pub mod superblock;
 
+/// A dataset of numbers in memory, from [`Hdf5File::read_array`].
+#[cfg(feature = "alloc")]
+pub use file::Hdf5Array;
 /// File-level read facade (root re-export, mirroring the `consus-fits` pattern).
 #[cfg(feature = "alloc")]
 pub use file::Hdf5File;
 /// File-writer builder facade (root re-export).
 #[cfg(feature = "alloc")]
 pub use file::writer::Hdf5FileBuilder;
+
+/// Compiles and runs the example in the README.
+#[cfg(all(doctest, feature = "alloc"))]
+#[doc = include_str!("../README.md")]
+struct Readme;
