@@ -271,6 +271,9 @@ mod imp {
             )));
         }
         let shape: Vec<usize> = ds.shape.current_dims().into_iter().rev().collect();
+        // The HDF5 reader multiplies in the other order, so a dimension of 0 can hide
+        // an overflow from it that the array has.
+        checked_numel(&shape)?;
         match class {
             "logical" => {
                 let raw = raw_bytes(file, &ds)?;

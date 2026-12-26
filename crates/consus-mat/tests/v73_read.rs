@@ -596,6 +596,33 @@ fn v73_virtual_layout_returns_unsupported_feature_error() {
     }
 }
 
+/// The first dimension of the file is 0, so the dataset has no bytes. In MATLAB it
+/// is the last one, and the product of the others does not fit.
+#[test]
+fn v73_empty_array_with_dimensions_that_overflow_is_a_shape_error() {
+    let shape = Shape::fixed(&[0, 1 << 40, 1 << 40]);
+    for (class, datatype) in [
+        ("double", float64_datatype()),
+        ("logical", uint8_datatype()),
+        ("char", uint16_datatype(ByteOrder::LittleEndian)),
+    ] {
+        let (attr_dt, attr_shape, attr_data) = fixed_ascii_attr(class);
+        let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+        builder
+            .add_dataset_with_attributes(
+                "empty",
+                &datatype,
+                &shape,
+                &[],
+                &DatasetCreationProps::default(),
+                &[("MATLAB_class", &attr_dt, &attr_shape, &attr_data)],
+            )
+            .expect(class);
+        let result = loadmat_bytes(&builder.finish().expect("image"));
+        assert!(matches!(result, Err(MatError::ShapeError(_))), "{class}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Non-scalar struct array fixture
 // ---------------------------------------------------------------------------

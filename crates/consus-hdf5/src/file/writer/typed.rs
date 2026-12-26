@@ -260,7 +260,8 @@ impl Hdf5FileBuilder {
     ///
     /// # Errors
     ///
-    /// Those of [`Self::add_root_attribute`].
+    /// Those of [`Self::add_root_attribute`]. The attributes before the refused one
+    /// are in the file.
     pub fn add_root_attributes(&mut self, attributes: &[AttributeSpec<'_>]) -> Result<()> {
         for attribute in attributes {
             let (name, datatype, shape, raw_data) = attribute.parts();
