@@ -8,10 +8,10 @@ Kwavers, CFDrs, and Helios read and write HDF5 datasets of numbers through
 `consus-hdf5`. The crate gave them raw bytes, so each had its own code to
 tell contiguous from chunked storage, size a buffer, decode the stored
 type, treat a missing dataset as optional, and encode attributes. Kwavers
-had three copies, one of them a k-Wave reader of 1,180 lines. The copies
-differed: some ignored fill values, some turned -1 into 2^64 - 1, and some
-took a damaged file for one without an optional dataset. The HDMF, NWB, and
-netCDF writers in this repository had three more copies of the encoding.
+had two copies, one of them in a k-Wave module of 1,180 lines. The copies had
+the same gaps: none read fill values, and none could tell an absent dataset
+from one behind a damaged group. The HDMF, NWB, and netCDF writers in this
+repository had three more copies of the encoding.
 
 `read_dataset_raw` was not a replacement. It limited every dataset to the
 parse budget, 64 MiB by default, which is half a volume of 256^3 doubles.
