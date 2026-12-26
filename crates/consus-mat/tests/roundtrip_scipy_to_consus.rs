@@ -9,7 +9,8 @@
 //! 2. HDF5 files with MATLAB_class attributes produced by h5py — exercising the
 //!    `loadmat_bytes` → `MatVersion::V73` → consus-hdf5 routing path.
 //!
-//! Every test skips gracefully when Python, scipy, or h5py is unavailable.
+//! The tests skip when Python, scipy, or h5py is unavailable, or fail if
+//! `CONSUS_REQUIRE_INTEROP` is set, as in CI.
 //!
 //! ## Routing Invariant
 //!
@@ -56,6 +57,16 @@ fn gen_script() -> PathBuf {
         .join("gen_mat_fixtures.py")
 }
 
+/// Report why a test cannot run. It fails if `CONSUS_REQUIRE_INTEROP` is set, as
+/// in CI, and is skipped otherwise.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("CONSUS_REQUIRE_INTEROP").is_none(),
+        "CONSUS_REQUIRE_INTEROP is set: {reason}"
+    );
+    eprintln!("Skipping: {reason}");
+}
+
 /// Locate a Python interpreter that has scipy available.
 ///
 /// Returns `None` when no suitable interpreter is found, causing tests to
@@ -95,7 +106,7 @@ fn find_python_with_h5py() -> Option<String> {
 fn generate_fixture(case: &str, python: &str) -> Option<Vec<u8>> {
     let script = gen_script();
     if !script.exists() {
-        eprintln!("Skipping {case}: gen_mat_fixtures.py not found at {script:?}");
+        skip(&format!("{case}: no generator at {script:?}"));
         return None;
     }
 
@@ -116,7 +127,7 @@ fn generate_fixture(case: &str, python: &str) -> Option<Vec<u8>> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        eprintln!("Skipping {case}: fixture generation failed: {stderr}");
+        skip(&format!("{case}: the generator failed: {stderr}"));
         return None;
     }
 
@@ -139,7 +150,7 @@ fn scipy_v5_double_array_parsed_by_consus_mat() {
     let python = match find_python_with_scipy() {
         Some(p) => p,
         None => {
-            eprintln!("Skipping: scipy not available");
+            skip("no Python interpreter with scipy");
             return;
         }
     };
@@ -185,7 +196,7 @@ fn scipy_v5_int32_array_parsed_by_consus_mat() {
     let python = match find_python_with_scipy() {
         Some(p) => p,
         None => {
-            eprintln!("Skipping: scipy not available");
+            skip("no Python interpreter with scipy");
             return;
         }
     };
@@ -227,7 +238,7 @@ fn scipy_v5_char_array_parsed_by_consus_mat() {
     let python = match find_python_with_scipy() {
         Some(p) => p,
         None => {
-            eprintln!("Skipping: scipy not available");
+            skip("no Python interpreter with scipy");
             return;
         }
     };
@@ -262,7 +273,7 @@ fn scipy_v5_logical_array_parsed_by_consus_mat() {
     let python = match find_python_with_scipy() {
         Some(p) => p,
         None => {
-            eprintln!("Skipping: scipy not available");
+            skip("no Python interpreter with scipy");
             return;
         }
     };
@@ -300,7 +311,7 @@ fn scipy_v5_struct_simple_parsed_by_consus_mat() {
     let python = match find_python_with_scipy() {
         Some(p) => p,
         None => {
-            eprintln!("Skipping: scipy not available");
+            skip("no Python interpreter with scipy");
             return;
         }
     };
@@ -359,7 +370,7 @@ fn scipy_v5_double_matrix_parsed_by_consus_mat() {
     let python = match find_python_with_scipy() {
         Some(p) => p,
         None => {
-            eprintln!("Skipping: scipy not available");
+            skip("no Python interpreter with scipy");
             return;
         }
     };
@@ -417,7 +428,7 @@ fn h5py_mat_v73_routes_through_consus_hdf5() {
     let python = match find_python_with_h5py() {
         Some(p) => p,
         None => {
-            eprintln!("Skipping: h5py not available");
+            skip("no Python interpreter with h5py");
             return;
         }
     };
@@ -475,7 +486,7 @@ fn h5py_mat_v73_int32_routes_through_consus_hdf5() {
     let python = match find_python_with_h5py() {
         Some(p) => p,
         None => {
-            eprintln!("Skipping: h5py not available");
+            skip("no Python interpreter with h5py");
             return;
         }
     };

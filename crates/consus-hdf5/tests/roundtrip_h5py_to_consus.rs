@@ -12,7 +12,8 @@
 //! 2. Opens the file with consus.
 //! 3. Asserts the expected dataset structure and values.
 //!
-//! All tests skip gracefully when Python or h5py is unavailable.
+//! The tests skip when Python or h5py is unavailable, or fail if
+//! `CONSUS_REQUIRE_INTEROP` is set, as in CI.
 //!
 //! ## Coverage
 //!
@@ -53,6 +54,16 @@ fn gen_script() -> PathBuf {
         .join("gen_h5py_compressed.py")
 }
 
+/// Report why a test cannot run. It fails if `CONSUS_REQUIRE_INTEROP` is set, as
+/// in CI, and is skipped otherwise.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("CONSUS_REQUIRE_INTEROP").is_none(),
+        "CONSUS_REQUIRE_INTEROP is set: {reason}"
+    );
+    eprintln!("Skipping: {reason}");
+}
+
 fn find_python() -> Option<String> {
     for candidate in &[r"D:\miniforge3\python.exe", "python3", "python"] {
         let ok = Command::new(candidate)
@@ -73,10 +84,13 @@ fn find_python() -> Option<String> {
 fn generate_fixture(case: &str) -> Option<Vec<u8>> {
     let script = gen_script();
     if !script.exists() {
-        eprintln!("Skipping {case}: gen script not found at {script:?}");
+        skip(&format!("{case}: no generator at {script:?}"));
         return None;
     }
-    let python = find_python()?;
+    let Some(python) = find_python() else {
+        skip(&format!("{case}: no Python interpreter with h5py"));
+        return None;
+    };
 
     let tmp = tempfile::NamedTempFile::new().ok()?;
     let tmp_path = tmp.path().to_owned();
@@ -95,7 +109,7 @@ fn generate_fixture(case: &str) -> Option<Vec<u8>> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        eprintln!("Skipping {case}: gen script failed: {stderr}");
+        skip(&format!("{case}: the generator failed: {stderr}"));
         return None;
     }
 

@@ -12,7 +12,8 @@
 //! 3. Invokes `data/verify_consus_output.py --file <path> --case <name>`.
 //! 4. Asserts exit code 0.
 //!
-//! All tests skip gracefully when Python or h5py is unavailable.
+//! The tests skip when Python or h5py is unavailable, or fail if
+//! `CONSUS_REQUIRE_INTEROP` is set, as in CI.
 //!
 //! ## Coverage
 //!
@@ -69,6 +70,16 @@ fn verifier_script() -> PathBuf {
         .join("verify_consus_output.py")
 }
 
+/// Report why a test cannot run. It fails if `CONSUS_REQUIRE_INTEROP` is set, as
+/// in CI, and is skipped otherwise.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("CONSUS_REQUIRE_INTEROP").is_none(),
+        "CONSUS_REQUIRE_INTEROP is set: {reason}"
+    );
+    eprintln!("Skipping: {reason}");
+}
+
 /// Locate a Python interpreter that has `h5py` importable.
 ///
 /// Returns `None` when no suitable interpreter is found, causing tests to
@@ -103,19 +114,10 @@ fn write_temp(bytes: Vec<u8>) -> tempfile::NamedTempFile {
 fn verify_with_h5py(bytes: Vec<u8>, case: &str) {
     let script = verifier_script();
     if !script.exists() {
-        eprintln!(
-            "Skipping {case}: verifier script not found at {:?}. \
-             Run `data/verify_consus_output.py` after generating it.",
-            script
-        );
-        return;
+        return skip(&format!("{case}: no verifier at {script:?}"));
     }
-    let python = match find_python() {
-        Some(p) => p,
-        None => {
-            eprintln!("Skipping {case}: Python interpreter with h5py not found");
-            return;
-        }
+    let Some(python) = find_python() else {
+        return skip(&format!("{case}: no Python interpreter with h5py"));
     };
 
     let tmp = write_temp(bytes);
