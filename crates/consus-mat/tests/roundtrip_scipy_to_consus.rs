@@ -110,7 +110,7 @@ fn generate_fixture(case: &str, python: &str) -> Option<Vec<u8>> {
         return None;
     }
 
-    let tmp = tempfile::NamedTempFile::new().ok()?;
+    let tmp = tempfile::NamedTempFile::new().expect("temporary file");
     let tmp_path = tmp.path().to_owned();
 
     let _guard = PYTHON_SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -123,7 +123,7 @@ fn generate_fixture(case: &str, python: &str) -> Option<Vec<u8>> {
             tmp_path.to_str().unwrap(),
         ])
         .output()
-        .ok()?;
+        .expect("the interpreter that was found");
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -131,7 +131,7 @@ fn generate_fixture(case: &str, python: &str) -> Option<Vec<u8>> {
         return None;
     }
 
-    std::fs::read(&tmp_path).ok()
+    Some(std::fs::read(&tmp_path).expect("the generated file"))
 }
 
 // ---------------------------------------------------------------------------
