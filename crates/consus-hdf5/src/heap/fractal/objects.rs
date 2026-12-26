@@ -14,6 +14,9 @@ const INDIRECT_BLOCK_SIGNATURE: [u8; 4] = *b"FHIB";
 /// Bytes of the signature and version of a block.
 const BLOCK_PREFIX: usize = 5;
 
+/// What a managed object is called in an error.
+const MANAGED: &str = "fractal heap managed object";
+
 /// The objects of one fractal heap.
 ///
 /// It keeps the indirect blocks and the header of the index of huge objects, so
@@ -26,6 +29,40 @@ pub(crate) struct HeapObjects<'a, R> {
     /// Indirect blocks that were read, by address.
     blocks: BTreeMap<u64, Vec<u8>>,
     huge_index: Option<BTreeV2Header>,
+}
+
+/// Where an object is in the file.
+struct Location {
+    address: u64,
+    length: u64,
+    what: &'static str,
+}
+
+/// What a heap ID holds.
+enum Located {
+    /// The object itself.
+    Id(Vec<u8>),
+    File(Location),
+}
+
+/// An object, or the start of one that is too large.
+pub(crate) struct Object {
+    pub(crate) bytes: Vec<u8>,
+    /// Bytes of the whole object.
+    pub(crate) length: u64,
+    /// The most bytes that it could have had.
+    pub(crate) limit: u64,
+}
+
+impl Object {
+    pub(crate) const fn whole(bytes: Vec<u8>) -> Self {
+        let length = bytes.len() as u64;
+        Self {
+            bytes,
+            length,
+            limit: length,
+        }
+    }
 }
 
 /// What an indirect block entry leads to.
@@ -78,15 +115,49 @@ impl<'a, R: ReadAt> HeapObjects<'a, R> {
     /// bytes. It counts against the limit of the heap.
     pub(crate) fn read(&mut self, id: &[u8], cost: usize) -> Result<Vec<u8>> {
         self.source.charge(cost)?;
-        match ObjectId::decode(id, &self.header)? {
-            ObjectId::Tiny(data) => Ok(data.to_vec()),
-            ObjectId::Managed { offset, length } => self.managed(offset, length),
-            ObjectId::Huge(key) => self.huge(key),
+        match self.locate(id)? {
+            Located::Id(bytes) => Ok(bytes),
+            Located::File(location) => self.load(&location),
         }
+    }
+
+    /// Read the object that `id` names, or at most its first `most` bytes if the
+    /// whole object is over the limit of one buffer or of `source`.
+    pub(crate) fn read_or_start(&mut self, id: &[u8], cost: usize, most: u64) -> Result<Object> {
+        self.source.charge(cost)?;
+        let mut location = match self.locate(id)? {
+            Located::Id(bytes) => return Ok(Object::whole(bytes)),
+            Located::File(location) => location,
+        };
+        let length = location.length;
+        let limit = self.source.largest_read(&self.ctx.budget);
+        if length > limit {
+            location.length = limit.min(most);
+        }
+        Ok(Object {
+            bytes: self.load(&location)?,
+            length,
+            limit,
+        })
+    }
+
+    fn locate(&mut self, id: &[u8]) -> Result<Located> {
+        Ok(match ObjectId::decode(id, &self.header)? {
+            ObjectId::Tiny(data) => Located::Id(data.to_vec()),
+            ObjectId::Managed { offset, length } => {
+                Located::File(self.locate_managed(offset, length)?)
+            }
+            ObjectId::Huge(key) => Located::File(self.locate_huge(key)?),
+        })
     }
 
     /// Read a huge object, given what follows the first byte of its ID.
     pub(super) fn huge(&mut self, key: &[u8]) -> Result<Vec<u8>> {
+        let location = self.locate_huge(key)?;
+        self.load(&location)
+    }
+
+    fn locate_huge(&mut self, key: &[u8]) -> Result<Location> {
         self.reject_filters()?;
         let (address, length) = if huge::is_direct(&self.header, self.ctx) {
             huge::direct_location(key, self.ctx)?
@@ -100,14 +171,29 @@ impl<'a, R: ReadAt> HeapObjects<'a, R> {
             };
             huge::indexed_location(self.source, index, key, self.ctx)?
         };
-        self.object(address, length, "fractal heap huge object")
+        Ok(Location {
+            address,
+            length,
+            what: "fractal heap huge object",
+        })
     }
 
     /// Read a managed object.
     pub(super) fn managed(&mut self, offset: u64, length: u64) -> Result<Vec<u8>> {
-        const WHAT: &str = "fractal heap managed object";
+        self.ctx.budget.checked_bytes(length, MANAGED)?;
+        let location = self.locate_managed(offset, length)?;
+        self.load(&location)
+    }
 
-        self.ctx.budget.checked_bytes(length, WHAT)?;
+    fn locate_managed(&mut self, offset: u64, length: u64) -> Result<Location> {
+        let found = |address| {
+            Ok(Location {
+                address,
+                length,
+                what: MANAGED,
+            })
+        };
+
         self.reject_filters()?;
         if self.header.root_indirect_rows == 0 {
             // The root is the first direct block.
@@ -117,7 +203,7 @@ impl<'a, R: ReadAt> HeapObjects<'a, R> {
                 .root_block_address
                 .checked_add(offset)
                 .ok_or(Error::Overflow)?;
-            return self.object(address, length, WHAT);
+            return found(address);
         }
         let mut block = Child::Indirect {
             address: self.header.root_block_address,
@@ -128,7 +214,7 @@ impl<'a, R: ReadAt> HeapObjects<'a, R> {
         // smaller, and there are at most 64 levels.
         loop {
             match block {
-                Child::Object(address) => return self.object(address, length, WHAT),
+                Child::Object(address) => return found(address),
                 Child::Indirect {
                     address,
                     rows,
@@ -229,9 +315,9 @@ impl<'a, R: ReadAt> HeapObjects<'a, R> {
         })
     }
 
-    fn object(&self, address: u64, length: u64, what: &'static str) -> Result<Vec<u8>> {
-        let mut object = self.ctx.budget.zeroed(length, what)?;
-        self.source.read_at(address, &mut object)?;
+    fn load(&self, location: &Location) -> Result<Vec<u8>> {
+        let mut object = self.ctx.budget.zeroed(location.length, location.what)?;
+        self.source.read_at(location.address, &mut object)?;
         Ok(object)
     }
 }

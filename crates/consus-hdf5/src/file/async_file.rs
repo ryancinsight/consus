@@ -32,7 +32,7 @@ use super::async_reader;
 use super::chunked_read::{ChunkedRead, needs_confirmation, resize};
 use super::reader;
 use crate::dataset::pipeline::ChunkBuffers;
-use consus_core::Error;
+use consus_core::{Error, ParseBudget};
 
 // ---------------------------------------------------------------------------
 // AsyncHdf5File
@@ -71,8 +71,14 @@ where
     /// Every address that the methods of this type take or return is an HDF5
     /// address, which counts from the superblock.
     pub async fn open(source: R) -> Result<Self> {
+        Self::open_with_budget(source, ParseBudget::DEFAULT).await
+    }
+
+    /// Open an HDF5 file with other limits on what its metadata may take, as
+    /// [`Hdf5File::open_with_budget`](super::Hdf5File::open_with_budget) does.
+    pub async fn open_with_budget(source: R, budget: ParseBudget) -> Result<Self> {
         let superblock = async_reader::async_read_superblock(&source).await?;
-        let ctx = ParseContext::new(superblock.offset_size, superblock.length_size);
+        let ctx = ParseContext::with_budget(superblock.offset_size, superblock.length_size, budget);
         Ok(Self {
             source: AddressedSource::new(source, superblock.offset),
             superblock,

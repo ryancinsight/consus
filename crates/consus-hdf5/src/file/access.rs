@@ -9,7 +9,7 @@ use crate::superblock::Superblock;
 use alloc::string::String;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
-use consus_core::{NodeType, Result};
+use consus_core::{NodeType, ParseBudget, Result};
 use consus_io::ReadAt;
 
 impl<R: ReadAt + Sync> Hdf5File<R> {
@@ -21,8 +21,24 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// Every address that the methods of this type take or return is an HDF5
     /// address, which counts from the superblock.
     pub fn open(source: R) -> Result<Self> {
+        Self::open_with_budget(source, ParseBudget::DEFAULT)
+    }
+    /// Open an HDF5 file with other limits on what its metadata may take.
+    ///
+    /// `max_alloc_bytes` is the most bytes of one buffer whose size the file
+    /// states, such as the data of one attribute. A listing of links or
+    /// attributes from dense storage may read four times as many. These are 64
+    /// and 256 MiB by default. A file that needs more is
+    /// [`Error::ResourceLimit`](consus_core::Error::ResourceLimit), or an
+    /// attribute [without its data](crate::attribute::Hdf5Attribute::omitted),
+    /// until it is opened with a larger budget. Memory use can grow to a few
+    /// times the budget, so raise it for files that you trust.
+    ///
+    /// The limits on an object header, on the names of a group with a symbol
+    /// table, and on one chunk of a dataset do not depend on the budget.
+    pub fn open_with_budget(source: R, budget: ParseBudget) -> Result<Self> {
         let superblock = Superblock::read_from(&source)?;
-        let ctx = ParseContext::new(superblock.offset_size, superblock.length_size);
+        let ctx = ParseContext::with_budget(superblock.offset_size, superblock.length_size, budget);
         Ok(Self {
             source: AddressedSource::new(source, superblock.offset),
             superblock,

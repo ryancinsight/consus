@@ -75,7 +75,7 @@ mod tests;
 pub use header::{DIRECT_BLOCK_SIGNATURE, FRACTAL_HEAP_SIGNATURE, FractalHeapHeader};
 pub use huge::read_huge_object;
 pub use ids::{FractalHeapId, decode_heap_id};
-pub(crate) use objects::HeapObjects;
+pub(crate) use objects::{HeapObjects, Object};
 pub use read::read_managed_object;
 
 /// Read an unsigned little-endian integer of up to 8 bytes.

@@ -30,12 +30,22 @@ pub struct Hdf5Attribute {
     ///
     /// An element of a variable-length type is a reference to the global heap,
     /// for [`resolve_vl_references`](crate::heap::resolve_vl_references).
+    ///
+    /// Empty if the data was [omitted](Self::omitted).
     pub raw_data: Vec<u8>,
+    /// Why `raw_data` does not have the data, if it was too large to read.
+    pub omitted: Option<OmittedData>,
     /// The values of a variable-length string attribute, up to the first null
     /// byte of each.
     ///
+    /// Bytes that are not UTF-8, whatever character set the datatype states, are
+    /// replaced by U+FFFD. The strings of the file with all their bytes are what
+    /// [`resolve_vl_references`](crate::heap::resolve_vl_references) returns for
+    /// `raw_data`.
+    ///
     /// `None` for every other datatype, for an attribute that was parsed without
-    /// the file, and if the heap does not have them all.
+    /// the file, and if the heap does not have them all or they are larger than
+    /// the byte budget.
     pub strings: Option<Vec<String>>,
     /// Character encoding of the name (0 = ASCII, 1 = UTF-8).
     /// Versions 1 and 2 default to 0 (ASCII).
@@ -44,6 +54,19 @@ pub struct Hdf5Attribute {
     /// Populated by the caller; not present in the attribute message itself.
     pub creation_order: Option<u16>,
 }
+
+/// The data of an attribute that is over the byte budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OmittedData {
+    /// Bytes of the data in the file.
+    pub size: u64,
+    /// Bytes that the budget had left for it.
+    pub limit: u64,
+}
+
+/// The most bytes that an attribute message has before its data: the header, the
+/// encoding of the name, and three fields with a size of 2 bytes, each padded.
+pub(crate) const MAX_PREFIX: u64 = (MIN_HEADER_SIZE + 1 + 3 * (1 << 16)) as u64;
 
 /// Alignment boundary for version 1 attribute message components.
 const V1_ALIGNMENT: usize = 8;
@@ -176,7 +199,7 @@ impl Hdf5Attribute {
     /// - [`Error::UnsupportedFeature`] if the datatype or dataspace is a shared
     ///   message, which is elsewhere in the file.
     pub fn parse(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        Self::parse_with(data, ctx, |kind, _| {
+        Self::parse_with(data, None, ctx, |kind, _| {
             Err(Error::UnsupportedFeature {
                 feature: format!("attribute with a shared message of type {kind:#06x}"),
             })
@@ -184,22 +207,37 @@ impl Hdf5Attribute {
     }
 
     /// Parse an attribute whose datatype and dataspace may be shared messages.
+    ///
+    /// If `data` is only the start of the message, `cut` has the size of the
+    /// whole and the limit that it is over.
     pub(crate) fn parse_shared<R: ReadAt>(
         data: &[u8],
+        cut: Option<OmittedData>,
         shared: &mut SharedMessages<'_, R>,
         ctx: &ParseContext,
     ) -> Result<Self> {
-        Self::parse_with(data, ctx, |kind, reference| shared.resolve(kind, reference))
+        Self::parse_with(data, cut, ctx, |kind, reference| {
+            shared.resolve(kind, reference)
+        })
     }
 
     /// `resolve` gives the content of a shared message, from its type and its
     /// reference.
     fn parse_with(
         data: &[u8],
+        cut: Option<OmittedData>,
         ctx: &ParseContext,
         mut resolve: impl FnMut(u16, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<Self> {
-        let message = Message::split(data)?;
+        let message = Message::split(data).map_err(|error| match cut {
+            // The limit is so low that not even all fields before the data fit.
+            Some(cut) if (data.len() as u64) < MAX_PREFIX => Error::ResourceLimit {
+                what: "attribute message",
+                requested: cut.size,
+                limit: cut.limit,
+            },
+            _ => error,
+        })?;
         let datatype = message.datatype.content(&mut resolve)?;
         let dataspace = message.dataspace.content(&mut resolve)?;
 
@@ -218,32 +256,46 @@ impl Hdf5Attribute {
         } else {
             parse_dataspace(&dataspace, ctx.length_size)?
         };
+        // The number of elements is also what `Shape::num_elements` multiplies.
         let size = if shape.is_null() {
             0
         } else {
             shape
                 .extents()
                 .iter()
-                .try_fold(element_size, |size, extent| {
-                    size.checked_mul(extent.current_size())
+                .try_fold(1usize, |count, extent| {
+                    count.checked_mul(extent.current_size())
                 })
+                .and_then(|count| count.checked_mul(element_size))
                 .ok_or(Error::Overflow)?
         };
-        let raw_data = message
-            .data
-            .get(..size)
-            .ok_or_else(|| Error::InvalidFormat {
-                message: format!(
-                    "attribute data truncated: need {size} bytes, have {}",
-                    message.data.len()
-                ),
-            })?;
+        // What is in the message, which may be more than what was read of it.
+        let available = message.data.len() as u64
+            + cut.map_or(0, |cut| cut.size.saturating_sub(data.len() as u64));
+        let (raw_data, omitted) = match (message.data.get(..size), cut) {
+            (Some(raw_data), _) => (raw_data, None),
+            (None, Some(cut)) if size as u64 <= available => (
+                &[][..],
+                Some(OmittedData {
+                    size: size as u64,
+                    limit: cut.limit,
+                }),
+            ),
+            _ => {
+                return Err(Error::InvalidFormat {
+                    message: format!(
+                        "attribute data truncated: need {size} bytes, have {available}"
+                    ),
+                });
+            }
+        };
 
         Ok(Self {
             name: message.name,
             datatype,
             shape,
             raw_data: Vec::from(raw_data),
+            omitted,
             strings: None,
             name_encoding: message.name_encoding,
             creation_order: None,
@@ -256,12 +308,25 @@ impl Hdf5Attribute {
     /// variable-length string has its value from [`strings`](Self::strings).
     /// Without elements, as with a null dataspace, the value is an empty array.
     ///
+    /// Text of either string type ends at its first null byte. It is taken for
+    /// UTF-8, whatever character set the datatype states, and each sequence that
+    /// is not UTF-8 becomes U+FFFD, without an error. The original bytes are in
+    /// `raw_data`, or in the global heap as [`strings`](Self::strings) says.
+    ///
     /// ## Errors
     ///
+    /// - [`Error::ResourceLimit`] if the data was [omitted](Self::omitted).
     /// - [`Error::UnsupportedFeature`] for variable-length sequences.
     /// - [`Error::InvalidFormat`] for variable-length strings that are not in
-    ///   the global heap.
+    ///   the global heap, or that are larger than the byte budget.
     pub fn decode_value(&self) -> Result<AttributeValue> {
+        if let Some(OmittedData { size, limit }) = self.omitted {
+            return Err(Error::ResourceLimit {
+                what: "attribute data",
+                requested: size,
+                limit,
+            });
+        }
         if !matches!(self.datatype, Datatype::VariableString { .. }) {
             return decode_attribute_value(&self.raw_data, &self.datatype, &self.shape);
         }
@@ -270,7 +335,8 @@ impl Hdf5Attribute {
             Some(texts) => Ok(AttributeValue::StringArray(texts.to_vec())),
             None => Err(Error::InvalidFormat {
                 message: format!(
-                    "strings of attribute {:?} were not read from the global heap",
+                    "strings of attribute {:?} are not all in the global heap, or take more than \
+                     the byte budget",
                     self.name
                 ),
             }),

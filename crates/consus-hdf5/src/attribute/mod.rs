@@ -56,4 +56,6 @@ pub use decode::decode_attribute_value;
 #[cfg(feature = "alloc")]
 pub(crate) use decode::decode_text;
 #[cfg(feature = "alloc")]
-pub use types::Hdf5Attribute;
+pub(crate) use types::MAX_PREFIX;
+#[cfg(feature = "alloc")]
+pub use types::{Hdf5Attribute, OmittedData};

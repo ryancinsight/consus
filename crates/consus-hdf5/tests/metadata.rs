@@ -9,8 +9,8 @@
 //! ones.
 
 use consus_core::{
-    AttributeValue, ByteOrder, CompoundField, Datatype, Error, Extent, LinkType, ReferenceType,
-    Shape, StringEncoding,
+    AttributeValue, ByteOrder, CompoundField, Datatype, Error, Extent, LinkType, ParseBudget,
+    ReferenceType, Shape, StringEncoding,
 };
 use consus_hdf5::{
     address::ParseContext,
@@ -44,10 +44,13 @@ const HEAPS: &[u8] = include_bytes!("data/fractal_heaps.h5");
 const LEGACY: &[u8] = include_bytes!("data/legacy_messages.h5");
 
 /// Offset size, length size, superblock version, and the file.
-const SIZES: [(u8, u8, u8, &[u8]); 8] = [
+const SIZES: [(u8, u8, u8, &[u8]); 11] = [
     (2, 2, 0, include_bytes!("data/sizes_22_v0.h5")),
     (4, 4, 0, include_bytes!("data/sizes_44_v0.h5")),
+    (4, 8, 0, include_bytes!("data/sizes_48_v0.h5")),
+    (8, 2, 0, include_bytes!("data/sizes_82_v0.h5")),
     (4, 4, 1, include_bytes!("data/sizes_44_v1.h5")),
+    (8, 4, 1, include_bytes!("data/sizes_84_v1.h5")),
     (2, 2, 2, include_bytes!("data/sizes_22_v2.h5")),
     (4, 4, 2, include_bytes!("data/sizes_44_v2.h5")),
     (2, 8, 2, include_bytes!("data/sizes_28_v2.h5")),
@@ -318,6 +321,111 @@ fn a_dangling_string_does_not_hide_the_other_attributes() {
     }
 }
 
+/// The attribute `text` has the text `hello` in the heap. h5py reads its byte
+/// 0xE9 as a surrogate, and Rust has none.
+#[test]
+fn text_that_is_not_utf8_has_replacement_characters() {
+    let bytes = SIZES[0].3;
+    let positions: Vec<_> = bytes
+        .windows(5)
+        .enumerate()
+        .filter_map(|(at, window)| (window == b"hello").then_some(at))
+        .collect();
+    let [position] = positions[..] else {
+        panic!("one text: {positions:?}");
+    };
+    let mut latin1 = bytes.to_vec();
+    latin1[position + 1] = 0xE9;
+    let file = open(&latin1);
+    let found = attribute(&file, "g/contiguous", "text");
+    let replaced = "h\u{FFFD}llo";
+    assert_eq!(found.strings.as_deref(), Some(&[replaced.to_string()][..]));
+    assert_eq!(found.decode_value().expect("value"), text(replaced));
+    let original = resolve_vl_references(file.addressed_source(), &found.raw_data, file.context());
+    assert_eq!(original.expect("bytes"), [b"h\xE9llo"]);
+}
+
+/// Open a file with a limit of `bytes` for one buffer.
+fn open_within(file: &[u8], bytes: usize) -> File<'_> {
+    let budget = ParseBudget {
+        max_alloc_bytes: bytes,
+        ..ParseBudget::DEFAULT
+    };
+    let file = Hdf5File::open_with_budget(SliceReader::new(file), budget).expect("open");
+    assert_eq!(file.context().budget, budget);
+    file
+}
+
+/// `dense_0` has 10 attributes of 8 bytes, and `huge` of 5000.
+#[test]
+fn data_over_the_budget_does_not_hide_the_other_attributes() {
+    let file = open_within(SHARED, 4999);
+    let mut found = attributes(&file, "dense_0");
+    let huge = found.iter().position(|a| a.name == "huge").expect("huge");
+    let huge = found.swap_remove(huge);
+    assert_eq!(found.len(), 10);
+    for attribute in &found {
+        let index: u64 = attribute.name["shared ".len()..].parse().expect("number");
+        assert_eq!(
+            attribute.decode_value().expect("value"),
+            AttributeValue::UintArray(vec![index, index * 7])
+        );
+    }
+
+    assert_eq!(
+        (&huge.datatype, &huge.shape),
+        (&integer(8, false), &Shape::fixed(&[5000]))
+    );
+    assert!(huge.raw_data.is_empty());
+    let omitted = huge.omitted.expect("omitted");
+    assert_eq!((omitted.size, omitted.limit), (5000, 4999));
+    let error = huge.decode_value().expect_err("no data");
+    assert!(
+        matches!(
+            error,
+            Error::ResourceLimit {
+                requested: 5000,
+                limit: 4999,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+
+    // In the object header, as a reference to a shared message.
+    let compact = attributes(&file, "compact");
+    let [small, huge] = &compact[..] else {
+        panic!("two attributes: {compact:?}");
+    };
+    assert_eq!(small.decode_value().expect("value"), AttributeValue::Int(1));
+    assert_eq!(huge.omitted.map(|omitted| omitted.size), Some(5001));
+
+    // The message has some more bytes than the data.
+    let huge = attribute(&open_within(SHARED, 6000), "dense_0", "huge");
+    assert_eq!((huge.omitted, huge.raw_data), (None, vec![3; 5000]));
+}
+
+/// A listing may read four times the limit of one buffer.
+#[test]
+fn the_budget_limits_a_listing() {
+    for (bytes, path, links, attributes) in [(DENSE, "many", 0, 481), (HUGE_LINKS, "g", 3, 0)] {
+        let small = open_within(bytes, 1 << 10);
+        let at = address(&small, path);
+        let error = if links == 0 {
+            small.attributes_at(at).err()
+        } else {
+            small.list_group_at(at).err()
+        };
+        assert!(
+            matches!(error, Some(Error::ResourceLimit { .. })),
+            "{path}: {error:?}"
+        );
+        let large = open_within(bytes, 1 << 20);
+        assert_eq!(large.list_group_at(at).expect("links").len(), links);
+        assert_eq!(large.attributes_at(at).expect("list").len(), attributes);
+    }
+}
+
 /// 480 attributes with an index of three levels, and a huge object.
 #[test]
 fn dense_attributes_of_a_deep_index() {
@@ -338,6 +446,21 @@ fn dense_attributes_of_a_deep_index() {
             "{number}"
         );
     }
+}
+
+/// A datatype of size 0 makes the size of the data 0 for any dimensions, whose
+/// product may still overflow.
+#[test]
+fn an_attribute_with_too_many_elements_of_no_size_is_an_error() {
+    // Version 3: name "s", a variable-length string, and a dataspace of 2^80
+    // elements.
+    let mut message = vec![3, 0, 2, 0, 20, 0, 20, 0, 0, b's', 0];
+    message.extend_from_slice(&[0x19, 1, 0, 0, 0, 0, 0, 0]);
+    message.extend_from_slice(&[0x10, 0, 0, 0, 1, 0, 0, 0, 0, 0, 8, 0]);
+    message.extend_from_slice(&[2, 2, 0, 1]);
+    message.extend_from_slice(&(1u64 << 40).to_le_bytes().repeat(2));
+    let result = Hdf5Attribute::parse(&message, &ParseContext::new(8, 8));
+    assert!(matches!(result, Err(Error::Overflow)), "{result:?}");
 }
 
 /// An attribute message that ends before its data, and one with a datatype

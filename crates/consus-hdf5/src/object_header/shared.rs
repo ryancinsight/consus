@@ -33,7 +33,7 @@ use crate::{
     block::{CHECKSUM, verify},
     constants::UNDEFINED_ADDRESS,
     file::reader::{find_message, read_unresolved_header},
-    heap::fractal::HeapObjects,
+    heap::fractal::{HeapObjects, Object},
     metered::Metered,
     superblock,
 };
@@ -236,7 +236,7 @@ impl<'a, R: ReadAt> SharedMessages<'a, R> {
             return Ok(last.content.clone());
         }
         let content = match Reference::parse(reference, self.ctx)? {
-            Reference::Heap(id) => self.heap_object(kind, &id)?,
+            Reference::Heap(id) => self.heap(kind)?.read(&id, 0)?,
             Reference::Object(address) => {
                 let header = read_unresolved_header(self.source, address, self.ctx)?;
                 referenced(&header, kind, address)?.to_vec()
@@ -250,8 +250,19 @@ impl<'a, R: ReadAt> SharedMessages<'a, R> {
         Ok(content)
     }
 
-    /// Read a message of type `kind` from the shared message heap.
-    pub(crate) fn heap_object(&mut self, kind: u16, id: &[u8]) -> Result<Vec<u8>> {
+    /// The attribute message with the bytes `reference`, or its start as
+    /// [`HeapObjects::read_or_start`] says.
+    pub(crate) fn attribute(&mut self, reference: &[u8], cost: usize, most: u64) -> Result<Object> {
+        const KIND: u16 = message_types::ATTRIBUTE;
+
+        match Reference::parse(reference, self.ctx)? {
+            Reference::Heap(id) => self.heap(KIND)?.read_or_start(&id, cost, most),
+            Reference::Object(_) => self.resolve(KIND, reference).map(Object::whole),
+        }
+    }
+
+    /// The heap with the shared messages of type `kind`.
+    pub(crate) fn heap(&mut self, kind: u16) -> Result<&mut HeapObjects<'a, R>> {
         let indexes = match &self.indexes {
             Some(indexes) => indexes,
             None => self.indexes.insert(read_indexes(self.source, self.ctx)?),
@@ -265,7 +276,7 @@ impl<'a, R: ReadAt> SharedMessages<'a, R> {
                 self.heaps.len() - 1
             }
         };
-        self.heaps[position].1.read(id, 0)
+        Ok(&mut self.heaps[position].1)
     }
 }
 

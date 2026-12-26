@@ -30,6 +30,11 @@ impl<'a, R> Metered<'a, R> {
         }
     }
 
+    /// The largest read into one buffer that is within the limits.
+    pub(crate) fn largest_read(&self, budget: &ParseBudget) -> u64 {
+        self.left.get().min(budget.max_alloc_bytes as u64)
+    }
+
     /// Count `bytes` that the operation uses without reading them.
     pub(crate) fn charge(&self, bytes: usize) -> Result<()> {
         let left = self.left.get();

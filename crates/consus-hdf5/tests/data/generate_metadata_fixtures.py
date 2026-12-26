@@ -198,7 +198,12 @@ def shared_messages(name):
             for index in range(10):
                 g.attrs[f"shared {index}"] = np.array([index, index * 7], dtype="<u4")
             g.attrs["huge"] = np.full(5000, 3, dtype="u1")
+        # The object header has a reference to each attribute.
+        g = f.create_group("compact")
+        g.attrs["small"] = np.int16(1)
+        g.attrs["huge"] = np.full(5001, 4, dtype="u1")
     with h5py.File(name, "r") as f:
+        assert f["compact"].attrs["huge"].shape == (5001,)
         for number in range(3):
             assert f[f"plain_{number}"][:].tolist() == list(range(number, number + 5))
             assert f[f"plain_{number}"].attrs["text"] == "hello"
@@ -383,8 +388,14 @@ def main():
     shared_messages("shared_messages.h5")
     fractal_heaps("fractal_heaps.h5")
     legacy_messages("legacy_messages.h5")
-    for case in ((2, 2, 0), (4, 4, 0), (4, 4, 1), (2, 2, 2), (4, 4, 2), (2, 8, 2), (8, 4, 2), (4, 4, 3)):
-        sizes(*case)
+    for superblock, cases in enumerate((
+        ((2, 2), (4, 4), (4, 8), (8, 2)),
+        ((4, 4), (8, 4)),
+        ((2, 2), (4, 4), (2, 8), (8, 4)),
+        ((4, 4),),
+    )):
+        for offsets, lengths in cases:
+            sizes(offsets, lengths, superblock)
 
 
 if __name__ == "__main__":

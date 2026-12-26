@@ -50,4 +50,4 @@ pub use collection::GlobalHeapObject;
 #[cfg(feature = "alloc")]
 pub use reference::resolve_vl_references;
 #[cfg(feature = "alloc")]
-pub(crate) use reference::resolve_within;
+pub(crate) use reference::{Reference, element_size, elements, read_objects};

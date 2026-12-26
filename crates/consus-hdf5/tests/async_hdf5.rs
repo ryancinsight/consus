@@ -196,12 +196,40 @@ fn async_reads_past_a_user_block() {
     }
 }
 
+/// The budget is the one of the synchronous reader. A shared message heap is one of
+/// the structures that it limits.
+#[test]
+fn async_open_with_a_budget() {
+    let bytes = include_bytes!("data/shared_messages.h5").to_vec();
+    run_async(async move {
+        let sync = Hdf5File::open(MemCursor::from_bytes(bytes.clone())).expect("open");
+        let plain = sync.open_path("plain_0").expect("path");
+        for (limit, fits) in [(16, false), (1 << 16, true)] {
+            let budget = ParseBudget {
+                max_alloc_bytes: limit,
+                ..ParseBudget::DEFAULT
+            };
+            let source = AsyncMemReader::from_bytes(bytes.clone());
+            let file = AsyncHdf5File::open_with_budget(source, budget)
+                .await
+                .expect("open");
+            assert_eq!(file.context().budget, budget);
+            let dataset = file.dataset_at(plain).await;
+            match dataset {
+                Ok(dataset) if fits => assert_eq!(dataset.shape, Shape::fixed(&[5])),
+                Err(Error::ResourceLimit { .. }) if !fits => {}
+                other => panic!("{limit}: {other:?}"),
+            }
+        }
+    });
+}
+
 /// Every object of the fixtures of tests/metadata.rs, which has the expected
 /// values, reads alike through both readers: committed datatypes, shared message
 /// heaps, null dataspaces, array members, and other offset and length sizes.
 #[test]
 fn async_metadata_matches_the_sync_reader() {
-    let fixtures: [(&str, &[u8]); 14] = [
+    let fixtures: [(&str, &[u8]); 17] = [
         ("earliest", include_bytes!("data/metadata_earliest.h5")),
         ("v110", include_bytes!("data/metadata_v110.h5")),
         ("latest", include_bytes!("data/metadata_latest.h5")),
@@ -210,7 +238,10 @@ fn async_metadata_matches_the_sync_reader() {
         ("legacy", include_bytes!("data/legacy_messages.h5")),
         ("22 v0", include_bytes!("data/sizes_22_v0.h5")),
         ("44 v0", include_bytes!("data/sizes_44_v0.h5")),
+        ("48 v0", include_bytes!("data/sizes_48_v0.h5")),
+        ("82 v0", include_bytes!("data/sizes_82_v0.h5")),
         ("44 v1", include_bytes!("data/sizes_44_v1.h5")),
+        ("84 v1", include_bytes!("data/sizes_84_v1.h5")),
         ("22 v2", include_bytes!("data/sizes_22_v2.h5")),
         ("44 v2", include_bytes!("data/sizes_44_v2.h5")),
         ("28 v2", include_bytes!("data/sizes_28_v2.h5")),

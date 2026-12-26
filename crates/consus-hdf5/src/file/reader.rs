@@ -35,13 +35,16 @@ use consus_io::ReadAt;
 #[cfg(feature = "alloc")]
 use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
-use crate::attribute::{Hdf5Attribute, decode_text};
+use crate::attribute::{Hdf5Attribute, MAX_PREFIX, OmittedData, decode_text};
 #[cfg(feature = "alloc")]
 use crate::btree::v2::{BTreeV2Header, Records, read_records, record_type};
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
 #[cfg(feature = "alloc")]
-use crate::heap::{fractal::HeapObjects, global::resolve_within};
+use crate::heap::{
+    fractal::{HeapObjects, Object},
+    global::{self, Reference},
+};
 #[cfg(feature = "alloc")]
 use crate::metered::Metered;
 #[cfg(feature = "alloc")]
@@ -291,12 +294,20 @@ pub fn read_dataset_metadata(
 ///
 /// - [`Error::InvalidFormat`] or [`Error::Corrupted`] if a message or the dense
 ///   storage is malformed.
-/// - [`Error::ResourceLimit`] if the attributes take more than four times the
-///   byte budget.
+/// - [`Error::ResourceLimit`] if the names and types of the attributes take more
+///   than the limit below.
 /// - I/O errors propagated from the source.
 ///
-/// A string whose heap reference leads nowhere is not an error here. Its
-/// attribute has no `strings`, and only
+/// ## Limits
+///
+/// The data of one attribute may have as many bytes as the byte budget, and what
+/// is read for all of them together, with their strings, four times as many: 64
+/// and 256 MiB, unless the file was opened with
+/// [another budget](super::Hdf5File::open_with_budget). An attribute over a limit
+/// is in the list without its data, which it says in
+/// [`omitted`](crate::attribute::Hdf5Attribute::omitted), or without `strings`.
+/// Likewise an attribute has no `strings` if one of its heap references leads
+/// nowhere. Only its
 /// [`decode_value`](crate::attribute::Hdf5Attribute::decode_value) fails.
 #[cfg(feature = "alloc")]
 pub fn read_attributes<R: ReadAt>(
@@ -315,10 +326,10 @@ pub fn read_attributes<R: ReadAt>(
         .filter(|m| m.message_type == message_types::ATTRIBUTE)
     {
         let attr = if msg.is_shared() {
-            let message = shared.resolve(message_types::ATTRIBUTE, &msg.data)?;
-            Hdf5Attribute::parse_shared(&message, &mut shared, ctx)?
+            let message = shared.attribute(&msg.data, size_of::<Hdf5Attribute>(), MAX_PREFIX)?;
+            parse_attribute(&message, &mut shared, ctx)?
         } else {
-            Hdf5Attribute::parse_shared(&msg.data, &mut shared, ctx)?
+            Hdf5Attribute::parse_shared(&msg.data, None, &mut shared, ctx)?
         };
         attrs.push(attr);
     }
@@ -623,11 +634,14 @@ fn dense_record_size(length: usize) -> Error {
 /// Unlike the records of dense links, these start with the heap ID. Each heap
 /// object is a raw attribute message payload. If the flags have the bit of a
 /// shared message, the ID is that of an object in the heap of shared messages.
+///
+/// An attribute that is over the limit of one buffer, or over what the limit of all
+/// has left, does not have its data. The others do.
 #[cfg(feature = "alloc")]
-fn collect_dense_attributes<R: ReadAt>(
+fn collect_dense_attributes<'a, R: ReadAt>(
     index: &Records,
-    mut heap: HeapObjects<'_, R>,
-    shared: &mut SharedMessages<'_, R>,
+    mut heap: HeapObjects<'a, R>,
+    shared: &mut SharedMessages<'a, R>,
     attrs: &mut Vec<Hdf5Attribute>,
     ctx: &ParseContext,
 ) -> Result<()> {
@@ -639,61 +653,103 @@ fn collect_dense_attributes<R: ReadAt>(
             .split_at_checked(heap.id_length())
             .filter(|(_, rest)| rest.len() == REST)
             .ok_or_else(|| dense_record_size(record.len()))?;
-        let message = if rest[0] & shared::SHARED != 0 {
-            shared.heap_object(message_types::ATTRIBUTE, id)?
+        let heap = if rest[0] & shared::SHARED != 0 {
+            shared.heap(message_types::ATTRIBUTE)?
         } else {
-            heap.read(id, size_of::<Hdf5Attribute>())?
+            &mut heap
         };
-        attrs.push(Hdf5Attribute::parse_shared(&message, shared, ctx)?);
+        let message = heap.read_or_start(id, size_of::<Hdf5Attribute>(), MAX_PREFIX)?;
+        attrs.push(parse_attribute(&message, shared, ctx)?);
     }
     Ok(())
+}
+
+/// Parse an attribute message, or the start of one that is over a limit.
+#[cfg(feature = "alloc")]
+fn parse_attribute<R: ReadAt>(
+    message: &Object,
+    shared: &mut SharedMessages<'_, R>,
+    ctx: &ParseContext,
+) -> Result<Hdf5Attribute> {
+    let cut = (message.length > message.bytes.len() as u64).then_some(OmittedData {
+        size: message.length,
+        limit: message.limit,
+    });
+    Hdf5Attribute::parse_shared(&message.bytes, cut, shared, ctx)
 }
 
 /// Read the values of the variable-length string attributes in `attrs`.
 ///
 /// They are resolved together, so that a heap collection with the strings of
-/// several attributes, as usual, is read once.
+/// several attributes, as usual, is read once. An attribute with a string that
+/// leads nowhere, or that is over the limit of `source`, stays without `strings`.
 #[cfg(feature = "alloc")]
 fn resolve_strings<R: ReadAt>(
     source: &Metered<'_, R>,
     attrs: &mut [Hdf5Attribute],
     ctx: &ParseContext,
 ) -> Result<()> {
-    let size = 8 + ctx.offset_bytes();
-    let is_text = |attr: &Hdf5Attribute| {
-        matches!(attr.datatype, Datatype::VariableString { .. })
-            && attr.raw_data.len() == size * attr.shape.num_elements()
-    };
-    let references: Vec<u8> = attrs
-        .iter()
-        .filter(|attr| is_text(attr))
-        .flat_map(|attr| attr.raw_data.iter().copied())
-        .collect();
-    let texts = attrs.iter_mut().filter(|attr| is_text(attr));
-    match resolve_within(source, &references, ctx) {
-        Ok(values) => {
-            let mut values = values.iter().map(|value| decode_text(value));
-            for attr in texts {
-                let count = attr.raw_data.len() / size;
-                attr.strings = Some(values.by_ref().take(count).collect());
-            }
+    /// The attribute and the element that a string is for.
+    type Key = (usize, usize);
+
+    let mut references = Vec::new();
+    for (position, attr) in attrs.iter_mut().enumerate() {
+        if !matches!(attr.datatype, Datatype::VariableString { .. }) || attr.omitted.is_some() {
+            continue;
         }
-        // One bad reference must not hide the other attributes.
-        Err(error) if leads_nowhere(&error) => {
-            for attr in texts {
-                match resolve_within(source, &attr.raw_data, ctx) {
-                    Ok(values) => {
-                        attr.strings =
-                            Some(values.iter().map(|value| decode_text(value)).collect());
+        let count = attr.shape.num_elements();
+        if Some(attr.raw_data.len()) != count.checked_mul(global::element_size(ctx))
+            || source
+                .charge(count * (size_of::<Reference<Key>>() + size_of::<String>()))
+                .is_err()
+        {
+            continue;
+        }
+        let start = references.len();
+        let mut valid = true;
+        for (element, target) in global::elements(&attr.raw_data, ctx).enumerate() {
+            let Some((address, index)) = target else {
+                continue;
+            };
+            let Ok(object) = u16::try_from(index) else {
+                valid = false;
+                break;
+            };
+            references.push(Reference {
+                address,
+                object,
+                key: (position, element),
+            });
+        }
+        if valid {
+            attr.strings = Some(vec![String::new(); count]);
+        } else {
+            references.truncate(start);
+        }
+    }
+    global::read_objects(
+        source,
+        &mut references,
+        ctx,
+        |bytes| source.charge(bytes),
+        |references, object| {
+            match object {
+                Ok(Some(text)) => {
+                    let (attribute, element) = references[0].key;
+                    if let Some(strings) = &mut attrs[attribute].strings {
+                        strings[element] = decode_text(text);
                     }
-                    Err(error) if leads_nowhere(&error) => {}
-                    Err(error) => return Err(error),
+                }
+                Err(error) if !leads_nowhere(&error) => return Err(error),
+                Ok(None) | Err(_) => {
+                    for reference in references {
+                        attrs[reference.key.0].strings = None;
+                    }
                 }
             }
-        }
-        Err(error) => return Err(error),
-    }
-    Ok(())
+            Ok(())
+        },
+    )
 }
 
 /// Whether an error comes from the content of the file, and not from reading it.
