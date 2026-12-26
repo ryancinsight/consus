@@ -276,13 +276,7 @@ mod tests {
 
     /// Invariant: when root has only dataset children (no group children), result is empty.
     ///
-    /// A minimal HDF5 file with zero root links causes `list_group_at` to fall
-    /// through from an empty v2 link list to the v1 symbol table path, which
-    /// returns an error because no SYMBOL_TABLE message is present.  The test
-    /// therefore uses a file with one dataset at root so the link list is
-    /// non-empty; all children are datasets, which are filtered out, producing
-    /// an empty Vec.  This exercises the same invariant: no group-type children
-    /// → empty result.
+    /// The file has one dataset at the root, which is filtered out.
     #[test]
     fn list_typed_group_children_returns_empty_when_no_group_children() {
         let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());

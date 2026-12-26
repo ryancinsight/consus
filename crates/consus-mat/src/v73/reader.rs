@@ -10,7 +10,7 @@ mod imp {
         MatStructArray,
     };
     use alloc::{format, string::String, vec, vec::Vec};
-    use consus_core::{AttributeValue, Datatype, NodeType, ParseBudget};
+    use consus_core::{AttributeValue, Datatype, LinkType, NodeType, ParseBudget};
     use consus_hdf5::dataset::{Hdf5Dataset, StorageLayout};
     use consus_hdf5::file::Hdf5File;
     use consus_io::{ReadAt, SliceReader};
@@ -59,8 +59,8 @@ mod imp {
         walk.list_links(root.len())?;
         let mut vars = Vec::new();
         for entry in root {
-            let (name, addr, _) = entry;
-            if name.starts_with("#") || name == "refs" {
+            let (name, addr, link_type) = entry;
+            if name.starts_with("#") || name == "refs" || link_type != LinkType::Hard {
                 continue;
             }
             let array = load_variable(file, addr, &mut walk)?;
@@ -376,8 +376,10 @@ mod imp {
                 "v7.3 sparse datasets are not supported",
             )));
         }
-        let children = file.list_group_at(addr).map_err(MatError::from)?;
+        let mut children = file.list_group_at(addr).map_err(MatError::from)?;
         walk.list_links(children.len())?;
+        // MATLAB writes hard links only. Another link has no object here.
+        children.retain(|(_, _, link_type)| *link_type == LinkType::Hard);
         if class == "struct" {
             // Preserve struct array shape from the MATLAB_dims attribute.
             // For a non-scalar struct array, MATLAB_dims encodes [M, N, ...].

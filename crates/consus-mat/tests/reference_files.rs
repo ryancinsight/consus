@@ -249,6 +249,19 @@ fn v73_array_without_storage_has_its_fill_value() {
     assert_eq!(f64s(&array.real_data), [9.0; 6]);
 }
 
+/// A soft link has no object of its own, so it is not a variable or a field.
+#[cfg(feature = "v73")]
+#[test]
+fn v73_soft_links_are_not_variables() {
+    let variables = load(include_bytes!("data/soft_links_v73.mat"), MatVersion::V73);
+    let names: Vec<&str> = variables.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["d", "s"]);
+    let MatArray::Struct(fields) = variable(&variables, "s") else {
+        panic!("a struct");
+    };
+    assert_eq!(fields.field_names().collect::<Vec<_>>(), ["a"]);
+}
+
 /// Layouts that MATLAB writes and the reader does not decode yet. Read as plain
 /// datasets they give wrong values: the dimensions of an empty array, the
 /// addresses in object references, or a cell array of three index vectors.

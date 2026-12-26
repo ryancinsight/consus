@@ -357,6 +357,12 @@ pub fn read_attributes<R: ReadAt>(
 // Group child enumeration — version 1 (symbol table)
 // ---------------------------------------------------------------------------
 
+/// Name, object header address, type, and soft link target of a link.
+///
+/// The address of a link that is not hard is [`UNDEFINED_ADDRESS`].
+#[cfg(feature = "alloc")]
+pub(crate) type GroupLink = (String, u64, consus_core::LinkType, Option<String>);
+
 /// List children of a v1 group via symbol table + B-tree v1 + local heap.
 ///
 /// Returns `(name, object_header_address)` pairs for each child link.
@@ -379,6 +385,21 @@ pub fn list_group_v1<R: ReadAt>(
     header: &ObjectHeader,
     ctx: &ParseContext,
 ) -> Result<Vec<(String, u64)>> {
+    Ok(list_symbol_table(source, header, ctx)?
+        .into_iter()
+        .map(|(name, address, ..)| (name, address))
+        .collect())
+}
+
+/// List the links of a v1 group, with the targets of its soft links.
+///
+/// The errors are those of [`list_group_v1`].
+#[cfg(feature = "alloc")]
+pub(crate) fn list_symbol_table<R: ReadAt>(
+    source: &R,
+    header: &ObjectHeader,
+    ctx: &ParseContext,
+) -> Result<Vec<GroupLink>> {
     use crate::group::symbol_table::SymbolTableMessage;
 
     let st_msg =
@@ -418,7 +439,19 @@ pub fn list_group_v1<R: ReadAt>(
     Ok(children)
 }
 
-/// Recursively collect `(name, object_header_address)` from a B-tree v1.
+/// The text at an offset in a local heap, up to its null terminator, or `None`
+/// if there is none or it is not UTF-8.
+#[cfg(feature = "alloc")]
+fn heap_text(heap_data: &[u8], offset: u64) -> Option<String> {
+    let text = heap_data.get(usize::try_from(offset).ok()?..)?;
+    let text = text.split(|&byte| byte == 0).next()?;
+    match core::str::from_utf8(text) {
+        Ok(text) if !text.is_empty() => Some(String::from(text)),
+        _ => None,
+    }
+}
+
+/// Recursively collect the links of a group from a B-tree v1.
 ///
 /// Leaf nodes (level 0) point to symbol table nodes ("SNOD"); internal
 /// nodes recurse into children.
@@ -436,11 +469,11 @@ fn collect_btree_v1_leaves<R: ReadAt>(
     btree_address: u64,
     ctx: &ParseContext,
     heap_data: &[u8],
-    children: &mut Vec<(String, u64)>,
+    children: &mut Vec<GroupLink>,
     descent: u16,
 ) -> Result<()> {
     use crate::btree::v1::BTreeV1Header;
-    use crate::group::symbol_table::SymbolTableNode;
+    use crate::group::symbol_table::{SymbolCacheType, SymbolTableNode};
 
     let descent = ctx.budget.descend(descent, "b-tree v1 group tree depth")?;
 
@@ -469,19 +502,24 @@ fn collect_btree_v1_leaves<R: ReadAt>(
             let snod = SymbolTableNode::parse(source, child_addr, ctx)?;
 
             for entry in &snod.entries {
-                let name_off = entry.name_offset as usize;
-                if name_off < heap_data.len() {
-                    let name_end = heap_data[name_off..]
-                        .iter()
-                        .position(|&b| b == 0)
-                        .unwrap_or(heap_data.len() - name_off);
-                    if let Ok(name) =
-                        core::str::from_utf8(&heap_data[name_off..name_off + name_end])
-                        && !name.is_empty()
-                    {
-                        children.push((String::from(name), entry.object_header_address));
-                    }
-                }
+                let Some(name) = heap_text(heap_data, entry.name_offset) else {
+                    continue;
+                };
+                // The entry of a soft link has no object, and the offset of its
+                // target instead of cached metadata.
+                let (address, kind, target) = match entry.cache {
+                    SymbolCacheType::SymbolicLink { link_target_offset } => (
+                        UNDEFINED_ADDRESS,
+                        consus_core::LinkType::Soft,
+                        heap_text(heap_data, link_target_offset.into()),
+                    ),
+                    _ => (
+                        entry.object_header_address,
+                        consus_core::LinkType::Hard,
+                        None,
+                    ),
+                };
+                children.push((name, address, kind, target));
             }
         }
     } else {
@@ -513,7 +551,7 @@ pub fn list_group_v2<R: ReadAt>(
     source: &R,
     header: &ObjectHeader,
     ctx: &ParseContext,
-) -> Result<Vec<(String, u64, consus_core::LinkType, Option<String>)>> {
+) -> Result<Vec<GroupLink>> {
     let mut children = Vec::new();
 
     // Compact storage: direct link messages (0x0006).
@@ -528,12 +566,11 @@ pub fn list_group_v2<R: ReadAt>(
     }
 
     // Dense storage: Link Info message (0x0002) -> fractal heap + B-tree v2.
-    if let Some(li_msg) = find_message(header, message_types::LINK_INFO)
-        && let Ok(link_info) = crate::link::LinkInfo::parse(li_msg.body()?, ctx)
-        && link_info.fractal_heap_address != UNDEFINED_ADDRESS
-    {
-        let dense = collect_dense_links(source, &link_info, ctx)?;
-        children.extend(dense);
+    if let Some(li_msg) = find_message(header, message_types::LINK_INFO) {
+        let link_info = crate::link::LinkInfo::parse(li_msg.body()?, ctx)?;
+        if link_info.fractal_heap_address != UNDEFINED_ADDRESS {
+            children = collect_dense_links(source, &link_info, ctx)?;
+        }
     }
 
     Ok(children)
@@ -542,10 +579,6 @@ pub fn list_group_v2<R: ReadAt>(
 // ---------------------------------------------------------------------------
 // Dense link enumeration (v2 groups with fractal heap + B-tree v2)
 // ---------------------------------------------------------------------------
-
-/// Name, object header address, type, and soft link target of a link.
-#[cfg(feature = "alloc")]
-type GroupLink = (String, u64, consus_core::LinkType, Option<String>);
 
 /// Enumerate links from dense storage: fractal heap + B-tree v2 (record type 5).
 ///

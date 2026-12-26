@@ -163,6 +163,9 @@
   budget.max_alloc_bytes)`, and is `#[must_use]`; the three framings no longer
   implement it. `flate2_decompress::<ZlibFraming>` under a caller budget now
   admits a declaration above it, as the gzip and raw framings already did.
+- [minor] `consus-hdf5`: `Hdf5File::find_path` gives the address of an object that
+  may be absent, or `None`. It is `open_path` with `None` for `NotFound`, so a
+  group that cannot be read is still an error.
 
 ### Fixed
 
@@ -381,6 +384,14 @@
   and those of Consus declared ASCII to other readers. UTF-8 strings written by
   0.6.1 and earlier still read as UTF-8. The padding type is not reported yet
   ([#374](https://github.com/ryancinsight/consus/issues/374)).
+- [patch] `consus-hdf5` follows the soft links of a version 1 group, which is the
+  format that h5py and MATLAB write by default. `open_path` had `NotFound` for
+  such a link, and the listing of the group left it out. `open_path` also said
+  that nothing was there if a version 1 group or the link
+  information of a version 2 group was damaged. It returns the error now. The
+  listing of an empty version 2 root group is empty, where it was an error.
+  `consus-netcdf` and `consus-mat` leave out soft and external links, which failed
+  the read of a file with version 2 groups.
 
 ## [consus-raster 0.6.1]
 
