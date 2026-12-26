@@ -428,10 +428,11 @@ def test_h5py_latin1_text_takes_linear_time() -> None:
         file = moved.ljust(end, b"\0") + header + objects + bytes(16)
         hf = consus.Hdf5File.open_path(file)
         times = []
-        for _ in range(3):
-            before = time.process_time()
+        # Not `process_time`, which only ticks every 16 ms on Windows.
+        for _ in range(5):
+            before = time.perf_counter()
             found = hf.attributes_at("g")
-            times.append(time.process_time() - before)
+            times.append(time.perf_counter() - before)
         return found, min(times)
 
     names = [f"k{index:05}" for index in range(count)]
