@@ -23,6 +23,13 @@ dataset reads (including a streaming `std::io::Read` over the
 payload, `Hdf5File::contiguous_dataset_reader`), chunked dataset reads, and
 dense link/attribute enumeration.
 
+Attributes come from object headers and from dense storage, with managed, tiny,
+and huge heap objects. `Hdf5File::attributes_at` reads the text of
+variable-length strings. Committed datatypes and shared message heaps are
+followed, null dataspaces have no elements, and offsets and lengths have 2, 4, or
+8 bytes. The checksums of version 2 B-trees are verified. Fractal heaps with I/O
+filters are `UnsupportedFeature`. See `tests/metadata.rs`.
+
 Chunked reads cover data layout versions 3, 4 and 5 with every chunk index:
 version 1 B-tree, single chunk, implicit, fixed array, extensible array, and
 version 2 B-tree. Elements without storage have the fill value. Index checksums

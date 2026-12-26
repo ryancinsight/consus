@@ -4,6 +4,25 @@
 
 ### Breaking
 
+- [minor] `consus-hdf5`: `Hdf5Attribute` has a new public field, `strings`, with
+  the values of a variable-length string attribute, so a struct literal needs it.
+  `decode_value` gives them, as `String` or `StringArray`, where it gave `Bytes`
+  with the references to the global heap. `raw_data` still has the references.
+  `decode_attribute_value`, which has no file to look in, returns
+  `UnsupportedFeature` for variable-length strings and sequences. A string that
+  is not in the heap fails `decode_value` of its attribute, and not
+  `attributes_at`
+  ([#315](https://github.com/ryancinsight/consus/issues/315)).
+- [minor] `consus-hdf5`: `Hdf5Attribute::raw_data` has the bytes of the elements,
+  without the padding of the message. A message with less data than its elements
+  need is `InvalidFormat`
+  ([#314](https://github.com/ryancinsight/consus/issues/314)).
+- [minor] `consus-hdf5`: a dataset or attribute with a null dataspace has the new
+  shape `Shape::null()`, which is not a scalar. `read_dataset_raw` returns no
+  bytes for it, and the attribute decodes to an empty array. In the Python
+  binding, `dataset_at(path).shape` is `None`, as in h5py. `consus-mat` returns
+  `UnsupportedFeature`
+  ([#287](https://github.com/ryancinsight/consus/issues/287)).
 - [minor] `consus-mat`: `MatCharArray::data` is `Vec<u16>`, the UTF-16 code units
   that MATLAB stores, where it was a `String`. `new` takes the units, `data()`
   returns `&[u16]`, and `to_string_lossy` gives the former string.
@@ -65,6 +84,23 @@
 
 ### Added
 
+- [minor] `consus-core`: `Shape::null` and `Shape::is_null`, for an object that
+  has a datatype and no elements.
+- [minor] `consus-hdf5` follows shared header messages: committed datatypes of
+  datasets and attributes, and the shared message heaps that
+  `H5Pset_shared_mesg_nindexes` creates, for dataspaces, datatypes, fill values,
+  filter pipelines, and attributes. The asynchronous reader does too.
+  `read_object_header` and `async_read_object_header` put the content in place of
+  the reference. `HeaderMessage::is_shared` and `HeaderMessage::body` tell the two
+  apart. `dataset_at_with_ieee_float_encoding` admits a committed datatype
+  ([#339](https://github.com/ryancinsight/consus/issues/339)).
+- [minor] `consus-hdf5`: `encode_dataspace_in` and `encode_attribute_in` encode for
+  the length size of a file. `encode_dataspace` and `encode_attribute` stay for
+  lengths of 8 bytes.
+- [minor] `consus-hdf5`: `btree::v2::record_type` has the names of types 1 to 4,
+  which are huge objects of fractal heaps, and `SHARED_MSG` for type 7. The former
+  names of these types, and `HUGE_OBJECT` for a type 48 that the format does not
+  have, are deprecated.
 - [minor] `consus-hdf5` reads every chunk index of data layout versions 3, 4, and
   5: a version 1 B-tree of any depth, a single chunk, an implicit index, a fixed
   array with or without pages, an extensible array, and a version 2 B-tree. HDF5
@@ -121,6 +157,47 @@
 
 ### Fixed
 
+- [patch] `consus-hdf5` reads files whose offsets or lengths have 2 or 4 bytes.
+  Dimensions have the size of lengths, where 8 bytes were read, which gave a
+  chunked dataset megabytes of zeros after its values. The undefined address of
+  every offset size is read as `UNDEFINED_ADDRESS`, so a dataset without storage
+  has its fill value, also through `consus-netcdf`, `consus-mat`, and the Python
+  binding. The padding of global heap headers is skipped. The writer had the same
+  dimension size, and libhdf5 opens the files that it writes now.
+  `parse_dataspace` takes the length size, where it took the offset size and
+  ignored it ([#367](https://github.com/ryancinsight/consus/issues/367)).
+- [patch] `consus-hdf5` reads dense attributes, which is how HDF5 1.8 and later
+  formats store more than 8 attributes of an object. The heap ID comes first in a
+  record of their name index
+  ([#283](https://github.com/ryancinsight/consus/issues/283)).
+- [patch] `consus-hdf5` reads tiny and huge objects of fractal heaps. The type of
+  a heap ID was read from the bits of its version, and the B-tree of huge objects
+  with another record layout. An ID with room for the address and length of a huge
+  object holds these. A heap with I/O filters is `UnsupportedFeature`, where it
+  gave the filtered bytes
+  ([#363](https://github.com/ryancinsight/consus/issues/363)).
+- [patch] `consus-hdf5` locates the blocks of a fractal heap as libhdf5 does. The
+  number of rows that the root block starts with does not change their sizes, and
+  the rows of a nested indirect block follow from its size
+  ([#364](https://github.com/ryancinsight/consus/issues/364)).
+- [patch] `consus-hdf5` verifies the checksum of the header and each node of a
+  version 2 B-tree, and returns `Corrupted` if it does not match
+  ([#365](https://github.com/ryancinsight/consus/issues/365)).
+- [patch] `consus-hdf5` reads compound datatypes of version 2, which h5py writes by
+  default for a compound with an array member. In version 1, the dimensions of a
+  member give it an array datatype
+  ([#284](https://github.com/ryancinsight/consus/issues/284)).
+- [patch] `consus-hdf5`: the asynchronous reader follows the continuation blocks of
+  version 2 object headers. It looked for them with another message layout.
+- [patch] `consus-hdf5` bounds a listing of links or attributes to four times the
+  byte budget, 256 MiB. In a small file, many index records could name one large
+  heap object, or many pointers one node.
+- [patch] `consus-hdf5` writes a dataset without data with an undefined address.
+  libhdf5 did not open one with an extent of 0.
+- [patch] Python binding: `attributes_at` returns the text of a variable-length
+  string attribute, where it returned the reference to the global heap. An array
+  of strings has a null byte between two of them
+  ([#315](https://github.com/ryancinsight/consus/issues/315)).
 - [patch] `consus-compression`: `Fletcher32` is the checksum of libhdf5. It sums
   big-endian words, puts an odd last byte in the high half of a word, and keeps
   `0xFFFF` for a multiple of 65535. It gave another value for nearly every input,
