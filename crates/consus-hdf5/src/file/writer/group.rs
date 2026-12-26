@@ -8,6 +8,8 @@ use super::{
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
 #[cfg(feature = "alloc")]
+use crate::group::symbol_table::SymbolTableEntry;
+#[cfg(feature = "alloc")]
 use crate::object_header::message_types;
 #[cfg(feature = "alloc")]
 use crate::property_list::GroupCreationProps;
@@ -89,7 +91,8 @@ fn write_v1_symbol_table_node<W: WriteAt>(
     object_addresses: &[u64],
 ) -> Result<u64> {
     let s = state.ctx.offset_bytes();
-    let entry_size = 2 * s + 24;
+    let l = state.ctx.length_bytes();
+    let entry_size = SymbolTableEntry::entry_size(&state.ctx);
     let total = 8 + name_offsets.len() * entry_size;
     let addr = state.allocate_aligned(total as u64);
     let mut buf = vec![0u8; total];
@@ -102,13 +105,9 @@ fn write_v1_symbol_table_node<W: WriteAt>(
         name_offsets.iter().zip(object_addresses).enumerate()
     {
         let base = 8 + idx * entry_size;
-        write_offset(&mut buf[base..base + s], s, name_offset);
-        write_offset(&mut buf[base + s..base + 2 * s], s, object_address);
-        LittleEndian::write_u32(&mut buf[base + 2 * s..base + 2 * s + 4], 1);
-        LittleEndian::write_u32(&mut buf[base + 2 * s + 4..base + 2 * s + 8], 0);
-        for byte in &mut buf[base + 2 * s + 8..base + 2 * s + 24] {
-            *byte = 0;
-        }
+        write_offset(&mut buf[base..base + l], l, name_offset);
+        write_offset(&mut buf[base + l..base + l + s], s, object_address);
+        LittleEndian::write_u32(&mut buf[base + l + s..base + l + s + 4], 1);
     }
 
     sink.write_at(addr, &buf)?;

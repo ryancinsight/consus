@@ -35,13 +35,15 @@
 //!
 //! | Offset | Size | Field |
 //! |--------|------|-------|
-//! | 0      | S    | Link name offset into local heap data segment |
-//! | S      | S    | Object header address |
-//! | 2S     | 4    | Cache type (little-endian u32) |
-//! | 2S+4   | 4    | Reserved (must be zero) |
-//! | 2S+8   | 16   | Scratch-pad space (interpretation depends on cache type) |
+//! | 0      | L    | Link name offset into local heap data segment |
+//! | L      | S    | Object header address |
+//! | L+S    | 4    | Cache type (little-endian u32) |
+//! | L+S+4  | 4    | Reserved (must be zero) |
+//! | L+S+8  | 16   | Scratch-pad space (interpretation depends on cache type) |
 //!
-//! Total entry size: `2*S + 24` bytes.
+//! Total entry size: `L + S + 24` bytes, where `L` = `length_size`. The
+//! specification gives the name offset `S` bytes, but libhdf5 writes and reads
+//! it as a length.
 //!
 //! ### Cache Types
 //!
@@ -191,13 +193,13 @@ pub enum SymbolCacheType {
 ///
 /// | Offset | Size | Field |
 /// |--------|------|-------|
-/// | 0      | S    | Link name offset into local heap |
-/// | S      | S    | Object header address |
-/// | 2S     | 4    | Cache type |
-/// | 2S+4   | 4    | Reserved |
-/// | 2S+8   | 16   | Scratch-pad space |
+/// | 0      | L    | Link name offset into local heap |
+/// | L      | S    | Object header address |
+/// | L+S    | 4    | Cache type |
+/// | L+S+4  | 4    | Reserved |
+/// | L+S+8  | 16   | Scratch-pad space |
 ///
-/// Total: `2*S + 24` bytes.
+/// Total: `L + S + 24` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SymbolTableEntry {
     /// Byte offset of the null-terminated link name within the local heap
@@ -212,9 +214,9 @@ pub struct SymbolTableEntry {
 impl SymbolTableEntry {
     /// Size in bytes of one symbol table entry for the given context.
     ///
-    /// Formula: `2 * offset_size + 4 (cache type) + 4 (reserved) + 16 (scratch-pad) = 2S + 24`.
+    /// Formula: `length_size + offset_size + 4 (cache type) + 4 (reserved) + 16 (scratch-pad)`.
     pub const fn entry_size(ctx: &ParseContext) -> usize {
-        2 * ctx.offset_bytes() + 4 + 4 + SCRATCH_PAD_SIZE
+        ctx.length_bytes() + ctx.offset_bytes() + 4 + 4 + SCRATCH_PAD_SIZE
     }
 
     /// Parse a single symbol table entry from a buffer.
@@ -223,7 +225,7 @@ impl SymbolTableEntry {
     ///
     /// * `data` — Buffer starting at the first byte of the entry. Must
     ///   contain at least [`entry_size`](Self::entry_size) bytes.
-    /// * `ctx`  — Parsing context carrying `offset_size`.
+    /// * `ctx`  — Parsing context carrying `offset_size` and `length_size`.
     ///
     /// # Errors
     ///
@@ -248,19 +250,15 @@ impl SymbolTableEntry {
             });
         }
 
-        let name_offset = ctx.read_offset(data);
-        let object_header_address = ctx.read_offset(&data[s..]);
+        let (name_offset, data) = data.split_at(ctx.length_bytes());
+        let name_offset = ctx.read_length(name_offset);
+        let (object_header_address, data) = data.split_at(s);
+        let object_header_address = ctx.read_offset(object_header_address);
 
-        let cache_type_raw = u32::from_le_bytes([
-            data[2 * s],
-            data[2 * s + 1],
-            data[2 * s + 2],
-            data[2 * s + 3],
-        ]);
+        let cache_type_raw = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
 
-        // Scratch-pad starts at offset 2S + 8 and spans 16 bytes.
-        let scratch_start = 2 * s + 8;
-        let scratch = &data[scratch_start..scratch_start + SCRATCH_PAD_SIZE];
+        // Four reserved bytes are before the scratch-pad.
+        let scratch = &data[8..8 + SCRATCH_PAD_SIZE];
 
         let cache = match cache_type_raw {
             0 => SymbolCacheType::None,
@@ -333,7 +331,7 @@ impl SymbolTableNode {
     ///
     /// * `source`  — Random-access byte source implementing [`ReadAt`].
     /// * `address` — File offset of the first byte of the SNOD signature.
-    /// * `ctx`     — Parsing context carrying `offset_size`.
+    /// * `ctx`     — Parsing context carrying `offset_size` and `length_size`.
     ///
     /// # Errors
     ///
@@ -466,6 +464,44 @@ mod tests {
     fn entry_size_matches_spec() {
         assert_eq!(SymbolTableEntry::entry_size(&ctx8()), 2 * 8 + 24);
         assert_eq!(SymbolTableEntry::entry_size(&ctx4()), 2 * 4 + 24);
+        assert_eq!(SymbolTableEntry::entry_size(&ParseContext::new(4, 8)), 36);
+        assert_eq!(SymbolTableEntry::entry_size(&ParseContext::new(8, 2)), 34);
+    }
+
+    /// Entries that h5py 3.16 (HDF5 2.0) wrote for the group `g`, with the sizes
+    /// of offsets and lengths that `H5Pset_sizes` was given.
+    #[test]
+    fn entries_of_libhdf5_with_mixed_sizes() {
+        let offsets_4_lengths_8 = [
+            0x20, 0, 0, 0, 0, 0, 0, 0, 0xdc, 0x06, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x10, 0, 0,
+            0x04, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let offsets_8_lengths_2 = [
+            0x20, 0, 0x8c, 0x06, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x10, 0, 0, 0, 0,
+            0, 0, 0xb4, 0x06, 0, 0, 0, 0, 0, 0,
+        ];
+        for (data, ctx, address, heap_address) in [
+            (
+                &offsets_4_lengths_8[..],
+                ParseContext::new(4, 8),
+                0x6dc,
+                0x704,
+            ),
+            (&offsets_8_lengths_2, ParseContext::new(8, 2), 0x68c, 0x6b4),
+        ] {
+            assert_eq!(SymbolTableEntry::entry_size(&ctx), data.len());
+            assert_eq!(
+                SymbolTableEntry::parse(data, &ctx).expect("entry"),
+                SymbolTableEntry {
+                    name_offset: 0x20,
+                    object_header_address: address,
+                    cache: SymbolCacheType::Group {
+                        btree_address: 0x1000,
+                        heap_address,
+                    },
+                }
+            );
+        }
     }
 
     /// Build a raw entry buffer for 8-byte offsets.

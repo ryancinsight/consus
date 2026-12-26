@@ -6,6 +6,52 @@ use crate::property_list::{DatasetCreationProps, FileCreationProps};
 use byteorder::{ByteOrder as _, LittleEndian};
 use core::num::NonZeroUsize;
 
+/// The entries of a v1 group have the name offset as a length, so they are only
+/// right for the reader if both sizes are used. `tests/metadata.rs` holds the
+/// reader to files of libhdf5.
+#[test]
+fn v1_group_with_mixed_offset_and_length_sizes() {
+    use consus_core::{ByteOrder as CoreByteOrder, Datatype, Shape};
+
+    let i8_dt = Datatype::Integer {
+        bits: NonZeroUsize::new(8).unwrap(),
+        byte_order: CoreByteOrder::LittleEndian,
+        signed: true,
+    };
+    for (offset_size, length_size) in [(4, 8), (8, 4), (8, 2), (2, 8)] {
+        let mut builder = Hdf5FileBuilder::new(FileCreationProps {
+            offset_size,
+            length_size,
+            ..Default::default()
+        });
+        let x = builder
+            .add_dataset(
+                "x",
+                &i8_dt,
+                &Shape::scalar(),
+                &[7],
+                &DatasetCreationProps::default(),
+            )
+            .expect("dataset");
+        let group = builder
+            .add_v1_group_with_children("group", &[("first", x), ("second", x)])
+            .expect("group");
+        let bytes = builder.finish().expect("finish");
+        let file = Hdf5File::open(consus_io::MemCursor::from_bytes(bytes)).expect("open");
+        let links: Vec<_> = file
+            .list_group_at(group)
+            .expect("links")
+            .into_iter()
+            .map(|(name, address, _)| (name, address))
+            .collect();
+        assert_eq!(
+            links,
+            [("first".into(), x), ("second".into(), x)],
+            "offsets {offset_size}, lengths {length_size}"
+        );
+    }
+}
+
 /// `Hdf5FileBuilder::add_v1_group_with_children` + `finish` → `Hdf5File::open`
 /// → `list_group_at` enumerates children in insertion order with correct addresses.
 ///

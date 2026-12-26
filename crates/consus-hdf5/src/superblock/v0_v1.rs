@@ -56,11 +56,9 @@ pub(super) fn parse<R: ReadAt>(source: &R, offset: u64) -> Result<Superblock> {
     let _driver_info_address = ctx.read_offset(&buf[pos..]);
     pos += s;
 
-    // Root group symbol table entry follows
-    // The symbol table entry contains: link name offset (S), object header address (S),
-    // cache type (4), reserved (4), scratch (16)
-    let _link_name_offset = ctx.read_offset(&buf[pos..]);
-    pos += s;
+    // The symbol table entry of the root group follows: the offset of its name,
+    // which libhdf5 writes as a length, and the address of its object header.
+    pos += ctx.length_bytes();
     let root_group_address = ctx.read_offset(&buf[pos..]);
 
     Ok(Superblock {
