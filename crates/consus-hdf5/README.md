@@ -33,8 +33,8 @@ filters are `UnsupportedFeature`. See `tests/metadata.rs`.
 
 A listing of links or attributes from dense storage may read 256 MiB, and one
 attribute may have 64 MiB of data. An attribute with more is in the list without
-its data, and the others are not affected. `Hdf5File::open_with_budget` changes
-these limits.
+its value, which `omitted` says, and the others are not affected.
+`Hdf5File::open_with_budget` changes these limits.
 
 Chunked reads cover data layout versions 3, 4 and 5 with every chunk index:
 version 1 B-tree, single chunk, implicit, fixed array, extensible array, and

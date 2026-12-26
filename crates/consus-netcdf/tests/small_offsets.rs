@@ -5,10 +5,10 @@
 
 #![cfg(feature = "std")]
 
-use consus_core::{AttributeValue, Shape};
+use consus_core::{AttributeValue, Error, ParseBudget, Shape};
 use consus_hdf5::file::Hdf5File;
 use consus_io::SliceReader;
-use consus_netcdf::{read_model, read_variable_bytes};
+use consus_netcdf::{extract_group, read_model, read_variable_bytes};
 
 const FILE: &[u8] = include_bytes!("data/small_offsets.nc");
 
@@ -51,4 +51,44 @@ fn string_attributes_have_their_text() {
     assert_eq!(value("flags"), Some(flags));
     // References to the global heap are not a value.
     assert_eq!(value("DIMENSION_LIST"), None);
+}
+
+/// The strings are in a global heap collection of 4096 bytes. An attribute that is
+/// over the limit must not be missing from the model without notice.
+#[test]
+fn attributes_over_the_budget_are_an_error() {
+    let open = |limit| {
+        let budget = ParseBudget {
+            max_alloc_bytes: limit,
+            ..ParseBudget::DEFAULT
+        };
+        Hdf5File::open_with_budget(SliceReader::new(FILE), budget).expect("open")
+    };
+    let file = open(4096);
+    let inner = file.open_path("inner").expect("group");
+    assert_eq!(read_model(&file).expect("model").root.attributes.len(), 1);
+    let group = extract_group(&file, "inner".into(), inner).expect("group");
+    let units = ("units".to_string(), AttributeValue::String("s".into()));
+    assert!(group.attributes.is_empty());
+    assert_eq!(group.variables[0].attributes, [units]);
+
+    // `title` of the root group, and `units` of the variable.
+    let file = open(4095);
+    let errors = [
+        read_model(&file).err(),
+        extract_group(&file, "inner".into(), inner).err(),
+    ];
+    for error in errors {
+        assert!(
+            matches!(
+                error,
+                Some(Error::ResourceLimit {
+                    requested: 4096,
+                    limit: 4095,
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+    }
 }

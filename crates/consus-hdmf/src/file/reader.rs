@@ -6,8 +6,8 @@ use consus_io::SliceReader;
 
 use super::{TYPE_DYNAMIC_TABLE, TYPE_VECTOR_INDEX};
 use crate::storage::{
-    detect_column_data, read_i64_dataset, read_string_array_attr_any, read_string_attr_any,
-    read_u64_dataset,
+    detect_column_data, or_default, read_i64_dataset, read_string_array_attr_any,
+    read_string_attr_any, read_u64_dataset,
 };
 use crate::table::{
     Column, ColumnDescription, ColumnName, ColumnUnit, DynamicTable, RowId, VectorIndex,
@@ -54,12 +54,13 @@ impl<'a> HdmfFile<'a> {
     /// - `Error::InvalidFormat` — root group has no `data_type` attribute or
     ///   it is not `"DynamicTable"`.
     /// - `Error::NotFound` — a column listed in `colnames` is absent.
+    /// - `Error::ResourceLimit` — one of these attributes is over the byte budget.
     /// - Propagates HDF5 I/O errors.
     pub fn read_table(&self) -> Result<DynamicTable> {
         let root_addr = self.hdf5.superblock().root_group_address;
         let attrs = self.hdf5.attributes_at(root_addr)?;
 
-        let data_type = read_string_attr_any(&attrs, "data_type", &self.hdf5).unwrap_or_default();
+        let data_type = or_default(read_string_attr_any(&attrs, "data_type", &self.hdf5))?;
         if data_type != TYPE_DYNAMIC_TABLE {
             return Err(consus_core::Error::InvalidFormat {
                 message: format!(
@@ -69,10 +70,8 @@ impl<'a> HdmfFile<'a> {
             });
         }
 
-        let description =
-            read_string_attr_any(&attrs, "description", &self.hdf5).unwrap_or_default();
-        let colnames =
-            read_string_array_attr_any(&attrs, "colnames", &self.hdf5).unwrap_or_default();
+        let description = or_default(read_string_attr_any(&attrs, "description", &self.hdf5))?;
+        let colnames = or_default(read_string_array_attr_any(&attrs, "colnames", &self.hdf5))?;
 
         // Row IDs
         let id: Vec<RowId> = match self.hdf5.open_path("id") {
@@ -89,8 +88,9 @@ impl<'a> HdmfFile<'a> {
             let col_addr = self.hdf5.open_path(col_name)?;
             let col_attrs = self.hdf5.attributes_at(col_addr)?;
             let col_description =
-                read_string_attr_any(&col_attrs, "description", &self.hdf5).unwrap_or_default();
-            let unit_attr = read_string_attr_any(&col_attrs, "unit", &self.hdf5).ok();
+                or_default(read_string_attr_any(&col_attrs, "description", &self.hdf5))?;
+            let unit_attr =
+                or_default(read_string_attr_any(&col_attrs, "unit", &self.hdf5).map(Some))?;
             let unit = unit_attr
                 .as_deref()
                 .and_then(ColumnUnit::parse)
@@ -103,8 +103,8 @@ impl<'a> HdmfFile<'a> {
             let index: Option<VectorIndex> = match self.hdf5.open_path(&index_path) {
                 Ok(idx_addr) => {
                     let idx_attrs = self.hdf5.attributes_at(idx_addr)?;
-                    let idx_dt = read_string_attr_any(&idx_attrs, "data_type", &self.hdf5)
-                        .unwrap_or_default();
+                    let idx_dt =
+                        or_default(read_string_attr_any(&idx_attrs, "data_type", &self.hdf5))?;
                     if idx_dt == TYPE_VECTOR_INDEX {
                         Some(VectorIndex::new(read_u64_dataset(&self.hdf5, idx_addr)?))
                     } else {

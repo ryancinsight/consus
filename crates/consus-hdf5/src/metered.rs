@@ -49,6 +49,13 @@ impl<'a, R> Metered<'a, R> {
     }
 }
 
+impl<R> Metered<'_, R> {
+    /// Take back the count of `bytes` that turned out not to be read twice.
+    pub(crate) fn credit(&self, bytes: u64) {
+        self.left.set(self.left.get().saturating_add(bytes));
+    }
+}
+
 impl<R: ReadAt> ReadAt for Metered<'_, R> {
     fn read_at(&self, address: u64, buf: &mut [u8]) -> Result<()> {
         self.charge(buf.len())?;

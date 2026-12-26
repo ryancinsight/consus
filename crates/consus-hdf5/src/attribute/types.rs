@@ -31,22 +31,25 @@ pub struct Hdf5Attribute {
     /// An element of a variable-length type is a reference to the global heap,
     /// for [`resolve_vl_references`](crate::heap::resolve_vl_references).
     ///
-    /// Empty if the data was [omitted](Self::omitted).
+    /// Empty if the data was [omitted](Self::omitted), except for such
+    /// references.
     pub raw_data: Vec<u8>,
-    /// Why `raw_data` does not have the data, if it was too large to read.
+    /// Set if the value is not here because it is over the byte budget: the data,
+    /// or the strings that they refer to.
     pub omitted: Option<OmittedData>,
     /// The values of a variable-length string attribute, up to the first null
     /// byte of each.
     ///
     /// Bytes that are not UTF-8, whatever character set the datatype states, are
-    /// replaced by U+FFFD. The strings of the file with all their bytes are what
-    /// [`resolve_vl_references`](crate::heap::resolve_vl_references) returns for
-    /// `raw_data`.
+    /// replaced by U+FFFD. [`undecoded`](Self::undecoded) has the original ones.
     ///
     /// `None` for every other datatype, for an attribute that was parsed without
-    /// the file, and if the heap does not have them all or they are larger than
-    /// the byte budget.
+    /// the file, if the heap does not have them all, and if they were
+    /// [omitted](Self::omitted).
     pub strings: Option<Vec<String>>,
+    /// The bytes in the file of each string that is not UTF-8, up to its first
+    /// null byte, with its index in `strings`.
+    pub undecoded: Vec<(usize, Vec<u8>)>,
     /// Character encoding of the name (0 = ASCII, 1 = UTF-8).
     /// Versions 1 and 2 default to 0 (ASCII).
     pub name_encoding: u8,
@@ -55,13 +58,29 @@ pub struct Hdf5Attribute {
     pub creation_order: Option<u16>,
 }
 
-/// The data of an attribute that is over the byte budget.
+/// The value of an attribute that is over the byte budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OmittedData {
-    /// Bytes of the data in the file.
+    /// Bytes that it needs: the size of the data in the file, or, for
+    /// variable-length strings, that of the first part of them that did not fit.
     pub size: u64,
     /// Bytes that the budget had left for it.
     pub limit: u64,
+}
+
+impl OmittedData {
+    /// The size and limit in an error of the budget.
+    pub(crate) const fn of(error: &Error) -> Option<Self> {
+        match *error {
+            Error::ResourceLimit {
+                requested, limit, ..
+            } => Some(Self {
+                size: requested,
+                limit,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// The most bytes that an attribute message has before its data: the header, the
@@ -297,6 +316,7 @@ impl Hdf5Attribute {
             raw_data: Vec::from(raw_data),
             omitted,
             strings: None,
+            undecoded: Vec::new(),
             name_encoding: message.name_encoding,
             creation_order: None,
         })
@@ -311,14 +331,14 @@ impl Hdf5Attribute {
     /// Text of either string type ends at its first null byte. It is taken for
     /// UTF-8, whatever character set the datatype states, and each sequence that
     /// is not UTF-8 becomes U+FFFD, without an error. The original bytes are in
-    /// `raw_data`, or in the global heap as [`strings`](Self::strings) says.
+    /// `raw_data`, or in [`undecoded`](Self::undecoded) for a variable length.
     ///
     /// ## Errors
     ///
-    /// - [`Error::ResourceLimit`] if the data was [omitted](Self::omitted).
+    /// - [`Error::ResourceLimit`] if the value was [omitted](Self::omitted).
     /// - [`Error::UnsupportedFeature`] for variable-length sequences.
     /// - [`Error::InvalidFormat`] for variable-length strings that are not in
-    ///   the global heap, or that are larger than the byte budget.
+    ///   the global heap.
     pub fn decode_value(&self) -> Result<AttributeValue> {
         if let Some(OmittedData { size, limit }) = self.omitted {
             return Err(Error::ResourceLimit {
@@ -335,8 +355,7 @@ impl Hdf5Attribute {
             Some(texts) => Ok(AttributeValue::StringArray(texts.to_vec())),
             None => Err(Error::InvalidFormat {
                 message: format!(
-                    "strings of attribute {:?} are not all in the global heap, or take more than \
-                     the byte budget",
+                    "strings of attribute {:?} are not all in the global heap",
                     self.name
                 ),
             }),

@@ -12,12 +12,14 @@
   `UnsupportedFeature` for variable-length strings and sequences. A string that
   is not in the heap fails `decode_value` of its attribute, and not
   `attributes_at`. Bytes that are not UTF-8 become U+FFFD, as in strings of fixed
-  length, and `resolve_vl_references` has the original ones
+  length, and another new public field, `undecoded`, has the original ones
   ([#315](https://github.com/ryancinsight/consus/issues/315)).
 - [minor] `consus-hdf5`: `Hdf5Attribute` has a new public field, `omitted`, so a
   struct literal needs it. Dense attributes could not be read before. One with
-  more data than the byte budget allows, 64 MiB, is in the list without its data,
+  more data than the byte budget allows, 64 MiB, is in the list without its value,
   and `decode_value` is `ResourceLimit`. The other attributes are not affected.
+  `consus-netcdf` returns this error for the model, and `consus-hdmf` for the
+  table, so that the attribute is not missing without notice.
 - [minor] `consus-hdf5`: `Hdf5Attribute::raw_data` has the bytes of the elements,
   without the padding of the message. A message with less data than its elements
   need is `InvalidFormat`
@@ -206,9 +208,9 @@
   heap object, or many pointers one node.
 - [patch] `consus-hdf5`: `resolve_vl_references` finds each object of a global heap
   collection in constant time, and copies only the objects that are referenced.
-  100,000 references to a collection of 65,535 objects took seconds. Copies of an
-  object after the first one are limited to four times the byte budget, and
-  collections that overlap are `InvalidFormat`.
+  100,000 references to a collection of 65,535 objects took seconds. What is copied
+  or read more than once, as with many references to one object, is limited to four
+  times the byte budget.
 - [patch] `consus-hdf5` writes a dataset without data with an undefined address.
   libhdf5 did not open one with an extent of 0.
 - [patch] Python binding: `attributes_at` returns the text of a variable-length

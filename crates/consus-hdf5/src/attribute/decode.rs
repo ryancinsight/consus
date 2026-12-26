@@ -209,11 +209,17 @@ fn unsupported(kind: &str, size: usize) -> consus_core::Error {
     }
 }
 
+/// The bytes of a string, which ends at its first null byte.
+#[cfg(feature = "alloc")]
+pub(crate) fn until_null(raw: &[u8]) -> &[u8] {
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    &raw[..end]
+}
+
 /// Decode a string up to its first null byte as UTF-8 (lossy).
 #[cfg(feature = "alloc")]
-pub(crate) fn decode_text(raw: &[u8]) -> alloc::string::String {
-    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-    alloc::string::String::from_utf8_lossy(&raw[..end]).into_owned()
+fn decode_text(raw: &[u8]) -> alloc::string::String {
+    alloc::string::String::from_utf8_lossy(until_null(raw)).into_owned()
 }
 
 #[cfg(test)]

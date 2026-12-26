@@ -21,6 +21,9 @@ fractal_heaps.h5
     Heaps that no HDF5 function for applications can create: libhdf5's own
     `H5HF_create` is called with a starting row count of 3 in an indirect root
     block and small blocks, and with IDs of 40 bytes.
+heap_collections.h5
+    60 attributes of 200 characters, whose strings are in several collections of
+    the global heap.
 legacy_messages.h5
     A version 1 compound with an array member, and a version 1 reference to a
     committed datatype. libhdf5 2.0 reads both and writes neither, so the script
@@ -34,6 +37,7 @@ sizes_<offsets><lengths>_v<superblock>.h5
 # dependencies = ["h5py==3.16.0", "numpy==2.5.3"]
 # ///
 import ctypes
+import io
 import os
 import struct
 from pathlib import Path
@@ -339,6 +343,32 @@ def legacy_messages(name):
         assert f["shared"].dtype == "<i2" and f["shared"][:].tolist() == [1, 2, 3, 4]
 
 
+def heap_collections(name):
+    texts = {f"k{number:02}": f"{number:02}" * 100 for number in range(60)}
+    with create(name, EARLIEST, V18) as f:
+        for key, text in texts.items():
+            f.attrs[key] = text
+    data = open(name, "rb").read()
+    starts = [at for at in range(len(data)) if data.startswith(b"GCOL", at)]
+    assert len(starts) == 3, starts
+
+    # Each damaged size of the first collection leaves the other strings.
+    others = {}
+    for size in (1 << 60, len(data), 8192, len(data) - starts[0], 64):
+        damaged = bytearray(data)
+        struct.pack_into("<Q", damaged, starts[0] + 8, size)
+        with h5py.File(io.BytesIO(damaged), "r") as f:
+            found = {}
+            for key in f.attrs:
+                try:
+                    found[key] = f.attrs[key]
+                except OSError:
+                    pass
+        assert found.items() <= texts.items()
+        others[size] = len(found)
+    print(name, "strings that h5py reads for each size:", others)
+
+
 def sizes(offsets, lengths, superblock):
     name = f"sizes_{offsets}{lengths}_v{superblock}.h5"
     bounds = [(EARLIEST, V18), (EARLIEST, V18), (V18, V18), (V110, V110)][superblock]
@@ -388,6 +418,7 @@ def main():
     shared_messages("shared_messages.h5")
     fractal_heaps("fractal_heaps.h5")
     legacy_messages("legacy_messages.h5")
+    heap_collections("heap_collections.h5")
     for superblock, cases in enumerate((
         ((2, 2), (4, 4), (4, 8), (8, 2)),
         ((4, 4), (8, 4)),

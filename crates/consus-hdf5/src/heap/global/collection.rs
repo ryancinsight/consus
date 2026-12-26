@@ -218,7 +218,7 @@ pub(super) struct Collections<'a, R> {
     objects: Vec<Place>,
     /// Number of the last collection, from 1.
     current: usize,
-    /// End of the last collection in the file.
+    /// End in the file of what was read.
     end: u64,
 }
 
@@ -256,23 +256,18 @@ impl<'a, R: ReadAt> Collections<'a, R> {
 
     /// Read the collection at `address`, which is higher than for the last call.
     ///
-    /// Collections do not overlap. If they could, a small file would have many
-    /// large ones.
-    pub(super) fn read(&mut self, address: u64) -> Result<()> {
+    /// Returns how many of its bytes no collection before it has. All of them, if
+    /// the file is valid. A collection with a damaged size may cover those after
+    /// it, and they are read all the same.
+    pub(super) fn read(&mut self, address: u64) -> Result<u64> {
         self.current += 1;
-        if address < self.end {
-            return Err(Error::InvalidFormat {
-                message: alloc::format!(
-                    "global heap collection at {address:#x} overlaps one that ends at {:#x}",
-                    self.end
-                ),
-            });
-        }
         let size = read_header(self.source, address, self.ctx)?;
-        self.end = address.saturating_add(size);
-        let size = read_body(self.source, address, size, self.ctx, &mut self.body)?;
+        let body = read_body(self.source, address, size, self.ctx, &mut self.body)?;
+        let end = address.saturating_add(size);
+        let new = end.saturating_sub(self.end.max(address));
+        self.end = self.end.max(end);
         let (objects, current) = (&mut self.objects, self.current);
-        for_each_object(&self.body[..size], self.ctx, |index, _, data| {
+        for_each_object(&self.body[..body], self.ctx, |index, _, data| {
             let index = usize::from(index);
             if objects.len() <= index {
                 objects.resize(index + 1, Place::default());
@@ -285,7 +280,8 @@ impl<'a, R: ReadAt> Collections<'a, R> {
                     used: false,
                 };
             }
-        })
+        })?;
+        Ok(new)
     }
 
     /// The object with this index in the last collection.

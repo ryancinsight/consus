@@ -181,6 +181,17 @@ pub fn read_string_attr_any<R: ReadAt + Sync>(
         .map(|strings| strings.into_iter().next().unwrap_or_default())
 }
 
+/// The value of an attribute that a file need not have, or the default.
+///
+/// An attribute that is over the byte budget is there, and its error stays.
+#[cfg(feature = "alloc")]
+pub fn or_default<T: Default>(attribute: Result<T>) -> Result<T> {
+    match attribute {
+        Err(error @ Error::ResourceLimit { .. }) => Err(error),
+        attribute => Ok(attribute.unwrap_or_default()),
+    }
+}
+
 /// Find and return a string-array attribute by name.
 ///
 /// Accepts both `AttributeValue::StringArray` (1-D fixed-string attribute)
@@ -372,6 +383,21 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn only_an_attribute_over_the_budget_is_an_error() {
+        let limit = |requested| Error::ResourceLimit {
+            what: "attribute data",
+            requested,
+            limit: 1,
+        };
+        let missing = read_string_attr(&[], "description");
+        assert!(matches!(missing, Err(Error::NotFound { .. })));
+        assert_eq!(or_default(missing).expect("default"), "");
+        assert_eq!(or_default(Ok(2)).expect("value"), 2);
+        let error = or_default::<String>(Err(limit(2))).expect_err("over the budget");
+        assert!(matches!(error, Error::ResourceLimit { requested: 2, .. }));
     }
 
     #[test]

@@ -16,6 +16,7 @@ Tests
 12. h5py writes files with 2-, 4-, and 8-byte offsets and lengths → consus reads
 13. h5py writes text that is not UTF-8 → consus reads its bytes
 14. h5py writes an attribute over the limit → consus reads the others
+15. text that is not UTF-8 takes no more time than other text
 """
 
 import io
@@ -23,6 +24,7 @@ import itertools
 import struct
 import sys
 import tempfile
+import time
 
 import h5py
 import numpy as np
@@ -397,6 +399,53 @@ def test_h5py_large_attribute_to_consus() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Test 15: text that is not UTF-8 takes no more time than other text
+# ---------------------------------------------------------------------------
+def test_h5py_latin1_text_takes_linear_time() -> None:
+    count = 2_000
+    creation = h5py.h5p.create(h5py.h5p.GROUP_CREATE)
+    creation.set_attr_phase_change(0, 0)  # Dense, as there are many.
+    buf = io.BytesIO()
+    with h5py.File(buf, "w", libver="latest") as f:
+        group = h5py.Group(h5py.h5g.create(f.id, b"g", gcpl=creation))
+        for index in range(count):
+            group.attrs.create(f"k{index:05}", b"x", dtype=h5py.string_dtype("ascii"))
+    data = buf.getvalue()
+
+    # Move all strings to one collection with 65535 objects of a megabyte.
+    end = len(data) + -len(data) % 8
+    moved, start = data, data.find(b"GCOL")
+    while start >= 0:
+        old = struct.pack("<IQ", 1, start)
+        moved = moved.replace(old, struct.pack("<IQ", 1, end))
+        start = data.find(b"GCOL", start + 1)
+
+    def attributes(text: bytes) -> tuple[dict[str, bytes | None], float]:
+        objects = b"".join(
+            struct.pack("<HHIQ8s", index, 1, 0, 1, text) for index in range(1, 65536)
+        )
+        header = struct.pack("<4sB3xQ", b"GCOL", 1, 32 + len(objects))
+        file = moved.ljust(end, b"\0") + header + objects + bytes(16)
+        hf = consus.Hdf5File.open_path(file)
+        times = []
+        for _ in range(3):
+            before = time.process_time()
+            found = hf.attributes_at("g")
+            times.append(time.process_time() - before)
+        return found, min(times)
+
+    names = [f"k{index:05}" for index in range(count)]
+    ascii_text, ascii_time = attributes(b"x")
+    latin1_text, latin1_time = attributes(b"\xe9")
+    assert ascii_text == dict.fromkeys(names, b"x")
+    assert latin1_text == dict.fromkeys(names, b"\xe9")
+    # Reading the collection again for each attribute takes 100 times as long.
+    detail = f"{latin1_time * 1e3:.1f} ms, {ascii_time * 1e3:.1f} ms for ASCII"
+    assert latin1_time < 10 * ascii_time, detail
+    check("text that is not UTF-8 takes no more time than other text", True, detail)
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -416,6 +465,7 @@ def main() -> None:
     test_h5py_small_offsets_to_consus()
     test_h5py_latin1_text_to_consus()
     test_h5py_large_attribute_to_consus()
+    test_h5py_latin1_text_takes_linear_time()
 
     total = len(_results)
     passed = sum(1 for _, ok, _ in _results if ok)
