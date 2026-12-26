@@ -77,6 +77,18 @@ fn shape_fixed_preserves_dimension_order() {
 // Section 2: Shape::scalar() (rank-0)
 // ---------------------------------------------------------------------------
 
+/// `H5Sget_simple_extent_npoints` is 1 for `H5S_SCALAR` and 0 for `H5S_NULL`,
+/// and both have rank 0.
+#[test]
+fn null_shape_has_no_elements() {
+    let shape = Shape::null();
+    assert!(shape.is_null() && !shape.is_scalar());
+    assert_eq!((shape.rank(), shape.num_elements()), (0, 0));
+    assert!(shape.extents().is_empty() && !shape.has_unlimited());
+    assert_ne!(shape, Shape::scalar());
+    assert!(!Shape::scalar().is_null() && !Shape::fixed(&[0]).is_null());
+}
+
 #[test]
 fn shape_scalar_has_rank_zero() {
     // Theorem: Scalar shape has rank 0.

@@ -12,6 +12,8 @@
 //!
 //! - `num_elements() = ∏_{i=0}^{rank-1} extents[i].current_size()`
 //! - `num_elements() = 1` for rank-0 (scalar) shapes (empty product convention).
+//! - `num_elements() = 0` for the null shape, which has no dimensions and no
+//!   elements (`H5S_NULL` in HDF5).
 //!
 //! ### Chunk Invariants
 //!
@@ -87,9 +89,12 @@ impl Extent {
 ///
 /// `num_elements()` is the product of all current dimension sizes.
 /// For rank-0 (scalar), `num_elements() = 1` (empty product convention).
+/// The [null](Self::null) shape also has rank 0, and `num_elements() = 0`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shape {
     extents: SmallVec<[Extent; 8]>,
+    /// Without elements. Only a shape without extents is null.
+    null: bool,
 }
 
 impl Shape {
@@ -97,6 +102,7 @@ impl Shape {
     pub fn fixed(dims: &[usize]) -> Self {
         Self {
             extents: dims.iter().map(|&d| Extent::Fixed(d)).collect(),
+            null: false,
         }
     }
 
@@ -104,6 +110,7 @@ impl Shape {
     pub fn new(extents: &[Extent]) -> Self {
         Self {
             extents: SmallVec::from_slice(extents),
+            null: false,
         }
     }
 
@@ -111,7 +118,25 @@ impl Shape {
     pub fn scalar() -> Self {
         Self {
             extents: SmallVec::new(),
+            null: false,
         }
+    }
+
+    /// Create the null shape, of an object that has a datatype and no elements.
+    ///
+    /// It has no dimensions either, and differs from a scalar, which has one
+    /// element, and from a dimension of size 0. HDF5 calls it `H5S_NULL`, and
+    /// h5py `Empty`.
+    pub fn null() -> Self {
+        Self {
+            extents: SmallVec::new(),
+            null: true,
+        }
+    }
+
+    /// Whether this is the [null](Self::null) shape.
+    pub fn is_null(&self) -> bool {
+        self.null
     }
 
     /// Number of dimensions (rank).
@@ -119,17 +144,18 @@ impl Shape {
         self.extents.len()
     }
 
-    /// Whether this is a scalar (rank-0) shape.
+    /// Whether this is a scalar shape, which has rank 0 and one element.
     pub fn is_scalar(&self) -> bool {
-        self.extents.is_empty()
+        self.extents.is_empty() && !self.null
     }
 
     /// Total number of elements: product of all current dimension sizes.
     ///
-    /// Returns 1 for scalar (rank-0) shapes per the empty product convention.
+    /// Returns 1 for scalar (rank-0) shapes per the empty product convention,
+    /// and 0 for the null shape.
     pub fn num_elements(&self) -> usize {
         if self.extents.is_empty() {
-            1
+            usize::from(!self.null)
         } else {
             self.extents.iter().map(|e| e.current_size()).product()
         }
