@@ -35,7 +35,13 @@ use consus_io::ReadAt;
 #[cfg(feature = "alloc")]
 use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
+use crate::btree::v2::{BTreeV2Header, Records, read_records, record_type};
+#[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
+#[cfg(feature = "alloc")]
+use crate::heap::fractal::HeapObjects;
+#[cfg(feature = "alloc")]
+use crate::metered::Metered;
 #[cfg(feature = "alloc")]
 use crate::object_header::message_types;
 #[cfg(feature = "alloc")]
@@ -337,7 +343,7 @@ pub fn list_group_v1<R: ReadAt>(
 /// from each node rather than decremented, so a node whose child points back
 /// at itself recurses forever. Rust performs no tail-call elimination and a
 /// stack overflow is an uncatchable abort, so the cycle is bounded here — the
-/// same bound `btree::v2::collect_records_recursive` already applies to the
+/// same bound that `btree::v2` applies to the
 /// version-2 tree.
 #[cfg(feature = "alloc")]
 fn collect_btree_v1_leaves<R: ReadAt>(
@@ -452,6 +458,10 @@ pub fn list_group_v2<R: ReadAt>(
 // Dense link enumeration (v2 groups with fractal heap + B-tree v2)
 // ---------------------------------------------------------------------------
 
+/// Name, object header address, type, and soft link target of a link.
+#[cfg(feature = "alloc")]
+type GroupLink = (String, u64, consus_core::LinkType, Option<String>);
+
 /// Enumerate links from dense storage: fractal heap + B-tree v2 (record type 5).
 ///
 /// ### B-tree v2 type-5 record layout
@@ -461,50 +471,64 @@ pub fn list_group_v2<R: ReadAt>(
 /// | 0      | 4              | Name hash      |
 /// | 4      | heap_id_length | Heap ID        |
 ///
-/// Each managed or tiny object is a raw link message payload.
-/// Huge objects return [].
+/// Each heap object is a raw link message payload. The list grows with the
+/// objects that were read, since the number of records is not to be trusted.
 #[cfg(feature = "alloc")]
 fn collect_dense_links<R: ReadAt>(
     source: &R,
     link_info: &crate::link::LinkInfo,
     ctx: &ParseContext,
-) -> Result<Vec<(String, u64, consus_core::LinkType, Option<String>)>> {
-    use crate::btree::v2::{BTreeV2Header, collect_all_records};
-    use crate::heap::fractal::{
-        FractalHeapHeader, FractalHeapId, decode_heap_id, read_huge_object, read_managed_object,
-    };
+) -> Result<Vec<GroupLink>> {
+    const HASH: usize = 4;
 
-    let heap_header = FractalHeapHeader::parse(source, link_info.fractal_heap_address, ctx)?;
-    let btree_header = BTreeV2Header::parse(source, link_info.name_btree_address, ctx)?;
-    let records = collect_all_records(source, &btree_header, ctx)?;
-
-    let heap_id_len = heap_header.heap_id_length as usize;
-    let mut links = Vec::with_capacity(records.len());
-
-    for record in &records {
-        // Type-5 record: hash(4) + heap_id(heap_id_len).
-        if record.data.len() < 4 + heap_id_len {
-            continue;
-        }
-        let heap_id_bytes = &record.data[4..4 + heap_id_len];
-        let heap_id = decode_heap_id(heap_id_bytes, &heap_header)?;
-
-        let raw_bytes = match heap_id {
-            FractalHeapId::Managed { offset, length } => {
-                read_managed_object(source, &heap_header, offset, length, ctx)?
-            }
-            FractalHeapId::Tiny { data } => data,
-            FractalHeapId::Huge { btree_key } => {
-                read_huge_object(source, &heap_header, btree_key, ctx)?
-            }
-        };
-
-        let link = crate::link::Hdf5Link::parse(&raw_bytes, ctx)?;
+    let index = dense_records(
+        source,
+        link_info.name_btree_address,
+        record_type::LINK_NAME,
+        ctx,
+    )?;
+    let source = Metered::new(source, &ctx.budget, "link bytes");
+    let mut heap = HeapObjects::open(&source, link_info.fractal_heap_address, ctx)?;
+    let mut links = Vec::new();
+    for record in index.iter() {
+        let id = record
+            .get(HASH..)
+            .filter(|id| id.len() == heap.id_length())
+            .ok_or_else(|| dense_record_size(record.len()))?;
+        let message = heap.read(id, size_of::<GroupLink>())?;
+        let link = crate::link::Hdf5Link::parse(&message, ctx)?;
         let addr = link.hard_link_address.unwrap_or(UNDEFINED_ADDRESS);
         links.push((link.name, addr, link.link_type, link.soft_link_target));
     }
-
     Ok(links)
+}
+
+/// Read the name index of dense links or attributes, with records of type
+/// `kind`.
+#[cfg(feature = "alloc")]
+fn dense_records<R: ReadAt>(
+    source: &R,
+    address: u64,
+    kind: u8,
+    ctx: &ParseContext,
+) -> Result<Records> {
+    let header = BTreeV2Header::parse(source, address, ctx)?;
+    if header.record_type != kind {
+        return Err(Error::InvalidFormat {
+            message: alloc::format!(
+                "name index with records of type {}, expected {kind}",
+                header.record_type
+            ),
+        });
+    }
+    read_records(source, &header, 0, ctx)
+}
+
+#[cfg(feature = "alloc")]
+fn dense_record_size(length: usize) -> Error {
+    Error::InvalidFormat {
+        message: alloc::format!("name index records of {length} bytes do not fit the heap IDs"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -515,54 +539,41 @@ fn collect_dense_links<R: ReadAt>(
 ///
 /// ### B-tree v2 type-8 record layout
 ///
-/// | Offset | Size           | Field          |
-/// |--------|----------------|----------------|
-/// | 0      | 4              | Name hash      |
-/// | 4      | heap_id_length | Heap ID        |
+/// | Offset             | Size           | Field          |
+/// |--------------------|----------------|----------------|
+/// | 0                  | heap_id_length | Heap ID        |
+/// | heap_id_length     | 1              | Message flags  |
+/// | heap_id_length + 1 | 4              | Creation order |
+/// | heap_id_length + 5 | 4              | Name hash      |
 ///
-/// Each heap object is a raw attribute message payload.
+/// Unlike the records of dense links, these start with the heap ID. Each heap
+/// object is a raw attribute message payload.
 #[cfg(feature = "alloc")]
 fn collect_dense_attributes<R: ReadAt>(
     source: &R,
     attr_info: &crate::attribute::info::AttributeInfo,
     ctx: &ParseContext,
 ) -> Result<Vec<crate::attribute::Hdf5Attribute>> {
-    use crate::btree::v2::{BTreeV2Header, collect_all_records};
-    use crate::heap::fractal::{
-        FractalHeapHeader, FractalHeapId, decode_heap_id, read_huge_object, read_managed_object,
-    };
+    /// Bytes after the heap ID: flags, creation order, and hash.
+    const REST: usize = 9;
 
-    // Heap ID within a type-8 B-tree record starts after the 4-byte name hash.
-    const HEAP_ID_OFFSET: usize = 4;
-
-    let heap_header = FractalHeapHeader::parse(source, attr_info.fractal_heap_address, ctx)?;
-    let btree_header = BTreeV2Header::parse(source, attr_info.name_btree_address, ctx)?;
-    let records = collect_all_records(source, &btree_header, ctx)?;
-
-    let heap_id_len = heap_header.heap_id_length as usize;
-    let mut attrs = Vec::with_capacity(records.len());
-    for record in &records {
-        // Type-8 record: hash(4) + heap_id(heap_id_len).
-        if record.data.len() < HEAP_ID_OFFSET + heap_id_len {
-            continue;
-        }
-        let heap_id_bytes = &record.data[HEAP_ID_OFFSET..HEAP_ID_OFFSET + heap_id_len];
-        let heap_id = decode_heap_id(heap_id_bytes, &heap_header)?;
-
-        let raw_bytes = match heap_id {
-            FractalHeapId::Managed { offset, length } => {
-                read_managed_object(source, &heap_header, offset, length, ctx)?
-            }
-            FractalHeapId::Tiny { data } => data,
-            FractalHeapId::Huge { btree_key } => {
-                read_huge_object(source, &heap_header, btree_key, ctx)?
-            }
-        };
-
-        let attr = crate::attribute::Hdf5Attribute::parse(&raw_bytes, ctx)?;
-        attrs.push(attr);
+    let index = dense_records(
+        source,
+        attr_info.name_btree_address,
+        record_type::ATTRIBUTE_NAME,
+        ctx,
+    )?;
+    let source = Metered::new(source, &ctx.budget, "attribute bytes");
+    let mut heap = HeapObjects::open(&source, attr_info.fractal_heap_address, ctx)?;
+    let mut attrs = Vec::new();
+    for record in index.iter() {
+        let (id, _) = record
+            .split_at_checked(heap.id_length())
+            .filter(|(_, rest)| rest.len() == REST)
+            .ok_or_else(|| dense_record_size(record.len()))?;
+        let message = heap.read(id, size_of::<crate::attribute::Hdf5Attribute>())?;
+        attrs.push(crate::attribute::Hdf5Attribute::parse(&message, ctx)?);
     }
-
     Ok(attrs)
 }
 
@@ -1023,6 +1034,7 @@ mod tests {
     #[cfg(feature = "alloc")]
     fn build_bthd_empty_in_buf(buf: &mut [u8], offset: usize, rt: u8) {
         use byteorder::{ByteOrder, LittleEndian};
+        use consus_compression::{Checksum, Lookup3};
         // Signature: "BTHD"
         buf[offset..offset + 4].copy_from_slice(b"BTHD");
         // Version 0
@@ -1038,7 +1050,9 @@ mod tests {
         for b in &mut buf[offset + 16..offset + 24] {
             *b = 0xFF;
         }
-        // root_num_records = 0, total_records = 0, checksum = 0
+        // root_num_records = 0, total_records = 0, and the checksum at the end
+        let checksum = Lookup3::compute(&buf[offset..offset + 34]);
+        LittleEndian::write_u32(&mut buf[offset + 34..offset + 38], checksum);
     }
 
     /// collect_dense_links returns empty Vec for an empty B-tree.

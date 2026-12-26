@@ -27,13 +27,13 @@
 //!
 //! | Type | Description                                     |
 //! |------|-------------------------------------------------|
-//! | 1    | Shared object header message (v1)               |
-//! | 2    | Shared object header message (v2)               |
-//! | 3    | Unsorted, non-filtered, non-paged              |
-//! | 4    | Unsorted, filtered, non-paged                  |
+//! | 1    | Huge heap objects, by key                       |
+//! | 2    | Huge heap objects with filters, by key          |
+//! | 3    | Huge heap objects, by address                   |
+//! | 4    | Huge heap objects with filters, by address      |
 //! | 5    | Link name (for indexed group)                   |
 //! | 6    | Creation order (for indexed group)              |
-//! | 7    | Shared header message, sorted by ref count      |
+//! | 7    | Shared object header message                    |
 //! | 8    | Attribute name (for indexed attributes)         |
 //! | 9    | Attribute creation order                        |
 //! | 10   | Chunked data, non-filtered, non-paged (v4 layout) |
@@ -53,6 +53,9 @@
 //! A child pointer is an address(S), the number of records in the child node,
 //! and, if the child is an internal node, the number of records in the child
 //! and below. `child_count_widths` gives the widths of the two counts.
+//!
+//! The checksum of a node follows its last record or child pointer, and not the
+//! end of the node.
 //!
 //! ### B-tree v2 Leaf Node Layout (signature "BTLF")
 //!
@@ -75,28 +78,25 @@ pub const BTREE_V2_LEAF_SIGNATURE: [u8; 4] = *b"BTLF";
 
 /// Smallest node a B-tree v2 leaf or internal node can occupy:
 /// signature(4) + version(1) + type(1) + checksum(4).
-///
-/// A `node_size` below this cannot hold the fields the parser then indexes,
-/// so it is rejected up front rather than panicking on `buf[0..4]`.
-pub(crate) const MIN_NODE_BYTES: usize = 10;
+const MIN_NODE_BYTES: usize = 10;
 
 mod collect;
 mod header;
 mod huge;
 mod internal;
 mod leaf;
+mod node;
 pub mod record_type;
 #[cfg(test)]
 mod tests;
 mod util;
 
-#[cfg(all(feature = "async", feature = "alloc"))]
+#[cfg(feature = "async")]
 pub use collect::async_collect_all_records;
 pub use collect::collect_all_records;
+pub(crate) use collect::{Records, read_records};
 pub use header::BTreeV2Header;
 pub use huge::{HugeObjectLocation, find_huge_object_record};
-#[cfg(feature = "alloc")]
 pub use internal::BTreeV2InternalNode;
-#[cfg(feature = "alloc")]
 pub use leaf::{BTreeV2LeafNode, BTreeV2Record};
 pub(crate) use util::{child_count_widths, read_variable_width_uint};

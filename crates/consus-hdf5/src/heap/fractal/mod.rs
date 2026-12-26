@@ -55,25 +55,34 @@
 //!
 //! ### Heap ID Encoding
 //!
-//! Bits 6-7 of byte 0 encode the ID type:
+//! Bits 6-7 of byte 0 are the version of the ID, 0. Bits 4-5 encode the type:
 //!
-//! | Value | Type    | Payload                                    |
-//! |-------|---------|--------------------------------------------|
-//! | 0     | Managed | Offset within managed space + length       |
-//! | 1     | Tiny    | Inline data in the remaining ID bytes      |
-//! | 2     | Huge    | v2 B-tree key or direct address            |
+//! | Value | Type    | Payload                                             |
+//! |-------|---------|-----------------------------------------------------|
+//! | 0     | Managed | Offset within managed space + length                |
+//! | 1     | Huge    | v2 B-tree key, or address and length of the object  |
+//! | 2     | Tiny    | Inline data in the remaining ID bytes               |
 
 mod header;
 mod huge;
 mod ids;
+mod objects;
 mod read;
+mod table;
 #[cfg(test)]
 mod tests;
 
 pub use header::{DIRECT_BLOCK_SIGNATURE, FRACTAL_HEAP_SIGNATURE, FractalHeapHeader};
 pub use huge::read_huge_object;
-pub(crate) use huge::{read_bounded_bytes, read_uint_le};
-#[cfg(feature = "alloc")]
-pub use ids::FractalHeapId;
-pub use ids::decode_heap_id;
+pub use ids::{FractalHeapId, decode_heap_id};
+pub(crate) use objects::HeapObjects;
 pub use read::read_managed_object;
+
+/// Read an unsigned little-endian integer of up to 8 bytes.
+///
+/// Delegates to [`consus_core::read_uint_width`], the single home for
+/// fixed-width byte-order decoding.
+fn read_uint_le(data: &[u8], size: usize) -> u64 {
+    consus_core::read_uint_width(data, size.min(8), consus_core::ByteOrder::LittleEndian)
+        .expect("fractal-heap integer width is 0..=8 and the caller supplies the bytes")
+}

@@ -1,11 +1,8 @@
 //! Fractal heap header (`FRHP`) model and parsing.
 
-#[cfg(feature = "alloc")]
 use crate::address::ParseContext;
-#[cfg(feature = "alloc")]
-use alloc::string::String;
+use alloc::{format, string::String};
 use consus_core::{Error, Result};
-#[cfg(feature = "alloc")]
 use consus_io::ReadAt;
 
 /// Fractal heap header signature.
@@ -33,8 +30,8 @@ pub struct FractalHeapHeader {
     /// direct blocks.
     pub io_filter_size: u16,
 
-    /// Flags (bit 0: huge-ID-direct, bit 1: direct-block checksums,
-    /// bit 2: huge-objects-filtered).
+    /// Flags (bit 0: the keys of huge objects have wrapped around, bit 1:
+    /// direct-block checksums).
     pub flags: u8,
 
     /// Maximum size of a managed object (objects larger than this are
@@ -94,22 +91,28 @@ pub struct FractalHeapHeader {
     pub root_indirect_rows: u16,
 
     /// Initial ("starting") number of rows in the root indirect block.
-    /// Rows 0..starting_rows all have block size equal to `starting_block_size`;
-    /// row `starting_rows + k` has size `starting_block_size << (k + 1)`.
-    /// The value 0 in the file is treated as 1 per the HDF5 spec.
+    ///
+    /// It is the space that the root block gets when it is created. The sizes
+    /// of the blocks do not depend on it. The value 0, which means as many rows
+    /// as the heap can have, is reported as 1.
     pub starting_rows: u16,
 }
 
-// ---------------------------------------------------------------------------
-// Alloc-dependent: parsing, heap-ID decoding, managed-object reading
-// ---------------------------------------------------------------------------
-
-#[cfg(feature = "alloc")]
 impl FractalHeapHeader {
-    /// Maximum buffer size required for the header (with 8-byte offsets and
-    /// lengths, no I/O filters): 146 bytes.  256 provides headroom for
-    /// filter-info fields.
-    const HEADER_BUF_SIZE: usize = 256;
+    /// Bytes of the header up to the optional filter information.
+    const fn encoded_len(ctx: &ParseContext) -> usize {
+        22 + 12 * ctx.length_bytes() + 3 * ctx.offset_bytes()
+    }
+
+    /// Bytes of the length in the ID of a managed object.
+    ///
+    /// They hold the size of the largest managed object, which is not above
+    /// that of a direct block (`H5HF__hdr_finish_init_phase1`).
+    pub(super) fn managed_length_bytes(&self) -> usize {
+        let log2 = |value: u64| value.checked_ilog2().unwrap_or(0) as usize;
+        let block = log2(self.max_direct_block_size).div_ceil(8);
+        block.min(log2(u64::from(self.max_managed_object_size)) / 8 + 1)
+    }
 
     /// Parse a fractal heap header from `source` at the given `address`.
     ///
@@ -122,8 +125,10 @@ impl FractalHeapHeader {
     ///
     /// See module-level documentation for the byte layout.
     pub fn parse<R: ReadAt>(source: &R, address: u64, ctx: &ParseContext) -> Result<Self> {
-        let mut buf = [0u8; Self::HEADER_BUF_SIZE];
-        source.read_at(address, &mut buf)?;
+        // 142 bytes with offsets and lengths of 8 bytes.
+        let mut buf = [0u8; 142];
+        let buf = &mut buf[..Self::encoded_len(ctx)];
+        source.read_at(address, buf)?;
 
         // -- Signature -------------------------------------------------------
         if buf[0..4] != FRACTAL_HEAP_SIGNATURE {
@@ -136,7 +141,7 @@ impl FractalHeapHeader {
         let version = buf[4];
         if version != 0 {
             return Err(Error::InvalidFormat {
-                message: alloc::format!("unsupported fractal heap version: {version}"),
+                message: format!("unsupported fractal heap version: {version}"),
             });
         }
 

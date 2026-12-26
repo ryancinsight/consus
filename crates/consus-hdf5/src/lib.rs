@@ -93,6 +93,8 @@ pub mod heap;
 #[cfg(feature = "alloc")]
 pub mod link;
 #[cfg(feature = "alloc")]
+pub(crate) mod metered;
+#[cfg(feature = "alloc")]
 pub mod object_header;
 pub mod primitives;
 #[cfg(feature = "alloc")]

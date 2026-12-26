@@ -1,14 +1,11 @@
 //! B-tree v2 header (`BTHD`) model, parsing, and root-node fixups.
 
 use super::BTREE_V2_SIGNATURE;
-#[cfg(feature = "alloc")]
-use crate::address::ParseContext;
-#[cfg(feature = "alloc")]
+use crate::{address::ParseContext, block::verify};
 use alloc::{format, vec};
 use consus_core::{Error, Result};
-#[cfg(feature = "alloc")]
 use consus_io::ReadAt;
-#[cfg(all(feature = "async", feature = "alloc"))]
+#[cfg(feature = "async")]
 use moirai_async::io::AsyncReadAt;
 
 /// Parsed B-tree v2 header.
@@ -39,18 +36,17 @@ pub struct BTreeV2Header {
     pub total_records: u64,
 }
 
-#[cfg(feature = "alloc")]
 impl BTreeV2Header {
     /// Parse a B-tree v2 header from the given file address.
     ///
     /// Reads and validates the "BTHD" signature, version, and all
-    /// structural fields. The checksum is read but not yet verified.
+    /// structural fields, and verifies the checksum.
     ///
     /// ## Errors
     ///
     /// - [`Error::InvalidFormat`] if the signature is not "BTHD".
     /// - [`Error::InvalidFormat`] if the version is not 0.
-    /// - [`Error::InvalidFormat`] if the data is truncated.
+    /// - [`Error::Corrupted`] if the checksum does not match.
     pub fn parse<R: ReadAt>(source: &R, address: u64, ctx: &ParseContext) -> Result<Self> {
         let mut buf = vec![0u8; Self::encoded_len(ctx)];
         source.read_at(address, &mut buf)?;
@@ -58,7 +54,7 @@ impl BTreeV2Header {
     }
 
     /// Parse a B-tree v2 header from an async I/O source.
-    #[cfg(all(feature = "async", feature = "alloc"))]
+    #[cfg(feature = "async")]
     pub async fn async_parse<R: AsyncReadAt>(
         source: &R,
         address: u64,
@@ -98,6 +94,7 @@ impl BTreeV2Header {
             });
         }
 
+        verify(buf, BTREE_V2_SIGNATURE)?;
         let s = ctx.offset_bytes();
         Ok(Self {
             record_type: buf[5],

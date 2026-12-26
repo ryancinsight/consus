@@ -19,9 +19,12 @@
 
 #![cfg(feature = "alloc")]
 
+use consus_compression::{Checksum, Lookup3};
 use consus_core::{Error, ParseBudget};
 use consus_hdf5::address::ParseContext;
-use consus_hdf5::btree::v2::{BTreeV2Header, collect_all_records, find_huge_object_record};
+use consus_hdf5::btree::v2::{
+    BTreeV2Header, collect_all_records, find_huge_object_record, record_type,
+};
 use consus_hdf5::dataset::chunk::{ChunkLocation, read_chunk_raw};
 use consus_hdf5::file::Hdf5File;
 use consus_hdf5::heap::fractal::{FractalHeapHeader, read_huge_object, read_managed_object};
@@ -36,6 +39,12 @@ fn assert_resource_limit(error: &Error, what: &str) {
         matches!(error, Error::ResourceLimit { .. }),
         "{what}: expected Error::ResourceLimit, got {error:?}"
     );
+}
+
+/// Put the checksum of `block[start..end]` after it.
+fn seal(block: &mut [u8], start: usize, end: usize) {
+    let checksum = Lookup3::compute(&block[start..end]);
+    block[end..end + 4].copy_from_slice(&checksum.to_le_bytes());
 }
 
 fn fractal_header(root_indirect_rows: u16, table_width: u16) -> FractalHeapHeader {
@@ -87,7 +96,7 @@ fn fractal_header(root_indirect_rows: u16, table_width: u16) -> FractalHeapHeade
 fn btree_v2_total_records_u64_max_is_rejected() {
     let ctx = ParseContext::new(8, 8);
     let header = BTreeV2Header {
-        record_type: consus_hdf5::btree::v2::record_type::LINK_NAME,
+        record_type: record_type::LINK_NAME,
         node_size: 4096,
         record_size: 16,
         depth: 0,
@@ -120,7 +129,7 @@ fn btree_v2_total_records_u64_max_is_rejected() {
 fn btree_v2_node_size_beyond_budget_is_rejected() {
     let ctx = ParseContext::new(8, 8);
     let header = BTreeV2Header {
-        record_type: consus_hdf5::btree::v2::record_type::LINK_NAME,
+        record_type: record_type::LINK_NAME,
         node_size: u32::MAX,
         record_size: 16,
         depth: 0,
@@ -284,20 +293,26 @@ fn fractal_indirect_block_size_beyond_budget_is_rejected() {
 
 /// A HUGE-object B-tree record can carry an arbitrary length; the final heap
 /// read applies the same byte ceiling as managed objects.
+///
+/// The record has the layout of libhdf5, address, length, and key
+/// (`H5HF__huge_bt2_indir_decode`), and the header and node have checksums.
 #[test]
 fn huge_heap_object_length_beyond_budget_is_rejected() {
     let mut image = vec![0u8; 128];
     image[0..4].copy_from_slice(b"BTHD");
+    image[5] = record_type::HUGE_INDIRECT;
     image[6..10].copy_from_slice(&64u32.to_le_bytes());
     image[10..12].copy_from_slice(&24u16.to_le_bytes());
     image[16..24].copy_from_slice(&64u64.to_le_bytes());
     image[24..26].copy_from_slice(&1u16.to_le_bytes());
     image[26..34].copy_from_slice(&1u64.to_le_bytes());
+    seal(&mut image, 0, 34);
     image[64..68].copy_from_slice(b"BTLF");
-    image[69] = consus_hdf5::btree::v2::record_type::HUGE_OBJECT;
-    image[70..78].copy_from_slice(&7u64.to_le_bytes());
-    image[78..86].copy_from_slice(&96u64.to_le_bytes());
-    image[86..94].copy_from_slice(&u64::MAX.to_le_bytes());
+    image[69] = record_type::HUGE_INDIRECT;
+    image[70..78].copy_from_slice(&96u64.to_le_bytes());
+    image[78..86].copy_from_slice(&u64::MAX.to_le_bytes());
+    image[86..94].copy_from_slice(&7u64.to_le_bytes());
+    seal(&mut image, 64, 94);
 
     let error = read_huge_object(
         &MemCursor::from_bytes(image),
@@ -333,32 +348,47 @@ fn well_formed_chunk_read_is_unaffected() {
 // Fix 3 — malformed HUGE-object B-tree descent
 // ---------------------------------------------------------------------------
 
-/// A self-referential HUGE-object child must hit the descent budget instead
-/// of recursing until the process stack overflows.
-#[test]
-fn huge_object_search_rejects_self_referential_child() {
-    let mut node = vec![0u8; 32];
-    node[..4].copy_from_slice(b"BTIN");
-    node[4] = 0;
-    node[5] = consus_hdf5::btree::v2::record_type::HUGE_OBJECT;
-    // With zero records, the first child pointer starts immediately after the
-    // six-byte internal-node header. It points back to this same node.
-    node[6..14].copy_from_slice(&0u64.to_le_bytes());
-    let source = MemCursor::from_bytes(node);
-    let header = BTreeV2Header {
-        record_type: consus_hdf5::btree::v2::record_type::HUGE_OBJECT,
-        node_size: 32,
-        record_size: 16,
-        depth: 1,
+/// The B-tree of a heap with huge objects, whose root has no records.
+fn huge_object_index(node_size: u32, depth: u16) -> BTreeV2Header {
+    BTreeV2Header {
+        record_type: record_type::HUGE_INDIRECT,
+        node_size,
+        record_size: 24,
+        depth,
         root_address: 0,
         root_num_records: 0,
         split_percent: 98,
         merge_percent: 40,
         total_records: 1,
-    };
-    let error = find_huge_object_record(&source, 0, &header, 7, &ParseContext::new(8, 8))
-        .expect_err("self-referential HUGE-object child must terminate");
-    assert_resource_limit(&error, "self-referential HUGE-object descent");
+    }
+}
+
+/// A self-referential HUGE-object child must not lead to a recursion that
+/// overflows the process stack. Each step goes one level down, so a node that
+/// is its own child is read once more, as a leaf, which it is not.
+#[test]
+fn huge_object_search_rejects_self_referential_child() {
+    let mut node = vec![0u8; 40];
+    node[..4].copy_from_slice(b"BTIN");
+    node[5] = record_type::HUGE_INDIRECT;
+    // With zero records, the first child pointer starts immediately after the
+    // six-byte internal-node header. It points back to this same node, and a
+    // byte for the record count follows it.
+    node[6..14].copy_from_slice(&0u64.to_le_bytes());
+    seal(&mut node, 0, 15);
+    let source = MemCursor::from_bytes(node);
+    let ctx = ParseContext::new(8, 8);
+    let error = find_huge_object_record(&source, 0, &huge_object_index(40, 1), 7, &ctx)
+        .expect_err("a node cannot be its own leaf");
+    assert!(
+        matches!(&error, Error::InvalidFormat { message } if message.contains("BTLF")),
+        "{error:?}"
+    );
+
+    let deep = huge_object_index(40, u16::MAX);
+    let error = find_huge_object_record(&source, 0, &deep, 7, &ctx)
+        .expect_err("65535 levels are above the budget");
+    assert_resource_limit(&error, "depth of the HUGE-object index");
 }
 
 /// A truncated HUGE-object internal node with no child pointers must return a
@@ -367,21 +397,11 @@ fn huge_object_search_rejects_self_referential_child() {
 fn huge_object_search_rejects_empty_child_table() {
     let mut node = vec![0u8; 10];
     node[..4].copy_from_slice(b"BTIN");
-    node[4] = 0;
-    node[5] = consus_hdf5::btree::v2::record_type::HUGE_OBJECT;
+    node[5] = record_type::HUGE_INDIRECT;
+    seal(&mut node, 0, 6);
     let source = MemCursor::from_bytes(node);
-    let header = BTreeV2Header {
-        record_type: consus_hdf5::btree::v2::record_type::HUGE_OBJECT,
-        node_size: 10,
-        record_size: 16,
-        depth: 1,
-        root_address: 0,
-        root_num_records: 0,
-        split_percent: 98,
-        merge_percent: 40,
-        total_records: 1,
-    };
-    let error = find_huge_object_record(&source, 0, &header, 7, &ParseContext::new(8, 8))
+    let index = huge_object_index(10, 1);
+    let error = find_huge_object_record(&source, 0, &index, 7, &ParseContext::new(8, 8))
         .expect_err("empty child table must be rejected");
     assert!(
         matches!(error, Error::InvalidFormat { .. }),

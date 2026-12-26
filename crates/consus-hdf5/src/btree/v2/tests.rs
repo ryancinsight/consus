@@ -15,13 +15,13 @@ fn signature_constants() {
 fn record_type_constants_distinct() {
     let types = [
         record_type::TESTING,
-        record_type::SHARED_MSG_V1,
-        record_type::SHARED_MSG_V2,
-        record_type::CHUNK_NON_FILTERED,
-        record_type::CHUNK_FILTERED,
+        record_type::HUGE_INDIRECT,
+        record_type::HUGE_INDIRECT_FILTERED,
+        record_type::HUGE_DIRECT,
+        record_type::HUGE_DIRECT_FILTERED,
         record_type::LINK_NAME,
         record_type::LINK_CREATION_ORDER,
-        record_type::SHARED_MSG_BY_REFCOUNT,
+        record_type::SHARED_MSG,
         record_type::ATTRIBUTE_NAME,
         record_type::ATTRIBUTE_CREATION_ORDER,
         record_type::CHUNK_V4_NON_FILTERED,
@@ -106,7 +106,14 @@ fn subtree_record_count_width() {
 #[cfg(feature = "alloc")]
 mod alloc_tests {
     use super::*;
+    use consus_compression::{Checksum, Lookup3};
     use consus_io::MemCursor;
+
+    /// Put the checksum of `block[start..end]` after it.
+    fn seal(block: &mut [u8], start: usize, end: usize) {
+        let checksum = Lookup3::compute(&block[start..end]);
+        block[end..end + 4].copy_from_slice(&checksum.to_le_bytes());
+    }
 
     /// Build a minimal v2 B-tree header in memory and parse it.
     fn build_minimal_bthd(offset_size: u8) -> Vec<u8> {
@@ -162,7 +169,7 @@ mod alloc_tests {
             }
             _ => {}
         }
-        // Checksum is at the end; left as zeros.
+        seal(&mut buf, 0, total - 4);
         buf
     }
 
@@ -251,7 +258,8 @@ mod alloc_tests {
         buf[10..14].copy_from_slice(&[0x11, 0x12, 0x13, 0x14]); // record 1
         buf[14..18].copy_from_slice(&[0x21, 0x22, 0x23, 0x24]); // record 2
 
-        // Checksum at end (bytes 60..64), left as zeros.
+        // The checksum follows the last record, at bytes 18..22.
+        seal(&mut buf, 0, 18);
 
         let cursor = MemCursor::from_bytes(buf);
         let ctx = ParseContext::new(8, 8);
@@ -320,6 +328,7 @@ mod alloc_tests {
         file_data[leaf_offset + 6..leaf_offset + 10].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
         // Record 1
         file_data[leaf_offset + 10..leaf_offset + 14].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        seal(&mut file_data, leaf_offset, leaf_offset + 14);
 
         let cursor = MemCursor::from_bytes(file_data);
         let records = collect_all_records(&cursor, &header, &ctx).unwrap();
