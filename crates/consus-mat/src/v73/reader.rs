@@ -289,6 +289,12 @@ mod imp {
                 "v7.3 object references are not supported",
             )));
         }
+        if ds.shape.is_null() {
+            // Not an empty array, which has dimensions in MATLAB.
+            return Err(MatError::UnsupportedFeature(String::from(
+                "v7.3 datasets without a shape are not supported",
+            )));
+        }
         let shape: Vec<usize> = ds.shape.current_dims().into_iter().rev().collect();
         let numel = checked_numel(&shape)?;
         match class {

@@ -25,7 +25,7 @@
 use alloc::{string::String, vec::Vec};
 
 use consus_core::AttributeValue;
-use consus_hdf5::attribute::{Hdf5Attribute, decode_attribute_value};
+use consus_hdf5::attribute::Hdf5Attribute;
 
 use crate::conventions::{DIMENSION_SCALE_CLASS, DIMENSION_SCALE_VALUE};
 
@@ -45,7 +45,7 @@ use crate::conventions::{DIMENSION_SCALE_CLASS, DIMENSION_SCALE_VALUE};
 pub fn is_dimension_scale(attrs: &[Hdf5Attribute]) -> bool {
     for attr in attrs {
         if attr.name == DIMENSION_SCALE_CLASS {
-            if let Ok(val) = decode_attribute_value(&attr.raw_data, &attr.datatype, &attr.shape) {
+            if let Ok(val) = attr.decode_value() {
                 if let AttributeValue::String(s) = val {
                     if s.trim() == DIMENSION_SCALE_VALUE {
                         return true;
@@ -73,7 +73,7 @@ pub fn is_dimension_scale(attrs: &[Hdf5Attribute]) -> bool {
 pub fn dimension_name_from_attrs(attrs: &[Hdf5Attribute], fallback: &str) -> String {
     for attr in attrs {
         if attr.name == "NAME" {
-            if let Ok(val) = decode_attribute_value(&attr.raw_data, &attr.datatype, &attr.shape) {
+            if let Ok(val) = attr.decode_value() {
                 if let AttributeValue::String(s) = val {
                     let trimmed = s.trim().to_string();
                     if !trimmed.is_empty() {
@@ -105,7 +105,7 @@ pub fn dimension_name_from_attrs(attrs: &[Hdf5Attribute], fallback: &str) -> Str
 pub fn dimension_list_addresses(attrs: &[Hdf5Attribute]) -> Option<Vec<u64>> {
     for attr in attrs {
         if attr.name == "DIMENSION_LIST" {
-            let value = decode_attribute_value(&attr.raw_data, &attr.datatype, &attr.shape).ok()?;
+            let value = attr.decode_value().ok()?;
             let raw = match value {
                 AttributeValue::Bytes(bytes) => bytes,
                 _ => return None,
@@ -180,6 +180,7 @@ mod tests {
             },
             shape: Shape::scalar(),
             raw_data: value.as_bytes().to_vec(),
+            strings: None,
             name_encoding: 0,
             creation_order: None,
         }
@@ -196,6 +197,7 @@ mod tests {
             datatype: Datatype::Reference(ReferenceType::Object),
             shape: Shape::fixed(&[addresses.len()]),
             raw_data,
+            strings: None,
             name_encoding: 0,
             creation_order: None,
         }
@@ -259,6 +261,7 @@ mod tests {
             datatype: Datatype::Reference(ReferenceType::Object),
             shape: Shape::fixed(&[1]),
             raw_data: vec![1, 2, 3],
+            strings: None,
             name_encoding: 0,
             creation_order: None,
         }];

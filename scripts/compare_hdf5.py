@@ -12,6 +12,8 @@ Tests
 8.  h5py writes chunked gzip i32 → consus reads
 9.  h5py writes multiple datasets → consus lists root group
 10. consus roundtrip: write → read, verify byte-exact values
+11. h5py writes attributes → consus reads their bytes, and the text of strings
+12. h5py writes files with 2- and 4-byte offsets → consus reads
 """
 
 import io
@@ -297,6 +299,61 @@ def test_consus_roundtrip_byte_exact() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Test 11: h5py writes attributes → consus reads
+# ---------------------------------------------------------------------------
+def test_h5py_attributes_to_consus() -> None:
+    values = {
+        "flag": np.uint8(1),
+        "three": np.arange(3, dtype="u1"),
+        "fixed": np.bytes_("hello"),
+        "empty": h5py.Empty("<f4"),
+    }
+    for libver in ("earliest", "latest"):
+        buf = io.BytesIO()
+        with h5py.File(buf, "w", libver=libver) as f:
+            f["null"] = h5py.Empty("<f4")
+            for name, value in values.items():
+                f["null"].attrs[name] = value
+            f["null"].attrs["text"] = "\u00b5m"
+            f["null"].attrs["words"] = np.array(["a", "", "bc"], dtype=object)
+        hf = consus.Hdf5File.open_path(buf.getvalue())
+        found = hf.attributes_at("null")
+        assert found == {
+            "flag": b"\1",
+            "three": b"\0\1\2",
+            "fixed": b"hello",
+            "empty": b"",
+            "text": "\u00b5m".encode(),
+            "words": b"a\0\0bc",
+        }
+        assert hf.dataset_at("null").shape is None
+        assert hf.read_dataset("null") == b""
+    check("h5py writes attributes → consus reads their values", True)
+
+
+# ---------------------------------------------------------------------------
+# Test 12: h5py writes files with 2- and 4-byte offsets → consus reads
+# ---------------------------------------------------------------------------
+def test_h5py_small_offsets_to_consus() -> None:
+    for size in (2, 4, 8):
+        creation = h5py.h5p.create(h5py.h5p.FILE_CREATE)
+        creation.set_sizes(size, size)
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/small.h5"
+            file = h5py.h5f.create(path.encode(), h5py.h5f.ACC_TRUNC, fcpl=creation)
+            with h5py.File(file) as f:
+                f["values"] = np.arange(12, dtype="<i4").reshape(3, 4)
+                # Never written, so without storage.
+                f.create_dataset("late", (3,), "<i4", fillvalue=9)
+            with open(path, "rb") as f:
+                hf = consus.Hdf5File.open_path(f.read())
+        assert hf.dataset_at("values").shape == [3, 4]
+        assert hf.read_dataset("values") == struct.pack("<12i", *range(12))
+        assert hf.read_dataset("late") == struct.pack("<3i", 9, 9, 9)
+    check("h5py writes 2- and 4-byte offsets → consus reads", True)
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -312,6 +369,8 @@ def main() -> None:
     test_h5py_chunked_gzip_to_consus()
     test_h5py_multi_dataset_list()
     test_consus_roundtrip_byte_exact()
+    test_h5py_attributes_to_consus()
+    test_h5py_small_offsets_to_consus()
 
     total = len(_results)
     passed = sum(1 for _, ok, _ in _results if ok)

@@ -237,13 +237,29 @@ fn v73_file_loads_after_a_user_block_of_any_size() {
     }
 }
 
+/// An array that was created and never written, in a file with offsets of 4 bytes.
+/// It has no storage, and the elements have the fill value, 9.
+#[cfg(feature = "v73")]
+#[test]
+fn v73_array_without_storage_has_its_fill_value() {
+    let variables = load(include_bytes!("data/unwritten_v73.mat"), MatVersion::V73);
+    let array = numeric(variable(&variables, "n"));
+    assert_eq!(array.class, MatNumericClass::Double);
+    assert_eq!(array.shape, [2, 3]);
+    assert_eq!(f64s(&array.real_data), [9.0; 6]);
+}
+
 /// Layouts that MATLAB writes and the reader does not decode yet. Read as plain
 /// datasets they give wrong values: the dimensions of an empty array, the
 /// addresses in object references, or a cell array of three index vectors.
 #[cfg(feature = "v73")]
 #[test]
 fn v73_layouts_that_are_not_decoded_return_errors() {
-    let cases: [(&[u8], &str); 3] = [
+    let cases: [(&[u8], &str); 4] = [
+        (
+            include_bytes!("data/null_v73.mat"),
+            "unsupported feature: v7.3 datasets without a shape are not supported",
+        ),
         (
             include_bytes!("data/empty_v73.mat"),
             "unsupported feature: v7.3 empty arrays (MATLAB_empty) are not supported",

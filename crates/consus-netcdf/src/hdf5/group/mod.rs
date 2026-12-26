@@ -30,7 +30,7 @@
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
 use consus_core::{Datatype, NodeType, ReferenceType, Result};
-use consus_hdf5::attribute::{Hdf5Attribute, decode_attribute_value};
+use consus_hdf5::attribute::Hdf5Attribute;
 use consus_io::ReadAt;
 
 use crate::dimension::NetcdfDimension;
@@ -109,7 +109,7 @@ where
 
     if let Ok(group_attrs) = file.attributes_at(group_addr) {
         for attr in &group_attrs {
-            if let Ok(value) = decode_attribute_value(&attr.raw_data, &attr.datatype, &attr.shape) {
+            if let Ok(value) = attr.decode_value() {
                 group.attributes.push((attr.name.clone(), value));
             }
         }
@@ -230,6 +230,7 @@ mod tests {
             datatype: Datatype::Reference(ReferenceType::Object),
             shape: Shape::fixed(&[addresses.len()]),
             raw_data,
+            strings: None,
             name_encoding: 0,
             creation_order: None,
         }
@@ -268,6 +269,7 @@ mod tests {
             datatype: Datatype::Reference(ReferenceType::Object),
             shape: Shape::fixed(&[2]),
             raw_data: vec![1, 2, 3, 4],
+            strings: None,
             name_encoding: 0,
             creation_order: None,
         }];

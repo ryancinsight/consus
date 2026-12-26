@@ -103,10 +103,32 @@ def shared_groups(file):
         group.attrs["MATLAB_class"] = np.bytes_("struct")
 
 
-def write_v73(path, contents, libver="earliest"):
+def unwritten_array(file):
+    """An array whose elements were never written, so it has only a fill value."""
+    dataset = file.create_dataset("n", (3, 2), "<f8", fillvalue=9)
+    dataset.attrs["MATLAB_class"] = np.bytes_("double")
+
+
+def null_array(file):
+    """A dataset without elements or dimensions, which MATLAB does not write."""
+    put(file, "n", "double", h5py.Empty("<f8"))
+
+
+def create_v73(path, libver, size):
+    """Create a file with a user block, and offsets and lengths of `size` bytes."""
+    if size == 8:
+        return h5py.File(path, "w", libver=libver, userblock_size=512)
+    creation = h5py.h5p.create(h5py.h5p.FILE_CREATE)
+    creation.set_userblock(512)
+    creation.set_sizes(size, size)
+    path = str(path).encode()
+    return h5py.File(h5py.h5f.create(path, h5py.h5f.ACC_TRUNC, fcpl=creation))
+
+
+def write_v73(path, contents, libver="earliest", size=8):
     """An HDF5 file as MATLAB lays it out: a 512-byte user block that starts
     with the MAT header, and arrays with their dimensions reversed."""
-    with h5py.File(path, "w", libver=libver, userblock_size=512) as file:
+    with create_v73(path, libver, size) as file:
         contents(file)
     text = b"MATLAB 7.3 MAT-file, Platform: GLNXA64, Created on: Thu Dec 24 00:00:00 2026"
     header = text.ljust(116) + bytes(8) + struct.pack("<H", 0x0200) + b"IM"
@@ -138,6 +160,8 @@ def main():
     write_v73(here / "sparse_v73.mat", sparse_matrix)
     write_v73(here / "group_cycle_v73.mat", group_cycle, "latest")
     write_v73(here / "shared_groups_v73.mat", shared_groups, "latest")
+    write_v73(here / "unwritten_v73.mat", unwritten_array, size=4)
+    write_v73(here / "null_v73.mat", null_array)
 
     # The values that reference_files.rs asserts, as the reference reader has them.
     for name in ("struct_array_v5", "sparse_v5", "text_v4", "text_v5"):

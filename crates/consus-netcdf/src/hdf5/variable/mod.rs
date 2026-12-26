@@ -33,7 +33,7 @@ use alloc::{string::String, vec, vec::Vec};
 
 use consus_core::{Error, Result};
 use consus_hdf5::{
-    attribute::{Hdf5Attribute, decode_attribute_value},
+    attribute::Hdf5Attribute,
     dataset::{Hdf5Dataset, StorageLayout},
     file::Hdf5File,
 };
@@ -76,7 +76,7 @@ pub fn build_variable(
         .iter()
         .filter(|attr| attr.name != "CLASS" && attr.name != "NAME")
         .filter_map(|attr| {
-            decode_attribute_value(&attr.raw_data, &attr.datatype, &attr.shape)
+            attr.decode_value()
                 .ok()
                 .map(|value| (attr.name.clone(), value))
         })

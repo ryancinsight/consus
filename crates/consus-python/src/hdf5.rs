@@ -29,8 +29,9 @@ pub struct PyDatasetInfo {
     pub address: u64,
     #[pyo3(get)]
     pub dtype: String,
+    /// ``None`` for a dataset with a null dataspace, as in h5py.
     #[pyo3(get)]
-    pub shape: Vec<usize>,
+    pub shape: Option<Vec<usize>>,
     #[pyo3(get)]
     pub layout: String,
     #[pyo3(get)]
@@ -124,7 +125,7 @@ impl PyHdf5File {
             let file = self.open_file()?;
             let address = file.open_path(path).map_err(from_consus)?;
             let ds = file.dataset_at(address).map_err(from_consus)?;
-            let shape: Vec<usize> = ds.shape.current_dims().to_vec();
+            let shape = (!ds.shape.is_null()).then(|| ds.shape.current_dims().to_vec());
             let chunk_shape = ds.chunk_shape.as_ref().map(|cs| cs.dims().to_vec());
             Ok(PyDatasetInfo {
                 address,
@@ -175,6 +176,10 @@ impl PyHdf5File {
     }
 
     /// Return attributes of the object at `path` as a ``dict[str, bytes]``.
+    ///
+    /// The value has the bytes of the elements in the file. A variable-length
+    /// string is its UTF-8 text instead, and an array of them has a null byte,
+    /// which no such string contains, between two strings.
     fn attributes_at(&self, path: &str, py: Python<'_>) -> PyResult<Py<PyDict>> {
         let attrs = py.detach(|| {
             let file = self.open_file()?;
@@ -183,7 +188,10 @@ impl PyHdf5File {
         })?;
         let dict = PyDict::new(py);
         for attr in attrs {
-            let value = PyBytes::new(py, &attr.raw_data);
+            let value = match &attr.strings {
+                Some(strings) => PyBytes::new(py, strings.join("\0").as_bytes()),
+                None => PyBytes::new(py, &attr.raw_data),
+            };
             dict.set_item(&attr.name, value)?;
         }
         Ok(dict.unbind())
