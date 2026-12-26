@@ -28,6 +28,9 @@ Consus owns the bytes, and a consumer gets numbers and dimensions.
   with the value and its position. An integer converts if the type holds its
   value. A float converts to the same or a larger size, whatever its value, so
   that the types alone decide whether a file is readable.
+- A datatype message can say that only some bits of an element are the number, or
+  that a float has another exponent. `consus_core::Datatype` cannot. Such a
+  dataset is an error, since a plain decode gives other numbers.
 - `Hdf5Array` keeps the order of the file. `dims(Layout::ColumnMajor)`
   reverses the dimensions, which is all that separates a column-major array
   from its HDF5 dataset. `ArraySpec::layout` is the same on the way out.
@@ -60,22 +63,35 @@ that it needs, and the valid range. This is the division of
 
 ## Consequences
 
-The additions are compatible. Two errors changed: a damaged version 1 group is
-no longer `NotFound`, and a contiguous dataset over the budget is read. Text that
-is not ASCII is now declared as UTF-8 by the HDMF, NWB, and netCDF writers.
+The additions are compatible. What readers and writers did in these cases has
+changed:
 
-Not covered: compact and virtual layouts, 16-bit floats, partial reads, and
-the asynchronous reader.
+- A damaged version 1 group is its own error and no longer `NotFound`.
+- A contiguous dataset over the budget is read if the file has it, and one of
+  variable-length sequences is an error without an element size, not empty.
+- An object header message over 65,535 bytes is an error, not a damaged file.
+- The HDMF, NWB, and netCDF writers declare text as ASCII or UTF-8 by its content,
+  and refuse text with a null character.
+- Files state the size of their contiguous data.
+
+Not covered: compact and virtual layouts, 16-bit floats, numbers with fewer bits
+than their element, partial reads, and the asynchronous reader.
 
 ## Verification
 
 `tests/typed_arrays.rs` and `tests/path_lookup.rs` read files from h5py with
 version 1 and version 2 groups, every integer and float size in both byte
 orders, a chunked column-major volume, a scalar of rank 3 as k-Wave writes it,
-fill values, and soft, dangling, circular, and external links. h5py reads what
+fill values, missing chunks, integers of 12 and 24 bits, a float with another
+exponent bias, and soft, dangling, circular, and external links. A file of 39
+links, each of which names the next one twice, fails after 40. h5py reads what
 the typed writers make in `tests/roundtrip_consus_to_h5py.rs`, and CI fails if it
 cannot. The conversion is compared with 128-bit integer arithmetic at the edges
 of every type.
 
-For 256^3 doubles, the raw read and `decode_to_f64` took 97 ms and 258 MiB,
-and `read_array` takes 51 ms and 130 MiB.
+For 256^3 doubles, best of five reads from the page cache:
+
+| Storage | Raw read and decode | `read_array` |
+|---|---|---|
+| Contiguous | 104 ms, 258 MiB | 61 ms, 131 MiB |
+| Chunks of 64^3 | 126 ms, 260 MiB | 60 ms, 133 MiB |

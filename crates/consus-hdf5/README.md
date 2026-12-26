@@ -43,7 +43,8 @@ fn main() -> consus_core::Result<()> {
 `read_array` takes contiguous and chunked datasets, any integer from 8 to 64 bits,
 32- and 64-bit floats, and either byte order. It converts them to the type that you
 name, or fails if a value would change: `u64` refuses -1, and `f32` refuses a 64-bit
-float. MATLAB, Fortran, and Julia store a column-major array with its dimensions
+float. Numbers with fewer bits than their element, such as those of a 12-bit
+converter, are `UnsupportedFeature`. MATLAB, Fortran, and Julia store a column-major array with its dimensions
 reversed, and `Layout::ColumnMajor` gives and takes the dimensions of that array. The
 values are never reordered.
 
