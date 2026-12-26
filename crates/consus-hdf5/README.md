@@ -17,7 +17,7 @@ consus-hdf5 = { version = "0.4", default-features = false }
 
 ## Coverage
 
-Read: superblocks v1/v2/v3, object headers, datatype and dataspace parsing, link
+Read: superblocks v0/v1/v2/v3, object headers, datatype and dataspace parsing, link
 traversal (including soft-link path resolution), attribute parsing, contiguous
 dataset reads (including a streaming `std::io::Read` over the
 payload, `Hdf5File::contiguous_dataset_reader`), chunked dataset reads, and
@@ -25,10 +25,16 @@ dense link/attribute enumeration.
 
 Attributes come from object headers and from dense storage, with managed, tiny,
 and huge heap objects. `Hdf5File::attributes_at` reads the text of
-variable-length strings. Committed datatypes and shared message heaps are
-followed, null dataspaces have no elements, and offsets and lengths have 2, 4, or
-8 bytes. The checksums of version 2 B-trees are verified. Fractal heaps with I/O
+variable-length strings, in which bytes that are not UTF-8 become U+FFFD.
+Committed datatypes and shared message heaps are followed, null dataspaces have no
+elements, and offsets and lengths have 2, 4, or 8 bytes, in any combination. The
+checksums of version 2 B-trees are verified. Fractal heaps with I/O
 filters are `UnsupportedFeature`. See `tests/metadata.rs`.
+
+A listing of links or attributes from dense storage may read 256 MiB, and one
+attribute may have 64 MiB of data. An attribute with more is in the list without
+its data, and the others are not affected. `Hdf5File::open_with_budget` changes
+these limits.
 
 Chunked reads cover data layout versions 3, 4 and 5 with every chunk index:
 version 1 B-tree, single chunk, implicit, fixed array, extensible array, and

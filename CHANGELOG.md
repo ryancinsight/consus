@@ -11,8 +11,13 @@
   `decode_attribute_value`, which has no file to look in, returns
   `UnsupportedFeature` for variable-length strings and sequences. A string that
   is not in the heap fails `decode_value` of its attribute, and not
-  `attributes_at`
+  `attributes_at`. Bytes that are not UTF-8 become U+FFFD, as in strings of fixed
+  length, and `resolve_vl_references` has the original ones
   ([#315](https://github.com/ryancinsight/consus/issues/315)).
+- [minor] `consus-hdf5`: `Hdf5Attribute` has a new public field, `omitted`, so a
+  struct literal needs it. Dense attributes could not be read before. One with
+  more data than the byte budget allows, 64 MiB, is in the list without its data,
+  and `decode_value` is `ResourceLimit`. The other attributes are not affected.
 - [minor] `consus-hdf5`: `Hdf5Attribute::raw_data` has the bytes of the elements,
   without the padding of the message. A message with less data than its elements
   need is `InvalidFormat`
@@ -94,6 +99,10 @@
   the reference. `HeaderMessage::is_shared` and `HeaderMessage::body` tell the two
   apart. `dataset_at_with_ieee_float_encoding` admits a committed datatype
   ([#339](https://github.com/ryancinsight/consus/issues/339)).
+- [minor] `consus-hdf5`: `Hdf5File::open_with_budget` and
+  `AsyncHdf5File::open_with_budget` set the limits on what the metadata of a file
+  may take. In the Python binding, `Hdf5File.open_path` has the argument
+  `max_alloc_bytes`.
 - [minor] `consus-hdf5`: `encode_dataspace_in` and `encode_attribute_in` encode for
   the length size of a file. `encode_dataspace` and `encode_attribute` stay for
   lengths of 8 bytes.
@@ -165,7 +174,10 @@
   binding. The padding of global heap headers is skipped. The writer had the same
   dimension size, and libhdf5 opens the files that it writes now.
   `parse_dataspace` takes the length size, where it took the offset size and
-  ignored it ([#367](https://github.com/ryancinsight/consus/issues/367)).
+  ignored it. The name offset in a symbol table entry has the size of a length, as
+  libhdf5 writes it, so files of superblock versions 0 and 1 with two different
+  sizes open, and `add_v1_group_with_children` writes such entries
+  ([#367](https://github.com/ryancinsight/consus/issues/367)).
 - [patch] `consus-hdf5` reads dense attributes, which is how HDF5 1.8 and later
   formats store more than 8 attributes of an object. The heap ID comes first in a
   record of their name index
@@ -192,11 +204,17 @@
 - [patch] `consus-hdf5` bounds a listing of links or attributes to four times the
   byte budget, 256 MiB. In a small file, many index records could name one large
   heap object, or many pointers one node.
+- [patch] `consus-hdf5`: `resolve_vl_references` finds each object of a global heap
+  collection in constant time, and copies only the objects that are referenced.
+  100,000 references to a collection of 65,535 objects took seconds. Copies of an
+  object after the first one are limited to four times the byte budget, and
+  collections that overlap are `InvalidFormat`.
 - [patch] `consus-hdf5` writes a dataset without data with an undefined address.
   libhdf5 did not open one with an extent of 0.
 - [patch] Python binding: `attributes_at` returns the text of a variable-length
   string attribute, where it returned the reference to the global heap. An array
-  of strings has a null byte between two of them
+  of strings has a null byte between two of them. The bytes are those of the file,
+  in any encoding. The value of an attribute that was not read is `None`
   ([#315](https://github.com/ryancinsight/consus/issues/315)).
 - [patch] `consus-compression`: `Fletcher32` is the checksum of libhdf5. It sums
   big-endian words, puts an odd last byte in the high half of a word, and keeps
