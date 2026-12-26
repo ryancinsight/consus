@@ -1,8 +1,8 @@
 //! Opt-in representation-checked dataset lookup, without a second header read.
 
-use super::{Hdf5File, reader, writer};
+use super::{Hdf5File, reader};
 use crate::dataset::Hdf5Dataset;
-use crate::datatype::IeeeFloatEncoding;
+use crate::datatype::{IeeeFloatEncoding, representation::is_ieee_float};
 use crate::object_header::message_types;
 use alloc::{format, string::String};
 use consus_core::{Error, Result};
@@ -55,12 +55,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
                 feature: format!("IEEE admission for datatype message version {}", tag >> 4),
             });
         }
-        let canonical = writer::encode_datatype(&expected.datatype())?;
-        let matches = tag & 0x0f == 1
-            && message.get(1).map(|flags| flags & 0x71) == canonical.get(1).copied()
-            && message.get(2) == canonical.get(2)
-            && message.get(4..20) == canonical.get(4..20);
-        if !matches {
+        if !is_ieee_float(message, &expected.datatype())? {
             return Err(Error::InvalidFormat {
                 message: format!(
                     "dataset datatype does not use requested {expected:?} representation"

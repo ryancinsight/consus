@@ -48,6 +48,8 @@ mod ieee;
 pub use ieee::IeeeFloatEncoding;
 #[cfg(feature = "alloc")]
 pub mod compound;
+#[cfg(feature = "alloc")]
+pub(crate) mod representation;
 
 use consus_core::{ByteOrder, Datatype, StringEncoding};
 

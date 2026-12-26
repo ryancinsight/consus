@@ -136,17 +136,28 @@ impl<'a> ChunkedRead<'a> {
         IndexWalk::new(&self.layout, &self.grid, &self.limits, self.ctx)
     }
 
-    /// The dataset as it is without any chunk.
+    /// Bytes of the dataset, which are within the budget.
+    pub(super) fn byte_count(&self) -> usize {
+        self.bytes
+    }
+
+    /// Write the dataset as it is without any chunk over a buffer of zeros.
     ///
     /// The fill value is written only if a chunk is missing.
+    pub(super) fn fill_missing(&self, chunks: &ChunkList, out: &mut [u8]) -> Result<()> {
+        if chunks.complete {
+            return Ok(());
+        }
+        fill_elements(out, self.fill.as_deref(), self.element_size)
+    }
+
+    /// The dataset as it is without any chunk, in a new buffer.
     pub(super) fn output(&self, chunks: &ChunkList) -> Result<Vec<u8>> {
         let mut out = self
             .ctx
             .budget
             .zeroed(self.bytes as u64, "chunked dataset output")?;
-        if !chunks.complete {
-            fill_elements(&mut out, self.fill.as_deref(), self.element_size)?;
-        }
+        self.fill_missing(chunks, &mut out)?;
         Ok(out)
     }
 

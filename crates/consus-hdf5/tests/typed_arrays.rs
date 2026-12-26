@@ -100,12 +100,63 @@ fn a_value_that_the_type_does_not_hold_is_named() {
     }
 }
 
+/// Only the middle one of three chunks is stored. An `f32` is read in place, in
+/// either byte order, and an `f64` is converted.
+#[test]
+fn missing_chunks_have_the_fill_value() {
+    for file in files() {
+        for name in ["sparse_le", "sparse_be"] {
+            assert_eq!(values::<f32>(&file, name), [1.5, 1.5, 3.25, -4.0, 1.5]);
+            assert_eq!(values::<f64>(&file, name), [1.5, 1.5, 3.25, -4.0, 1.5]);
+        }
+    }
+}
+
+/// A file does not say how large the reference to a variable-length element is.
+/// Without a size from the caller, the dataset must not look empty.
+#[test]
+fn a_variable_length_dataset_is_not_read_without_an_element_size() {
+    for file in files() {
+        let address = file.open_path("ragged").expect("ragged");
+        let dataset = file.dataset_at(address).expect("ragged");
+        assert!(matches!(
+            file.read_dataset_raw(&dataset, None),
+            Err(Error::UnsupportedFeature { .. })
+        ));
+        // Two references: a length, an address of 8 bytes, and an index.
+        let raw = file.read_dataset_raw(&dataset, Some(16)).expect("raw");
+        assert_eq!((raw.len(), raw[0], raw[16]), (32, 2, 1));
+        assert!(matches!(
+            file.read_array::<i32>("ragged"),
+            Err(Error::DatatypeMismatch { .. })
+        ));
+    }
+}
+
+/// Elements that have more bits than their number, or floats with another
+/// exponent. h5py converts them, and a plain decode of 24-bit -1 gives 16777215.
+#[test]
+fn numbers_that_a_plain_decode_would_change_are_refused() {
+    for file in files() {
+        for name in ["i24", "u12", "bias", "enum"] {
+            let path = format!("padded/{name}");
+            assert_rejects(
+                &file.read_array::<f64>(&path),
+                "unsupported feature: numbers that are not stored as",
+            );
+        }
+    }
+}
+
 /// Element (i, j, k) of the 2 x 3 x 4 array is 100 i + 10 j + k. It is stored in
 /// chunks of 3 x 2 x 2 with its dimensions reversed.
 #[test]
 fn a_column_major_array_has_its_dimensions_and_elements() {
     for file in files() {
         let volume: Hdf5Array<f32> = file.read_array("volume").expect("volume");
+        // Stored as f32, so this one is read in place and the other converted.
+        let widened = volume.values().iter().copied().map(f64::from);
+        assert_eq!(values::<f64>(&file, "volume"), widened.collect::<Vec<_>>());
         let [nx, ny, nz] = volume.dims(Layout::ColumnMajor).expect("rank 3");
         assert_eq!([nx, ny, nz], [2, 3, 4]);
         assert_eq!(volume.dims(Layout::RowMajor).expect("rank 3"), [4, 3, 2]);
