@@ -120,6 +120,8 @@ pub(crate) fn checked_v1_chunk_btree_data_size(
 mod access;
 mod addressed;
 #[cfg(feature = "alloc")]
+mod array;
+#[cfg(feature = "alloc")]
 pub(crate) mod chunk_grid;
 #[cfg(feature = "alloc")]
 pub(crate) mod chunk_index;
@@ -130,6 +132,8 @@ mod contiguous_reader;
 #[cfg(feature = "alloc")]
 mod exact_float;
 pub use addressed::AddressedSource;
+#[cfg(feature = "alloc")]
+pub use array::Hdf5Array;
 #[cfg(feature = "std")]
 pub use contiguous_reader::ContiguousDatasetReader;
 mod dataset_io;

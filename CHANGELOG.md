@@ -172,6 +172,13 @@
   and its position. `decode_to_u64` wraps a negative integer and `decode_to_f64`
   rounds a large one, and both stay as they are. `NumericElement::DATATYPE` is the
   datatype that stores a type, and `encode_elements` gives its bytes.
+- [minor] `consus-hdf5`: `Hdf5File::read_array` reads a whole dataset as numbers of
+  the type that the caller names, with the conversion of
+  `consus_core::decode_exact`, and `find_array` one that may be absent.
+  `Hdf5Array::dims` gives its dimensions for a row-major array, or for the
+  column-major one that MATLAB, Fortran, and Julia store with its dimensions
+  reversed. A contiguous dataset is decoded in blocks, so a volume of 256^3 doubles
+  takes 130 MiB and 51 ms, where the raw read and a decode take 258 MiB and 97 ms.
 
 ### Fixed
 
