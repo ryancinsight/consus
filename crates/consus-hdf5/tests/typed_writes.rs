@@ -64,9 +64,14 @@ fn attributes_have_their_values_and_datatypes() {
 
 #[test]
 fn a_text_that_a_reader_would_cut_is_refused() {
-    let message = "the text of attribute \"note\" has a null character";
-    assert_rejects(&AttributeSpec::text("note", "a\0b"), message);
-    assert_rejects(&AttributeSpec::texts("note", &["a", "b\0"]), message);
+    assert_rejects(
+        &AttributeSpec::text("note", "a\0b"),
+        "the string \"a\\0b\" has a null character",
+    );
+    assert_rejects(
+        &AttributeSpec::texts("note", &["a", "b\0"]),
+        "the string \"b\\0\" has a null character",
+    );
 }
 
 /// The chunks of the column-major array are 1 x 2 in its own order.

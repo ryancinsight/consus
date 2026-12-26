@@ -4,12 +4,13 @@
 //! [`write_variable`], and [`write_child_group_content`].
 
 use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
-use core::num::NonZeroUsize;
 
 use consus_core::{
-    AttributeValue, ByteOrder, Datatype, ReferenceType, Result, Shape, StringEncoding,
+    AttributeValue, Datatype, NumericElement, ReferenceType, Result, Shape, encode_elements,
 };
-use consus_hdf5::file::writer::{DatasetCreationProps, Hdf5FileBuilder, SubGroupBuilder};
+use consus_hdf5::file::writer::{
+    AttributeSpec, DatasetCreationProps, Hdf5FileBuilder, SubGroupBuilder,
+};
 
 use crate::conventions::{DIMENSION_SCALE_CLASS, DIMENSION_SCALE_VALUE};
 use crate::dimension::NetcdfDimension;
@@ -73,137 +74,43 @@ impl DatasetTarget for SubGroupBuilder<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// Local datatype constructors (zero-cost inline helpers)
-// ---------------------------------------------------------------------------
-
-#[inline(always)]
-fn bit_width(bits: usize) -> NonZeroUsize {
-    NonZeroUsize::new(bits).expect("datatype bit width is non-zero")
-}
-
-/// Little-endian integer datatype of `bits` width.
-#[inline(always)]
-fn int_le_dt(bits: usize, signed: bool) -> Datatype {
-    Datatype::Integer {
-        bits: bit_width(bits),
-        byte_order: ByteOrder::LittleEndian,
-        signed,
-    }
-}
-
-/// Little-endian float datatype of `bits` width.
-#[inline(always)]
-fn float_le_dt(bits: usize) -> Datatype {
-    Datatype::Float {
-        bits: bit_width(bits),
-        byte_order: ByteOrder::LittleEndian,
-    }
-}
-
-#[inline(always)]
-fn fixed_str_dt(length: usize) -> Datatype {
-    Datatype::FixedString {
-        length,
-        encoding: StringEncoding::Ascii,
-    }
-}
-
-// ---------------------------------------------------------------------------
 // encode_cf_attrs
 // ---------------------------------------------------------------------------
 
-/// Encode all supported [`AttributeValue`] variants to
-/// `(name, Datatype, Shape, raw_bytes)` tuples.
+/// Encode all supported [`AttributeValue`] variants.
 ///
 /// Supported: `Int`, `Uint`, `Float`, `String`, `IntArray`, `UintArray`,
 /// `FloatArray`, `StringArray` (non-empty).  `Bytes` and empty arrays are
 /// silently skipped.  System keys `"DIMENSION_LIST"`, `"CLASS"`, `"NAME"`,
 /// and `"_Netcdf4Dimid"` are always excluded.
+///
+/// ## Errors
+///
+/// `Error::InvalidFormat` for text with a null character.
 pub(super) fn encode_cf_attrs(
     attrs: &[(String, AttributeValue)],
-) -> Vec<(String, Datatype, Shape, Vec<u8>)> {
+) -> Result<Vec<AttributeSpec<'_>>> {
     const SKIP: &[&str] = &["DIMENSION_LIST", "CLASS", "NAME", "_Netcdf4Dimid"];
-    let mut result: Vec<(String, Datatype, Shape, Vec<u8>)> = Vec::new();
-
-    for (attr_name, attr_value) in attrs {
-        if SKIP.contains(&attr_name.as_str()) {
+    let mut result = Vec::new();
+    for (name, value) in attrs {
+        let name = name.as_str();
+        if SKIP.contains(&name) {
             continue;
         }
-        match attr_value {
-            AttributeValue::Int(v) => result.push((
-                attr_name.clone(),
-                int_le_dt(64, true),
-                Shape::scalar(),
-                v.to_le_bytes().to_vec(),
-            )),
-            AttributeValue::Uint(v) => result.push((
-                attr_name.clone(),
-                int_le_dt(64, false),
-                Shape::scalar(),
-                v.to_le_bytes().to_vec(),
-            )),
-            AttributeValue::Float(v) => result.push((
-                attr_name.clone(),
-                float_le_dt(64),
-                Shape::scalar(),
-                v.to_bits().to_le_bytes().to_vec(),
-            )),
-            AttributeValue::String(s) => {
-                let len = s.len().max(1);
-                let data: Vec<u8> = if s.is_empty() {
-                    vec![0u8]
-                } else {
-                    s.as_bytes().to_vec()
-                };
-                result.push((attr_name.clone(), fixed_str_dt(len), Shape::scalar(), data));
-            }
-            AttributeValue::IntArray(v) if !v.is_empty() => {
-                let data: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-                result.push((
-                    attr_name.clone(),
-                    int_le_dt(64, true),
-                    Shape::fixed(&[v.len()]),
-                    data,
-                ));
-            }
-            AttributeValue::UintArray(v) if !v.is_empty() => {
-                let data: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-                result.push((
-                    attr_name.clone(),
-                    int_le_dt(64, false),
-                    Shape::fixed(&[v.len()]),
-                    data,
-                ));
-            }
-            AttributeValue::FloatArray(v) if !v.is_empty() => {
-                let data: Vec<u8> = v.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect();
-                result.push((
-                    attr_name.clone(),
-                    float_le_dt(64),
-                    Shape::fixed(&[v.len()]),
-                    data,
-                ));
-            }
-            AttributeValue::StringArray(v) if !v.is_empty() => {
-                let max_len = v.iter().map(|s| s.len()).max().unwrap_or(0).max(1);
-                let mut data = vec![0u8; max_len * v.len()];
-                for (i, s) in v.iter().enumerate() {
-                    let bytes = s.as_bytes();
-                    let copy_len = bytes.len().min(max_len);
-                    data[i * max_len..i * max_len + copy_len].copy_from_slice(&bytes[..copy_len]);
-                }
-                result.push((
-                    attr_name.clone(),
-                    fixed_str_dt(max_len),
-                    Shape::fixed(&[v.len()]),
-                    data,
-                ));
-            }
+        result.push(match value {
+            AttributeValue::Int(v) => AttributeSpec::number(name, *v),
+            AttributeValue::Uint(v) => AttributeSpec::number(name, *v),
+            AttributeValue::Float(v) => AttributeSpec::number(name, *v),
+            AttributeValue::String(s) => AttributeSpec::text(name, s)?,
+            AttributeValue::IntArray(v) if !v.is_empty() => AttributeSpec::numbers(name, v),
+            AttributeValue::UintArray(v) if !v.is_empty() => AttributeSpec::numbers(name, v),
+            AttributeValue::FloatArray(v) if !v.is_empty() => AttributeSpec::numbers(name, v),
+            AttributeValue::StringArray(v) if !v.is_empty() => AttributeSpec::texts(name, v)?,
             // Empty arrays and Bytes: no HDF5 encoding; skip.
-            _ => {}
-        }
+            _ => continue,
+        });
     }
-    result
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -219,48 +126,24 @@ pub(super) fn write_dimension_scale<W: DatasetTarget>(
     dim: &NetcdfDimension,
     dim_id: u32,
 ) -> Result<u64> {
-    let u32_le_dt = int_le_dt(32, false);
-
-    let size = dim.size;
-    let data_shape = if size > 0 {
-        Shape::fixed(&[size])
+    let data_shape = if dim.size > 0 {
+        Shape::fixed(&[dim.size])
     } else {
         Shape::scalar()
     };
-    let raw_data: Vec<u8> = (0u32..size as u32).flat_map(|i| i.to_le_bytes()).collect();
-
-    let class_dt = fixed_str_dt(DIMENSION_SCALE_VALUE.len());
-    let class_shape = Shape::scalar();
-
-    let name_len = dim.name.len().max(1);
-    let name_dt = fixed_str_dt(name_len);
-    let name_shape = Shape::scalar();
-    let name_bytes: Vec<u8> = if dim.name.is_empty() {
-        vec![0u8]
-    } else {
-        dim.name.as_bytes().to_vec()
-    };
-
-    let dimid_dt = int_le_dt(32, false);
-    let dimid_shape = Shape::scalar();
-    let dimid_bytes: [u8; 4] = dim_id.to_le_bytes();
-
+    let indices: Vec<u32> = (0..dim.size as u32).collect();
+    let attributes = [
+        AttributeSpec::text(DIMENSION_SCALE_CLASS, DIMENSION_SCALE_VALUE)?,
+        AttributeSpec::text("NAME", &dim.name)?,
+        AttributeSpec::number("_Netcdf4Dimid", dim_id),
+    ];
     writer.add_dataset_with_attributes(
         &dim.name,
-        &u32_le_dt,
+        &u32::DATATYPE,
         &data_shape,
-        &raw_data,
+        &encode_elements(&indices),
         &DatasetCreationProps::default(),
-        &[
-            (
-                DIMENSION_SCALE_CLASS,
-                &class_dt,
-                &class_shape,
-                DIMENSION_SCALE_VALUE.as_bytes(),
-            ),
-            ("NAME", &name_dt, &name_shape, &name_bytes),
-            ("_Netcdf4Dimid", &dimid_dt, &dimid_shape, &dimid_bytes),
-        ],
+        &attributes.each_ref().map(AttributeSpec::parts),
     )
 }
 
@@ -288,37 +171,28 @@ pub(super) fn write_variable<W: DatasetTarget>(
             None => Vec::new(),
         });
 
-    let rank = var.dimensions.len();
-    let mut attr_list: Vec<(String, Datatype, Shape, Vec<u8>)> = Vec::new();
+    let dimension_list: Vec<u8> = var
+        .dimensions
+        .iter()
+        .flat_map(|name| {
+            let address = dim_addrs.get(name.as_str()).copied().unwrap_or(0);
+            address.to_le_bytes()
+        })
+        .collect();
+    let reference = Datatype::Reference(ReferenceType::Object);
+    let list_shape = Shape::fixed(&[var.dimensions.len()]);
+    let cf_attrs = encode_cf_attrs(&var.attributes)?;
 
-    if rank > 0 {
-        let dim_list_data: Vec<u8> = var
-            .dimensions
-            .iter()
-            .flat_map(|n| {
-                dim_addrs
-                    .get(n.as_str())
-                    .copied()
-                    .unwrap_or(0u64)
-                    .to_le_bytes()
-            })
-            .collect();
-        attr_list.push((
-            String::from("DIMENSION_LIST"),
-            Datatype::Reference(ReferenceType::Object),
-            Shape::fixed(&[rank]),
-            dim_list_data,
+    let mut attr_refs = Vec::new();
+    if !var.dimensions.is_empty() {
+        attr_refs.push((
+            "DIMENSION_LIST",
+            &reference,
+            &list_shape,
+            dimension_list.as_slice(),
         ));
     }
-
-    for (name, dt, s, data) in encode_cf_attrs(&var.attributes) {
-        attr_list.push((name, dt, s, data));
-    }
-
-    let attr_refs: Vec<(&str, &Datatype, &Shape, &[u8])> = attr_list
-        .iter()
-        .map(|(n, dt, s, d)| (n.as_str(), dt, s, d.as_slice()))
-        .collect();
+    attr_refs.extend(cf_attrs.iter().map(AttributeSpec::parts));
 
     writer.add_dataset_with_attributes(
         &var.name,
@@ -361,11 +235,8 @@ pub(super) fn write_child_group_content(
     for child_group in &group.groups {
         let mut child_sub = sub.begin_sub_group(&child_group.name);
         write_child_group_content(&mut child_sub, child_group)?;
-        let child_attr_list = encode_cf_attrs(&child_group.attributes);
-        let child_attr_refs: Vec<(&str, &Datatype, &Shape, &[u8])> = child_attr_list
-            .iter()
-            .map(|(n, dt, s, d)| (n.as_str(), dt, s, d.as_slice()))
-            .collect();
+        let child_attrs = encode_cf_attrs(&child_group.attributes)?;
+        let child_attr_refs: Vec<_> = child_attrs.iter().map(AttributeSpec::parts).collect();
         child_sub.finish_with_attributes(&child_attr_refs)?;
     }
 

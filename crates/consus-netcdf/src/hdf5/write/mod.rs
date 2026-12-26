@@ -42,8 +42,8 @@ mod dataset;
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
-use consus_core::{Datatype, Result, Shape, StringEncoding};
-use consus_hdf5::file::writer::{FileCreationProps, Hdf5FileBuilder};
+use consus_core::Result;
+use consus_hdf5::file::writer::{AttributeSpec, FileCreationProps, Hdf5FileBuilder};
 
 use crate::conventions::{NC_PROPERTIES_ATTR, NC_PROPERTIES_VALUE};
 use crate::model::NetcdfModel;
@@ -98,16 +98,10 @@ impl NetcdfWriter {
     /// by the HDF5 writer (e.g. variable-length or compound types).
     pub fn write_model(mut self, model: &NetcdfModel) -> Result<Vec<u8>> {
         // 1. Root-group _nc_properties attribute.
-        let nc_props_dt = Datatype::FixedString {
-            length: NC_PROPERTIES_VALUE.len(),
-            encoding: StringEncoding::Ascii,
-        };
-        self.builder.add_root_attribute(
+        self.builder.add_root_attributes(&[AttributeSpec::text(
             NC_PROPERTIES_ATTR,
-            &nc_props_dt,
-            &Shape::scalar(),
-            NC_PROPERTIES_VALUE.as_bytes(),
-        )?;
+            NC_PROPERTIES_VALUE,
+        )?])?;
 
         // 2. Root dimension scales: write each, collect dim_name → header_addr.
         let mut dim_addrs: BTreeMap<String, u64> = BTreeMap::new();
@@ -125,11 +119,8 @@ impl NetcdfWriter {
         for child_group in &model.root.groups {
             let mut sub = self.builder.begin_group(&child_group.name);
             write_child_group_content(&mut sub, child_group)?;
-            let child_attr_list = encode_cf_attrs(&child_group.attributes);
-            let child_attr_refs: Vec<(&str, &Datatype, &Shape, &[u8])> = child_attr_list
-                .iter()
-                .map(|(n, dt, s, d)| (n.as_str(), dt, s, d.as_slice()))
-                .collect();
+            let child_attrs = encode_cf_attrs(&child_group.attributes)?;
+            let child_attr_refs: Vec<_> = child_attrs.iter().map(AttributeSpec::parts).collect();
             sub.finish_with_attributes(&child_attr_refs)?;
         }
 

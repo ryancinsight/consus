@@ -21,27 +21,33 @@ pub struct AttributeSpec<'a> {
 }
 
 impl<'a> AttributeSpec<'a> {
-    /// A scalar with a string of fixed length.
-    ///
-    /// The string is declared as ASCII if it is, and as UTF-8 otherwise. HDF5 has
-    /// no fixed length of 0, so an empty string is one null character.
+    /// A scalar with a string of fixed length, as [`encode_fixed_strings`] encodes
+    /// it.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidFormat`] if `text` has a null character. Readers end the
-    /// string there.
+    /// Those of [`encode_fixed_strings`].
     pub fn text(name: &'a str, text: &str) -> Result<Self> {
-        Self::encode_texts(name, &[text], Shape::scalar())
+        Ok(Self {
+            shape: Shape::scalar(),
+            ..Self::texts(name, &[text])?
+        })
     }
 
-    /// An array of strings of the length of the longest, padded with null
-    /// characters.
+    /// An array of strings of fixed length, as [`encode_fixed_strings`] encodes
+    /// them.
     ///
     /// # Errors
     ///
-    /// Those of [`Self::text`].
+    /// Those of [`encode_fixed_strings`].
     pub fn texts<S: AsRef<str>>(name: &'a str, texts: &[S]) -> Result<Self> {
-        Self::encode_texts(name, texts, Shape::fixed(&[texts.len()]))
+        let (datatype, raw_data) = encode_fixed_strings(texts)?;
+        Ok(Self {
+            name,
+            datatype,
+            shape: Shape::fixed(&[texts.len()]),
+            raw_data,
+        })
     }
 
     /// A scalar number.
@@ -69,31 +75,54 @@ impl<'a> AttributeSpec<'a> {
     pub fn parts(&self) -> (&str, &Datatype, &Shape, &[u8]) {
         (self.name, &self.datatype, &self.shape, &self.raw_data)
     }
+}
 
-    fn encode_texts<S: AsRef<str>>(name: &'a str, texts: &[S], shape: Shape) -> Result<Self> {
-        let texts = texts.iter().map(AsRef::as_ref);
-        if texts.clone().any(|text| text.contains('\0')) {
-            return Err(Error::InvalidFormat {
-                message: format!("the text of attribute {name:?} has a null character"),
-            });
-        }
-        let length = texts.clone().map(str::len).max().unwrap_or(0).max(1);
-        let encoding = if texts.clone().all(str::is_ascii) {
-            StringEncoding::Ascii
-        } else {
-            StringEncoding::Utf8
-        };
-        let mut raw_data = vec![0; length * texts.len()];
-        for (field, text) in raw_data.chunks_exact_mut(length).zip(texts) {
-            field[..text.len()].copy_from_slice(text.as_bytes());
-        }
-        Ok(Self {
-            name,
-            datatype: Datatype::FixedString { length, encoding },
-            shape,
-            raw_data,
-        })
+/// Encode strings as a datatype of fixed length and the bytes of its elements.
+///
+/// The length is that of the longest string in UTF-8, and at least 1, since HDF5
+/// has no fixed length of 0. Shorter ones are padded with null characters. The
+/// character set is ASCII if all strings are, and UTF-8 otherwise.
+///
+/// # Errors
+///
+/// [`Error::InvalidFormat`] if a string has a null character. Readers end it
+/// there.
+///
+/// # Examples
+///
+/// ```
+/// use consus_core::{Datatype, StringEncoding};
+/// use consus_hdf5::file::writer::encode_fixed_strings;
+///
+/// let (datatype, raw) = encode_fixed_strings(&["x", "time"])?;
+/// assert_eq!(raw, b"x\0\0\0time");
+/// assert_eq!(
+///     datatype,
+///     Datatype::FixedString {
+///         length: 4,
+///         encoding: StringEncoding::Ascii,
+///     }
+/// );
+/// # Ok::<(), consus_core::Error>(())
+/// ```
+pub fn encode_fixed_strings<S: AsRef<str>>(strings: &[S]) -> Result<(Datatype, Vec<u8>)> {
+    let strings = strings.iter().map(AsRef::as_ref);
+    if let Some(cut) = strings.clone().find(|string| string.contains('\0')) {
+        return Err(Error::InvalidFormat {
+            message: format!("the string {cut:?} has a null character"),
+        });
     }
+    let length = strings.clone().map(str::len).max().unwrap_or(0).max(1);
+    let encoding = if strings.clone().all(str::is_ascii) {
+        StringEncoding::Ascii
+    } else {
+        StringEncoding::Utf8
+    };
+    let mut raw = vec![0; length * strings.len()];
+    for (element, string) in raw.chunks_exact_mut(length).zip(strings) {
+        element[..string.len()].copy_from_slice(string.as_bytes());
+    }
+    Ok((Datatype::FixedString { length, encoding }, raw))
 }
 
 /// A dataset of numbers to write, made from Rust values.

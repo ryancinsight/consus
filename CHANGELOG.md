@@ -187,7 +187,8 @@
   ASCII string of fixed length, or a UTF-8 one if it has to be. The dimensions of a
   column-major array are stored reversed. `add_array` checks that the dimensions
   have as many elements as there are values. `AttributeSpec::parts` is the form
-  that the other writers take.
+  that the other writers take, and `encode_fixed_strings` encodes a dataset of
+  text.
 
 ### Fixed
 
@@ -427,6 +428,11 @@
   dataset. It was 0, so `H5Dget_storage_size` and `h5dump -p` said that a dataset
   had no storage
   ([#346](https://github.com/ryancinsight/consus/issues/346)).
+- [patch] `consus-hdmf`, `consus-nwb`, and `consus-netcdf` declare text as UTF-8 if
+  it is not ASCII, where they declared ASCII always. Text with a null character is
+  `InvalidFormat`, since readers would cut it there. HDMF text columns and booleans
+  still have other datatypes than those of hdmf
+  ([#325](https://github.com/ryancinsight/consus/issues/325)).
 
 ## [consus-raster 0.6.1]
 

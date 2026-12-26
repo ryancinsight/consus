@@ -94,4 +94,4 @@ pub(crate) use state::{chunk_size_encoding, write_chunk_size, write_offset, writ
 #[cfg(feature = "alloc")]
 pub use crate::property_list::{DatasetCreationProps, FileCreationProps};
 #[cfg(feature = "alloc")]
-pub use typed::{ArraySpec, AttributeSpec};
+pub use typed::{ArraySpec, AttributeSpec, encode_fixed_strings};
