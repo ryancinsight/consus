@@ -1,9 +1,9 @@
 #[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
 mod tests {
-    use consus::core::Result;
+    use consus::core::{Error, NumericElement, Result, Shape};
     use consus::hybrid::{read_embedded_parquet, write_embedded_parquet};
     use consus_hdf5::file::Hdf5File;
-    use consus_hdf5::file::writer::{FileCreationProps, Hdf5FileBuilder};
+    use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps, Hdf5FileBuilder};
     use consus_io::MemCursor;
     use consus_parquet::{
         ColumnChunkDescriptor, FieldDescriptor, FieldId, HybridMode, HybridPartitioning,
@@ -92,6 +92,26 @@ mod tests {
         // Reader contains valid bytes (which is just the Parquet magic + footer if empty).
         let _md = reader.metadata();
 
+        Ok(())
+    }
+
+    /// The dataset states 1 TiB at an address that the file has. The read has to
+    /// fail before it allocates them.
+    #[test]
+    fn a_payload_larger_than_the_file_is_refused() -> Result<()> {
+        let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+        builder.add_virtual_dataset(
+            "payload",
+            &u8::DATATYPE,
+            &Shape::fixed(&[1 << 40]),
+            48,
+            &DatasetCreationProps::default(),
+        )?;
+        let file = Hdf5File::open(MemCursor::from_bytes(builder.finish()?))?;
+        assert!(matches!(
+            read_embedded_parquet(&file, "/payload"),
+            Err(Error::ResourceLimit { .. })
+        ));
         Ok(())
     }
 }

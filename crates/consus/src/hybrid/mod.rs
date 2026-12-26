@@ -7,61 +7,13 @@
 use alloc::{format, string::String, vec::Vec};
 
 #[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
-use consus_core::{ByteOrder, Datatype, Shape, StringEncoding};
-
-#[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
-use core::num::NonZeroUsize;
-
-#[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
-use consus_hdf5::file::writer::{DatasetCreationProps, Hdf5FileBuilder};
+use consus_hdf5::file::writer::{ArraySpec, AttributeSpec, Hdf5FileBuilder};
 
 #[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
 use consus_parquet::HybridStorageDescriptor;
 
 #[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
 use consus_hdf5::file::Hdf5File;
-
-/// Encodes a `&str` into a `FixedString` datatype and byte payload.
-#[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
-fn encode_string_attr(s: &str) -> (Datatype, Shape, Vec<u8>) {
-    let bytes = s.as_bytes().to_vec();
-    let dt = Datatype::FixedString {
-        length: bytes.len().max(1),
-        encoding: StringEncoding::Utf8,
-    };
-    (
-        dt,
-        Shape::scalar(),
-        if bytes.is_empty() { vec![0] } else { bytes },
-    )
-}
-
-/// Helper struct for managing multiple encoded attributes.
-#[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
-struct AttributeStorage {
-    buffers: Vec<(String, Datatype, Shape, Vec<u8>)>,
-}
-
-#[cfg(all(feature = "alloc", feature = "hdf5", feature = "parquet"))]
-impl AttributeStorage {
-    fn new() -> Self {
-        Self {
-            buffers: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, name: &str, value: &str) {
-        let (dt, shape, data) = encode_string_attr(value);
-        self.buffers.push((String::from(name), dt, shape, data));
-    }
-
-    fn as_refs(&self) -> Vec<(&str, &Datatype, &Shape, &[u8])> {
-        self.buffers
-            .iter()
-            .map(|(n, dt, sh, d)| (n.as_str(), dt, sh, d.as_slice()))
-            .collect()
-    }
-}
 
 /// Embeds a Parquet payload into an HDF5 file builder at the root group.
 ///
@@ -74,41 +26,27 @@ pub fn write_embedded_parquet(
     descriptor: &HybridStorageDescriptor,
     dataset_name: &str,
 ) -> consus_core::Result<u64> {
-    let mut attrs = AttributeStorage::new();
-    attrs.push("consus_hybrid_mode", "Embedded");
-
-    if let Some(ref layout) = descriptor.table_layout {
-        attrs.push("consus_hybrid_table_name", &layout.table_name);
-        attrs.push("consus_hybrid_payload_path", &layout.payload_path);
-        attrs.push("consus_hybrid_relation", &format!("{:?}", layout.relation));
-        attrs.push("consus_hybrid_encoding", &format!("{:?}", layout.encoding));
+    let mut attributes = vec![AttributeSpec::text("consus_hybrid_mode", "Embedded")?];
+    if let Some(layout) = &descriptor.table_layout {
+        attributes.extend([
+            AttributeSpec::text("consus_hybrid_table_name", &layout.table_name)?,
+            AttributeSpec::text("consus_hybrid_payload_path", &layout.payload_path)?,
+            AttributeSpec::text("consus_hybrid_relation", &format!("{:?}", layout.relation))?,
+            AttributeSpec::text("consus_hybrid_encoding", &format!("{:?}", layout.encoding))?,
+        ]);
     }
-
-    if let Some(ref part) = descriptor.partitioning
+    if let Some(part) = &descriptor.partitioning
         && part.is_partitioned()
     {
-        attrs.push("consus_hybrid_partition_keys", &part.keys.join(","));
-        attrs.push("consus_hybrid_partition_paths", &part.paths.join(","));
+        attributes.extend([
+            AttributeSpec::text("consus_hybrid_partition_keys", &part.keys.join(","))?,
+            AttributeSpec::text("consus_hybrid_partition_paths", &part.paths.join(","))?,
+        ]);
     }
-
-    let dt = Datatype::Integer {
-        bits: NonZeroUsize::new(8).expect("8 is a non-zero bit width"),
-        byte_order: ByteOrder::LittleEndian,
-        signed: false,
-    };
-    let shape = Shape::fixed(&[parquet_payload.len()]);
-    let dcpl = DatasetCreationProps::default();
-
-    let attr_refs = attrs.as_refs();
-
-    builder.add_dataset_with_attributes(
-        dataset_name,
-        &dt,
-        &shape,
-        parquet_payload,
-        &dcpl,
-        &attr_refs,
-    )
+    builder.add_array(&ArraySpec {
+        attributes: &attributes,
+        ..ArraySpec::new(dataset_name, &[parquet_payload.len()], parquet_payload)
+    })
 }
 
 /// Reads an embedded Parquet payload from an HDF5 file and reconstructs the `ParquetReader`.
@@ -134,8 +72,7 @@ pub fn read_embedded_parquet<R: consus_io::ReadAt + Sync>(
         });
     }
 
-    let mut payload = vec![0u8; dataset.shape.num_elements()];
-    file.read_contiguous_dataset_bytes(dataset.data_address.unwrap_or(0), 0, &mut payload)?;
+    let payload = file.read_array_at::<u8>(addr)?.into_values();
 
     let attrs = file.attributes_at(addr)?;
 

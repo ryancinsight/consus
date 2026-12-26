@@ -1,7 +1,7 @@
 #[cfg(feature = "alloc")]
 use alloc::string::String;
 #[cfg(feature = "alloc")]
-use consus_core::{Datatype, Result, Shape, StringEncoding};
+use consus_core::{Result, Shape};
 use consus_hdf5::file::writer::Hdf5FileBuilder;
 #[cfg(feature = "alloc")]
 use consus_hdf5::file::writer::{
@@ -208,24 +208,18 @@ impl NwbFileBuilder {
             .map(|s| crate::namespace::format_nwb_spec_yaml(core::slice::from_ref(s)))
             .collect();
 
-        let yaml_dts: alloc::vec::Vec<Datatype> = yaml_texts
+        let encoded = yaml_texts
             .iter()
-            .map(|t| Datatype::FixedString {
-                length: t.len().max(1),
-                encoding: StringEncoding::Utf8,
-            })
-            .collect();
-
-        let yaml_raws: alloc::vec::Vec<alloc::vec::Vec<u8>> =
-            yaml_texts.iter().map(|t| t.as_bytes().to_vec()).collect();
+            .map(|text| encode_fixed_strings(&[text]))
+            .collect::<Result<alloc::vec::Vec<_>>>()?;
 
         // Step 2: build ChildDatasetSpec for each spec's "namespace" dataset.
         let ns_dataset_specs: alloc::vec::Vec<ChildDatasetSpec<'_>> = (0..specs.len())
             .map(|i| ChildDatasetSpec {
                 name: "namespace",
-                datatype: &yaml_dts[i],
+                datatype: &encoded[i].0,
                 shape: &scalar,
-                raw_data: &yaml_raws[i],
+                raw_data: &encoded[i].1,
                 dcpl: DatasetCreationProps::default(),
                 attributes: &[],
             })
