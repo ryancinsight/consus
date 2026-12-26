@@ -166,6 +166,12 @@
 - [minor] `consus-hdf5`: `Hdf5File::find_path` gives the address of an object that
   may be absent, or `None`. It is `open_path` with `None` for `NotFound`, so a
   group that cannot be read is still an error.
+- [minor] `consus-core`: `decode_exact` converts stored integers, floats, booleans
+  and enumerations to any `NumericElement`, which is an integer of 8 to 64 bits,
+  `f32` or `f64`. A value that the type does not hold is an error that names it
+  and its position. `decode_to_u64` wraps a negative integer and `decode_to_f64`
+  rounds a large one, and both stay as they are. `NumericElement::DATATYPE` is the
+  datatype that stores a type, and `encode_elements` gives its bytes.
 
 ### Fixed
 

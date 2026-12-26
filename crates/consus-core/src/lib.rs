@@ -74,9 +74,9 @@ pub use decode::{
     write_integer, write_uint_be, write_uint_le,
 };
 #[cfg(feature = "alloc")]
-pub use decode::{decode_bytes_to_f64, decode_to_f64, decode_to_u64};
+pub use decode::{NumericElement, decode_exact, decode_extend, encode_elements, extend_encoded};
 #[cfg(feature = "alloc")]
-pub use decode::{decode_extend, extend_encoded};
+pub use decode::{decode_bytes_to_f64, decode_to_f64, decode_to_u64};
 #[cfg(feature = "std")]
 pub use decode::{read_extend, read_from, write_to};
 
