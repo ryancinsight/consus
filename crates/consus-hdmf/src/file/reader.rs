@@ -6,8 +6,7 @@ use consus_io::SliceReader;
 
 use super::{TYPE_DYNAMIC_TABLE, TYPE_VECTOR_INDEX};
 use crate::storage::{
-    detect_column_data, or_default, read_i64_dataset, read_string_array_attr_any,
-    read_string_attr_any, read_u64_dataset,
+    detect_column_data, or_default, read_dataset, read_string_array_attr_any, read_string_attr_any,
 };
 use crate::table::{
     Column, ColumnDescription, ColumnName, ColumnUnit, DynamicTable, RowId, VectorIndex,
@@ -75,7 +74,7 @@ impl<'a> HdmfFile<'a> {
 
         // Row IDs
         let id: Vec<RowId> = match self.hdf5.open_path("id") {
-            Ok(addr) => read_i64_dataset(&self.hdf5, addr)?
+            Ok(addr) => read_dataset::<i64, _>(&self.hdf5, addr)?
                 .into_iter()
                 .map(RowId::new)
                 .collect(),
@@ -106,7 +105,9 @@ impl<'a> HdmfFile<'a> {
                     let idx_dt =
                         or_default(read_string_attr_any(&idx_attrs, "data_type", &self.hdf5))?;
                     if idx_dt == TYPE_VECTOR_INDEX {
-                        Some(VectorIndex::new(read_u64_dataset(&self.hdf5, idx_addr)?))
+                        Some(VectorIndex::new(read_dataset::<u64, _>(
+                            &self.hdf5, idx_addr,
+                        )?))
                     } else {
                         None
                     }

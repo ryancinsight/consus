@@ -42,31 +42,51 @@ fn read_dataset_raw<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> Result<V
 // Typed decoders
 // ---------------------------------------------------------------------------
 
+/// Numeric target supported by HDMF dataset decoding.
 #[cfg(feature = "alloc")]
-fn decode_as_f64(raw: &[u8], dtype: &Datatype) -> Result<Vec<f64>> {
-    decode_to_f64(raw, dtype).map_err(|err| Error::UnsupportedFeature {
-        feature: format!("HDMF: decode as f64: {err}"),
-    })
+pub(crate) trait HdmfNumeric: Sized {
+    const TYPE_NAME: &'static str;
+
+    fn decode_raw(raw: &[u8], dtype: &Datatype) -> Result<Vec<Self>>;
 }
 
 #[cfg(feature = "alloc")]
-fn decode_as_i64(raw: &[u8], dtype: &Datatype) -> Result<Vec<i64>> {
-    // Widen via the core `u64` decoder: unsigned inputs zero-extend
-    // through `u64` while signed inputs wrap around and back, so the
-    // composition reproduces the direct per-width widening bit for bit
-    // (`u64::MAX` decodes to `-1`). One core entry
-    // point serves both integer targets.
-    decode_to_u64(raw, dtype)
-        .map(|values| values.into_iter().map(u64::cast_signed).collect())
-        .map_err(|err| Error::UnsupportedFeature {
-            feature: format!("HDMF: decode as i64: {err}"),
-        })
+impl HdmfNumeric for f64 {
+    const TYPE_NAME: &'static str = "f64";
+
+    fn decode_raw(raw: &[u8], dtype: &Datatype) -> Result<Vec<Self>> {
+        decode_to_f64(raw, dtype)
+    }
 }
 
 #[cfg(feature = "alloc")]
-fn decode_as_u64(raw: &[u8], dtype: &Datatype) -> Result<Vec<u64>> {
-    decode_to_u64(raw, dtype).map_err(|err| Error::UnsupportedFeature {
-        feature: format!("HDMF: decode as u64: {err}"),
+impl HdmfNumeric for i64 {
+    const TYPE_NAME: &'static str = "i64";
+
+    fn decode_raw(raw: &[u8], dtype: &Datatype) -> Result<Vec<Self>> {
+        // Widen via the core `u64` decoder: unsigned inputs zero-extend
+        // through `u64` while signed inputs wrap around and back, so the
+        // composition reproduces the direct per-width widening bit for bit
+        // (`u64::MAX` decodes to `-1`). One core entry
+        // point serves both integer targets.
+        decode_to_u64(raw, dtype).map(|values| values.into_iter().map(u64::cast_signed).collect())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl HdmfNumeric for u64 {
+    const TYPE_NAME: &'static str = "u64";
+
+    fn decode_raw(raw: &[u8], dtype: &Datatype) -> Result<Vec<Self>> {
+        decode_to_u64(raw, dtype)
+    }
+}
+
+/// Decode raw HDF5 dataset bytes into `Vec<T>`.
+#[cfg(feature = "alloc")]
+pub(crate) fn decode_as<T: HdmfNumeric>(raw: &[u8], dtype: &Datatype) -> Result<Vec<T>> {
+    T::decode_raw(raw, dtype).map_err(|err| Error::UnsupportedFeature {
+        feature: format!("HDMF: decode as {}: {err}", T::TYPE_NAME),
     })
 }
 
@@ -254,7 +274,7 @@ pub fn read_string_array_attr_any<R: ReadAt + Sync>(
 
 /// Load dataset bytes once, then hand them to a typed decode routine.
 ///
-/// The five typed readers below share this fetch path; only the
+/// The typed readers below share this fetch path; only the
 /// `decode` argument varies. Mirrors the `consus-nwb`
 /// storage helper over this crates raw loader.
 #[cfg(feature = "alloc")]
@@ -269,22 +289,13 @@ where
     decode(&raw, &dtype)
 }
 
-/// Read a signed-integer dataset as `Vec<i64>`.
+/// Read a numeric dataset and decode it as `Vec<T>`.
 #[cfg(feature = "alloc")]
-pub fn read_i64_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> Result<Vec<i64>> {
-    read_dataset_decoded(file, addr, decode_as_i64)
-}
-
-/// Read an unsigned-integer dataset as `Vec<u64>`.
-#[cfg(feature = "alloc")]
-pub fn read_u64_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> Result<Vec<u64>> {
-    read_dataset_decoded(file, addr, decode_as_u64)
-}
-
-/// Read a numeric dataset and auto-widen to `Vec<f64>`.
-#[cfg(feature = "alloc")]
-pub fn read_f64_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> Result<Vec<f64>> {
-    read_dataset_decoded(file, addr, decode_as_f64)
+pub(crate) fn read_dataset<T: HdmfNumeric, R: ReadAt + Sync>(
+    file: &Hdf5File<R>,
+    addr: u64,
+) -> Result<Vec<T>> {
+    read_dataset_decoded(file, addr, decode_as::<T>)
 }
 
 /// Read a boolean dataset as `Vec<bool>`.
@@ -317,10 +328,12 @@ pub fn detect_column_data<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> Re
     let raw = read_dataset_raw(file, addr)?;
 
     match &dtype {
-        Datatype::Float { .. } => Ok(ColumnData::F64(decode_as_f64(&raw, &dtype)?)),
-        Datatype::Integer { signed: true, .. } => Ok(ColumnData::I64(decode_as_i64(&raw, &dtype)?)),
+        Datatype::Float { .. } => Ok(ColumnData::F64(decode_as::<f64>(&raw, &dtype)?)),
+        Datatype::Integer { signed: true, .. } => {
+            Ok(ColumnData::I64(decode_as::<i64>(&raw, &dtype)?))
+        }
         Datatype::Integer { signed: false, .. } => {
-            Ok(ColumnData::U64(decode_as_u64(&raw, &dtype)?))
+            Ok(ColumnData::U64(decode_as::<u64>(&raw, &dtype)?))
         }
         Datatype::Boolean => Ok(ColumnData::Bool(decode_as_bool(&raw, &dtype)?)),
         Datatype::FixedString { .. } | Datatype::VariableString { .. } => {
@@ -379,7 +392,7 @@ mod tests {
         ];
         for (raw, dtype, expected) in cases {
             assert_eq!(
-                &decode_as_i64(raw, dtype).expect("valid integer decodes"),
+                &decode_as::<i64>(raw, dtype).expect("valid integer decodes"),
                 expected
             );
         }
@@ -403,15 +416,15 @@ mod tests {
     #[test]
     fn u64_max_wraps_to_negative_one() {
         let raw = u64::MAX.to_le_bytes().to_vec();
-        let out = decode_as_i64(&raw, &le_int(64, false)).expect("u64 decodes");
+        let out = decode_as::<i64>(&raw, &le_int(64, false)).expect("u64 decodes");
         assert_eq!(out, vec![-1i64]);
     }
 
     #[test]
     fn u64_decoding_matches_u64_core() {
         let raw = 0xCAFEBABEu32.to_le_bytes().to_vec();
-        let via_i64 = decode_as_i64(&raw, &le_int(32, false)).expect("decodes")[0];
-        let via_u64 = decode_as_u64(&raw, &le_int(32, false)).expect("decodes")[0];
+        let via_i64 = decode_as::<i64>(&raw, &le_int(32, false)).expect("decodes")[0];
+        let via_u64 = decode_as::<u64>(&raw, &le_int(32, false)).expect("decodes")[0];
         assert_eq!(via_i64, via_u64.cast_signed());
         assert_eq!(via_i64, 0xCAFEBABE);
     }
@@ -419,14 +432,14 @@ mod tests {
     #[test]
     fn ragged_buffer_fails_closed() {
         let err =
-            decode_as_i64(&[0u8; 3], &le_int(16, false)).expect_err("ragged buffer must fail");
+            decode_as::<i64>(&[0u8; 3], &le_int(16, false)).expect_err("ragged buffer must fail");
         assert!(matches!(err, Error::UnsupportedFeature { .. }));
     }
 
     #[test]
     fn unsupported_width_fails_closed() {
         let err =
-            decode_as_i64(&[0u8; 16], &le_int(128, false)).expect_err("wide integer must fail");
+            decode_as::<i64>(&[0u8; 16], &le_int(128, false)).expect_err("wide integer must fail");
         assert!(matches!(err, Error::UnsupportedFeature { .. }));
     }
 }
