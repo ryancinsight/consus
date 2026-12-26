@@ -109,7 +109,7 @@ where
 
     if let Ok(group_attrs) = file.attributes_at(group_addr) {
         for attr in &group_attrs {
-            if let Ok(value) = attr.decode_value() {
+            if let Some(value) = super::attribute_value(attr) {
                 group.attributes.push((attr.name.clone(), value));
             }
         }

@@ -36,3 +36,20 @@ pub use dimension_scale::is_dimension_scale;
 pub use group::{extract_group, read_model};
 #[cfg(feature = "std")]
 pub use variable::read_variable_bytes;
+
+/// The value of an attribute in the netCDF model, or `None` if it has no
+/// counterpart there.
+///
+/// netCDF-C stores text without characters in an attribute of a character type
+/// with a null dataspace. That is an empty string, and not an empty array.
+#[cfg(feature = "alloc")]
+fn attribute_value(
+    attr: &consus_hdf5::attribute::Hdf5Attribute,
+) -> Option<consus_core::AttributeValue> {
+    if attr.shape.is_null() && matches!(attr.datatype, consus_core::Datatype::FixedString { .. }) {
+        return Some(consus_core::AttributeValue::String(
+            alloc::string::String::new(),
+        ));
+    }
+    attr.decode_value().ok()
+}

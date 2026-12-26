@@ -75,11 +75,7 @@ pub fn build_variable(
     let decoded_attributes: Vec<(String, consus_core::AttributeValue)> = attrs
         .iter()
         .filter(|attr| attr.name != "CLASS" && attr.name != "NAME")
-        .filter_map(|attr| {
-            attr.decode_value()
-                .ok()
-                .map(|value| (attr.name.clone(), value))
-        })
+        .filter_map(|attr| super::attribute_value(attr).map(|value| (attr.name.clone(), value)))
         .collect();
 
     let mut var = NetcdfVariable::new(name, dataset.datatype.clone(), dimension_names)

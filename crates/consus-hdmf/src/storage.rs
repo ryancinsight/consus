@@ -167,16 +167,18 @@ pub fn read_string_attr(attrs: &[Hdf5Attribute], name: &str) -> Result<String> {
 
 /// Find and return the string value of a named attribute.
 ///
-/// This is [`read_string_attr`]. `consus-hdf5` reads the variable-length strings
-/// that hdmf Python writes together with the attributes, so `_file` is not
-/// needed.
+/// Unlike [`read_string_attr`], this takes the first string of an array, since
+/// some files have text attributes of shape `(1,)`, and an empty string for an
+/// array without elements. `consus-hdf5` reads the variable-length strings that
+/// hdmf Python writes together with the attributes, so `_file` is not needed.
 #[cfg(feature = "alloc")]
 pub fn read_string_attr_any<R: ReadAt + Sync>(
     attrs: &[Hdf5Attribute],
     name: &str,
     _file: &Hdf5File<R>,
 ) -> Result<String> {
-    read_string_attr(attrs, name)
+    read_string_array_attr(attrs, name)
+        .map(|strings| strings.into_iter().next().unwrap_or_default())
 }
 
 /// Find and return a string-array attribute by name.
