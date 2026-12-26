@@ -25,7 +25,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     pub fn open(source: R) -> Result<Self> {
         Self::open_with_budget(source, ParseBudget::DEFAULT)
     }
-    /// Open an HDF5 file with other limits on what its metadata may take.
+    /// Open an HDF5 file with other limits on what a size in it may take.
     ///
     /// `max_alloc_bytes` is the most bytes of one buffer whose size the file
     /// states, such as the data of one attribute. A listing of links or
@@ -35,6 +35,10 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// attribute [without its data](crate::attribute::Hdf5Attribute::omitted),
     /// until it is opened with a larger budget. Memory use can grow to a few
     /// times the budget, so raise it for files that you trust.
+    ///
+    /// The data of a chunked dataset is one buffer of `max_alloc_bytes` and
+    /// `max_elements`, which is 16 Mi elements by default. The data of a
+    /// contiguous dataset may be larger, since the file must have all its bytes.
     ///
     /// The limits on an object header, on the names of a group with a symbol
     /// table, and on one chunk of a dataset do not depend on the budget.

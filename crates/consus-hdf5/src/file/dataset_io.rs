@@ -167,6 +167,10 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// - [`Error::InvalidFormat`] — contiguous dataset has no data address.
     /// - [`Error::UnsupportedFeature`] — compact or virtual layout, or raw data
     ///   in external files.
+    /// - [`Error::ResourceLimit`] — more bytes or elements than the
+    ///   [budget](Self::open_with_budget) allows. A contiguous dataset may have
+    ///   any size if the file has all its bytes. A chunked dataset may not, since
+    ///   a few stored bytes can expand to many.
     /// - Propagates HDF5 I/O and chunk-index errors.
     #[cfg(feature = "alloc")]
     pub fn read_dataset_raw(
@@ -189,17 +193,15 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
                     }
                     other => other.element_size().unwrap_or(0),
                 };
-                let n_bytes = checked_dataset_byte_count(&self.ctx, &dataset.shape, element_size)?;
+                let n_bytes = self.contiguous_byte_count(dataset, element_size)?;
                 if n_bytes == 0 {
                     return Ok(Vec::new());
                 }
                 let data_addr = dataset.data_address.ok_or_else(|| Error::InvalidFormat {
                     message: String::from("contiguous dataset has no data address"),
                 })?;
-                let mut buf = self.ctx.budget.zeroed(
-                    u64::try_from(n_bytes).map_err(|_| Error::Overflow)?,
-                    "contiguous dataset output",
-                )?;
+                let mut buf = Vec::new();
+                resize(&mut buf, n_bytes)?;
                 if data_addr == UNDEFINED_ADDRESS {
                     let address = dataset.object_header_address;
                     self.fill_unallocated(address, element_size, &mut buf)?;
@@ -216,6 +218,32 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
             StorageLayout::Virtual => Err(Error::UnsupportedFeature {
                 feature: String::from("virtual dataset layout is not supported"),
             }),
+        }
+    }
+
+    /// The bytes of a contiguous dataset, which may be allocated.
+    ///
+    /// The shape in the file is not to be trusted, so the count is within the
+    /// budget, or the file has the last of the bytes.
+    #[cfg(feature = "alloc")]
+    pub(super) fn contiguous_byte_count(
+        &self,
+        dataset: &Hdf5Dataset,
+        element_size: usize,
+    ) -> Result<usize> {
+        let within_budget = checked_dataset_byte_count(&self.ctx, &dataset.shape, element_size);
+        if !matches!(within_budget, Err(Error::ResourceLimit { .. })) {
+            return within_budget;
+        }
+        let bytes = dataset
+            .shape
+            .current_dims()
+            .iter()
+            .try_fold(element_size, |bytes, &extent| bytes.checked_mul(extent))
+            .ok_or(Error::Overflow)?;
+        match dataset.data_address {
+            Some(address) if confirm_region(&self.source, address, bytes).is_ok() => Ok(bytes),
+            _ => within_budget,
         }
     }
 
@@ -246,6 +274,18 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     }
 }
 
+/// Check that the source has `length` bytes at `address`, by reading the last.
+#[cfg(feature = "alloc")]
+pub(super) fn confirm_region<R: ReadAt>(source: &R, address: u64, length: usize) -> Result<()> {
+    let Some(before_last) = length.checked_sub(1) else {
+        return Ok(());
+    };
+    let last = address
+        .checked_add(before_last as u64)
+        .ok_or(Error::Overflow)?;
+    source.read_at(last, &mut [0])
+}
+
 /// Read `length` bytes into `buffer`, replacing its content and reusing its
 /// allocation.
 ///
@@ -260,10 +300,7 @@ fn read_confirmed<R: ReadAt>(
     buffer: &mut Vec<u8>,
 ) -> Result<()> {
     if needs_confirmation(length, buffer) {
-        let last = address
-            .checked_add(length as u64 - 1)
-            .ok_or(Error::Overflow)?;
-        source.read_at(last, &mut [0])?;
+        confirm_region(source, address, length)?;
     }
     resize(buffer, length)?;
     source.read_at(address, buffer)

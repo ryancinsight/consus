@@ -398,6 +398,11 @@
   listing of an empty version 2 root group is empty, where it was an error.
   `consus-netcdf` and `consus-mat` leave out soft and external links, which failed
   the read of a file with version 2 groups.
+- [patch] `consus-hdf5`: `read_dataset_raw` reads a contiguous dataset of any size
+  if the file has all its bytes. More than 64 MiB or 16 Mi elements were
+  `ResourceLimit`, also through `consus-netcdf`, `consus-nwb`, and `consus-hdmf`.
+  The limits stay for a dataset that the file is too short for, and for a chunked
+  one, whose bytes in the file can expand. `open_with_budget` changes them.
 
 ## [consus-raster 0.6.1]
 

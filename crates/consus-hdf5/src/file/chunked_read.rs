@@ -240,13 +240,18 @@ pub(super) fn needs_confirmation(length: usize, buffer: &Vec<u8>) -> bool {
 
 /// Set the length of a buffer whose content the next read replaces.
 pub(super) fn resize(buffer: &mut Vec<u8>, length: usize) -> Result<()> {
+    reserve(buffer, length)?;
+    buffer.resize(length, 0);
+    Ok(())
+}
+
+/// Allocate room for `length` elements in all, or fail without an abort.
+pub(super) fn reserve<T>(buffer: &mut Vec<T>, length: usize) -> Result<()> {
     buffer
         .try_reserve_exact(length.saturating_sub(buffer.len()))
         .map_err(|_| Error::ResourceLimit {
-            what: "chunk read buffer",
+            what: "dataset read buffer",
             requested: length as u64,
             limit: buffer.capacity() as u64,
-        })?;
-    buffer.resize(length, 0);
-    Ok(())
+        })
 }

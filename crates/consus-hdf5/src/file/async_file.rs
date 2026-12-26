@@ -74,7 +74,7 @@ where
         Self::open_with_budget(source, ParseBudget::DEFAULT).await
     }
 
-    /// Open an HDF5 file with other limits on what its metadata may take, as
+    /// Open an HDF5 file with other limits on what a size in it may take, as
     /// [`Hdf5File::open_with_budget`](super::Hdf5File::open_with_budget) does.
     pub async fn open_with_budget(source: R, budget: ParseBudget) -> Result<Self> {
         let superblock = async_reader::async_read_superblock(&source).await?;
