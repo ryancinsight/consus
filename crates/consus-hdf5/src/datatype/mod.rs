@@ -13,7 +13,7 @@
 //! | Fixed-point | 0 | `map_fixed_point` | `Integer` |
 //! | Floating-point | 1 | `map_floating_point` | `Float` |
 //! | Time | 2 | *(deprecated, rejected)* | — |
-//! | String | 3 | `map_string` | `FixedString` / `VariableString` |
+//! | String | 3 | in `compound` | `FixedString` / `VariableString` |
 //! | Bitfield | 4 | `map_bitfield` | `Opaque` |
 //! | Opaque | 5 | `map_opaque` | `Opaque` |
 //! | Compound | 6 | `map_compound` | `Compound` |
@@ -79,7 +79,9 @@ pub fn byte_order_from_flags(flags_byte: u8) -> ByteOrder {
 
 /// Extract the character set encoding from HDF5 string datatype flags.
 ///
-/// Bits 0-3 of the class bit field byte 4 encode the character set:
+/// Bits 0-3 of the given byte encode the character set. A variable-length string
+/// has it in the second byte of the class bit field, and a string of fixed length in
+/// bits 4-7 of the first:
 /// - 0 → ASCII
 /// - 1 → UTF-8
 /// - Other → ASCII (conservative default per HDF5 specification).
@@ -88,6 +90,9 @@ pub fn byte_order_from_flags(flags_byte: u8) -> ByteOrder {
 ///
 /// HDF5 File Format Specification Version 3.0, Section 4.3:
 /// "String Datatype Properties — Character Set"
+#[deprecated(
+    note = "the place of the character set depends on the class: read the datatype of a dataset or attribute instead"
+)]
 pub fn charset_from_flags(flags_byte: u8) -> StringEncoding {
     match flags_byte & 0x0F {
         0 => StringEncoding::Ascii,
@@ -151,6 +156,8 @@ pub fn map_floating_point(size_bytes: usize, flags: u8) -> Option<Datatype> {
 ///   `length = size_bytes` for fixed storage.
 /// - Variable-length: `Datatype::VariableString { encoding }`.
 ///   `size_bytes` is the heap descriptor size, not the string length.
+#[deprecated(note = "HDF5 has no such flags: read the datatype of a dataset or attribute instead")]
+#[allow(deprecated)]
 pub fn map_string(size_bytes: usize, flags: u8) -> Datatype {
     let encoding = charset_from_flags(flags);
     let is_variable = (flags & 0x40) != 0;
@@ -295,6 +302,7 @@ pub fn map_array(base: &Datatype, dims: &[usize]) -> Datatype {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use core::num::NonZeroUsize;
