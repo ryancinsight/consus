@@ -15,6 +15,19 @@
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
+#[cfg(all(feature = "async", feature = "alloc"))]
+use {
+    crate::{
+        heap::fractal::HeapObjects,
+        metered::Metered,
+        object_header::{
+            ObjectHeader,
+            shared::{self, Index, Reference},
+        },
+    },
+    alloc::collections::BTreeMap,
+    core::cell::Cell,
+};
 
 #[cfg(feature = "alloc")]
 use byteorder::{ByteOrder, LittleEndian};
@@ -196,10 +209,11 @@ pub(crate) async fn read_at_bounded<R: AsyncReadAt>(
 // Continuation scanners
 // ---------------------------------------------------------------------------
 
-/// Scan v2-format message bytes for CONTINUATION messages (type `0x0010`).
+/// Find the CONTINUATION messages (type `0x0010`) in v2-format message bytes.
 ///
 /// Returns `(address, length)` pairs for each valid continuation target.
-/// Targets with `UNDEFINED_ADDRESS` or zero length are excluded.
+/// Targets with `UNDEFINED_ADDRESS` or zero length are excluded, as the
+/// synchronous parser skips them. That parser finds the messages here too.
 ///
 /// ## Arguments
 ///
@@ -208,45 +222,22 @@ pub(crate) async fn read_at_bounded<R: AsyncReadAt>(
 /// - `flags`: OHDR flags byte - bit 2 (`FLAG_CREATION_ORDER_TRACKED`) controls
 ///   whether each message header carries a 2-byte creation-order field.
 /// - `ctx`: parsing context supplying offset/length field widths.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "async", feature = "alloc"))]
 pub(crate) fn scan_v2_continuations(
     msg_data: &[u8],
     flags: u8,
     ctx: &ParseContext,
 ) -> Result<Vec<(u64, u64)>> {
-    use crate::object_header::v2::FLAG_CREATION_ORDER_TRACKED;
+    use crate::object_header::v2::{FLAG_CREATION_ORDER_TRACKED, extract_messages};
 
     let track_co = flags & FLAG_CREATION_ORDER_TRACKED != 0;
-    // type(2) + data_size(2) + flags(1) [+ creation_order(2) if tracked]
-    let msg_hdr_len: usize = if track_co { 7 } else { 5 };
-
-    let mut continuations: Vec<(u64, u64)> = Vec::new();
-    let mut pos: usize = 0;
-
-    while pos + msg_hdr_len <= msg_data.len() {
-        let msg_type = LittleEndian::read_u16(&msg_data[pos..]);
-        let data_size = LittleEndian::read_u16(&msg_data[pos + 2..]) as usize;
-        pos += msg_hdr_len;
-
-        if pos + data_size > msg_data.len() {
-            // Truncated message - stop scanning.
-            break;
-        }
-
-        if msg_type == message_types::CONTINUATION
-            && data_size >= ctx.offset_bytes() + ctx.length_bytes()
-        {
-            let cont_addr = ctx.read_offset(&msg_data[pos..]);
-            let cont_len = ctx.read_length(&msg_data[pos + ctx.offset_bytes()..]);
-            if cont_addr != UNDEFINED_ADDRESS && cont_len > 0 {
-                continuations.push((cont_addr, cont_len));
-            }
-        }
-
-        pos += data_size;
-    }
-
-    Ok(continuations)
+    let mut continuations = Vec::new();
+    extract_messages(msg_data, track_co, ctx, &mut Vec::new(), &mut continuations)?;
+    Ok(continuations
+        .into_iter()
+        .filter(|&(address, length, _)| address != UNDEFINED_ADDRESS && length > 0)
+        .map(|(address, length, _)| (address, length))
+        .collect())
 }
 
 /// Scan v1-format message bytes for CONTINUATION messages (type `0x0010`).
@@ -370,7 +361,7 @@ async fn async_read_ohdr_v2<R: AsyncReadAt>(
     source: &R,
     address: u64,
     ctx: &ParseContext,
-) -> Result<crate::object_header::ObjectHeader> {
+) -> Result<ObjectHeader> {
     use crate::object_header::v2::{
         CHECKSUM_LEN, FLAG_ATTR_PHASE_CHANGE, FLAG_TIMESTAMPS, MAX_CHUNK_BYTES, OCHK_PREAMBLE_LEN,
         OHDR_PREAMBLE_LEN,
@@ -500,7 +491,7 @@ async fn async_read_ohdr_v1<R: AsyncReadAt>(
     source: &R,
     address: u64,
     ctx: &ParseContext,
-) -> Result<crate::object_header::ObjectHeader> {
+) -> Result<ObjectHeader> {
     // version(1) + reserved(1) + num_messages(2) + ref_count(4) + header_size(4) = 12
     // + 4 bytes of reserved padding = 16 bytes before the first message.
     const V1_HEADER_PREFIX_SIZE: usize = 12;
@@ -561,19 +552,176 @@ async fn async_read_ohdr_v1<R: AsyncReadAt>(
 /// - `OHDR` signature -> version 2.
 /// - Anything else -> version 1 (first byte is the version number `1`).
 ///
+/// Shared messages are resolved, as in
+/// [`read_object_header`](super::reader::read_object_header).
+///
 /// ## Errors
 ///
-/// Propagates errors from the selected v1 or v2 parser.
+/// Propagates errors from the selected v1 or v2 parser, and from following the
+/// shared messages.
 #[cfg(all(feature = "async", feature = "alloc"))]
 pub async fn async_read_object_header<R: AsyncReadAt>(
     source: &R,
     address: u64,
     ctx: &ParseContext,
-) -> Result<crate::object_header::ObjectHeader> {
+) -> Result<ObjectHeader> {
+    async_read_header_with(source, address, &shared::SHARABLE_MESSAGES, ctx).await
+}
+
+/// Read an object header without following the shared messages in it.
+#[cfg(all(feature = "async", feature = "alloc"))]
+pub(crate) async fn async_read_unresolved_header<R: AsyncReadAt>(
+    source: &R,
+    address: u64,
+    ctx: &ParseContext,
+) -> Result<ObjectHeader> {
     let peek = read_region(source, address, 4, ctx).await?;
     if peek[0..4] == OHDR_SIGNATURE {
         async_read_ohdr_v2(source, address, ctx).await
     } else {
         async_read_ohdr_v1(source, address, ctx).await
+    }
+}
+
+/// Read an object header with the content of the shared messages of the types in
+/// `kinds`.
+#[cfg(all(feature = "async", feature = "alloc"))]
+pub(crate) async fn async_read_header_with<R: AsyncReadAt>(
+    source: &R,
+    address: u64,
+    kinds: &[u16],
+    ctx: &ParseContext,
+) -> Result<ObjectHeader> {
+    let mut header = async_read_unresolved_header(source, address, ctx).await?;
+    let mut replay = Replay::new(ctx);
+    let mut indexes = None;
+    let mut contents = Vec::new();
+    for (position, message) in shared::references(&header, kinds) {
+        let kind = message.message_type;
+        let content = match Reference::parse(&message.data, ctx)? {
+            Reference::Object(address) => {
+                let target = async_read_unresolved_header(source, address, ctx).await?;
+                replay.charge(target.messages.iter().map(|m| m.data.len()).sum())?;
+                shared::referenced(&target, kind, address)?.to_vec()
+            }
+            Reference::Heap(id) => {
+                let indexes = match &indexes {
+                    Some(indexes) => indexes,
+                    None => &*indexes.insert(read_indexes(source, &mut replay, ctx).await?),
+                };
+                let (_, heap) = Index::heap_for(indexes, kind)?;
+                replay
+                    .run(source, ctx, |source| {
+                        let source = Metered::new(source, &ctx.budget, "shared message bytes");
+                        HeapObjects::open(&source, heap, ctx)?.read(&id, 0)
+                    })
+                    .await?
+            }
+        };
+        contents.push((position, content));
+    }
+    for (position, content) in contents {
+        header.messages[position].set_content(content)?;
+    }
+    Ok(header)
+}
+
+/// Read the table of shared message indexes.
+#[cfg(all(feature = "async", feature = "alloc"))]
+async fn read_indexes<R: AsyncReadAt>(
+    source: &R,
+    replay: &mut Replay,
+    ctx: &ParseContext,
+) -> Result<Vec<Index>> {
+    let extension = replay
+        .run(source, ctx, |source| {
+            crate::superblock::extension_address(source, ctx)
+        })
+        .await?;
+    let extension = async_read_unresolved_header(source, extension, ctx).await?;
+    let (address, size) = Index::table(&extension, ctx)?;
+    Index::decode_table(&read_region(source, address, size, ctx).await?, ctx)
+}
+
+// ---------------------------------------------------------------------------
+// Synchronous parsers over an asynchronous source
+// ---------------------------------------------------------------------------
+
+/// The parts of an asynchronous source that a synchronous parser has read.
+///
+/// The parser runs again from its start after each part that it lacks. That is
+/// for a parser with a few reads, such as that of one heap object, and not for a
+/// walk over a tree. All bytes that it reads, again or not, count against one
+/// limit.
+#[cfg(all(feature = "async", feature = "alloc"))]
+struct Replay {
+    parts: BTreeMap<u64, Vec<u8>>,
+    missing: Cell<Option<(u64, usize)>>,
+    left: Cell<usize>,
+}
+
+#[cfg(all(feature = "async", feature = "alloc"))]
+impl Replay {
+    fn new(ctx: &ParseContext) -> Self {
+        Self {
+            parts: BTreeMap::new(),
+            missing: Cell::new(None),
+            // As for a `Metered` source.
+            left: Cell::new(ctx.budget.max_alloc_bytes.saturating_mul(4)),
+        }
+    }
+
+    fn charge(&self, bytes: usize) -> Result<()> {
+        let left = self.left.get();
+        self.left
+            .set(left.checked_sub(bytes).ok_or(Error::ResourceLimit {
+                what: "shared message bytes",
+                requested: bytes as u64,
+                limit: left as u64,
+            })?);
+        Ok(())
+    }
+
+    async fn run<R: AsyncReadAt, T>(
+        &mut self,
+        source: &R,
+        ctx: &ParseContext,
+        parse: impl Fn(&Self) -> Result<T>,
+    ) -> Result<T> {
+        loop {
+            let result = parse(self);
+            let Some((address, length)) = self.missing.take() else {
+                return result;
+            };
+            drop(result);
+            // It replaces a shorter part at the address, so a parser that
+            // needs it again finds it.
+            let part = read_region(source, address, length, ctx).await?;
+            self.parts.insert(address, part);
+        }
+    }
+}
+
+#[cfg(all(feature = "async", feature = "alloc"))]
+impl ReadAt for Replay {
+    fn read_at(&self, address: u64, buf: &mut [u8]) -> Result<()> {
+        self.charge(buf.len())?;
+        let part = self
+            .parts
+            .range(..=address)
+            .next_back()
+            .and_then(|(&start, part)| {
+                let start = usize::try_from(address - start).ok()?;
+                part.get(start..start.checked_add(buf.len())?)
+            });
+        if let Some(part) = part {
+            buf.copy_from_slice(part);
+            return Ok(());
+        }
+        self.missing.set(Some((address, buf.len())));
+        Err(Error::BufferTooSmall {
+            required: buf.len(),
+            provided: 0,
+        })
     }
 }

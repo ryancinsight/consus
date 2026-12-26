@@ -54,6 +54,9 @@ pub(crate) fn checked_dataset_byte_count(
     shape: &consus_core::Shape,
     element_size: usize,
 ) -> Result<usize> {
+    if shape.is_null() {
+        return Ok(0);
+    }
     checked_element_payload_byte_count(
         ctx,
         &shape.current_dims(),

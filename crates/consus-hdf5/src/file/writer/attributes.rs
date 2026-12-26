@@ -2,12 +2,12 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    ChildDatasetSpec, ChildGroupSpec, WriteState, chunk_size_encoding, encode_dataspace,
+    ChildDatasetSpec, ChildGroupSpec, WriteState, chunk_size_encoding, encode_dataspace_in,
     encode_datatype, encode_group_info, encode_hard_link, encode_layout, encode_link_info,
     write_chunk_size, write_contiguous_data, write_v2_message,
 };
 #[cfg(feature = "alloc")]
-use crate::object_header::message_types;
+use crate::{address::ParseContext, object_header::message_types};
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec, vec::Vec};
 #[cfg(feature = "alloc")]
@@ -95,6 +95,9 @@ pub fn write_object_header_v2<W: WriteAt>(
 /// | var | var | Datatype |
 /// | var | var | Dataspace |
 /// | var | var | Raw data |
+///
+/// This is for a file with lengths of 8 bytes, the default.
+/// [`encode_attribute_in`] is for any file.
 #[cfg(feature = "alloc")]
 pub fn encode_attribute(
     name: &str,
@@ -102,9 +105,22 @@ pub fn encode_attribute(
     shape: &Shape,
     raw_data: &[u8],
 ) -> Result<Vec<u8>> {
+    encode_attribute_in(name, dt, shape, raw_data, &ParseContext::new(8, 8))
+}
+
+/// Encode an attribute as [`encode_attribute`] does, with the field sizes of
+/// `ctx`.
+#[cfg(feature = "alloc")]
+pub fn encode_attribute_in(
+    name: &str,
+    dt: &Datatype,
+    shape: &Shape,
+    raw_data: &[u8],
+    ctx: &ParseContext,
+) -> Result<Vec<u8>> {
     let name_bytes = name.as_bytes();
     let dt_bytes = encode_datatype(dt)?;
-    let ds_bytes = encode_dataspace(shape)?;
+    let ds_bytes = encode_dataspace_in(shape, ctx)?;
 
     // Detect UTF-8 name (non-ASCII bytes present).
     let encoding: u8 = if name_bytes.iter().any(|&b| b > 0x7F) {
@@ -171,7 +187,7 @@ pub(crate) fn write_group_node(
         let data_addr = write_contiguous_data(sink, state, child.raw_data)?;
 
         let dt_bytes = encode_datatype(child.datatype)?;
-        let ds_bytes = encode_dataspace(child.shape)?;
+        let ds_bytes = encode_dataspace_in(child.shape, &ctx)?;
         let layout_bytes = encode_layout(data_addr, &child.dcpl, &ctx)?;
 
         let mut child_msgs: Vec<(u16, Vec<u8>)> = vec![
@@ -183,7 +199,7 @@ pub(crate) fn write_group_node(
         for (attr_name, attr_dt, attr_shape, attr_data) in child.attributes {
             child_msgs.push((
                 message_types::ATTRIBUTE,
-                encode_attribute(attr_name, attr_dt, attr_shape, attr_data)?,
+                encode_attribute_in(attr_name, attr_dt, attr_shape, attr_data, &ctx)?,
             ));
         }
 
@@ -218,7 +234,7 @@ pub(crate) fn write_group_node(
     for (attr_name, attr_dt, attr_shape, attr_data) in group_attributes {
         group_msgs.push((
             message_types::ATTRIBUTE,
-            encode_attribute(attr_name, attr_dt, attr_shape, attr_data)?,
+            encode_attribute_in(attr_name, attr_dt, attr_shape, attr_data, &ctx)?,
         ));
     }
 

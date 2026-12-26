@@ -12,12 +12,19 @@ Tests
 8.  h5py writes chunked gzip i32 → consus reads
 9.  h5py writes multiple datasets → consus lists root group
 10. consus roundtrip: write → read, verify byte-exact values
+11. h5py writes attributes → consus reads their bytes, and the text of strings
+12. h5py writes files with 2-, 4-, and 8-byte offsets and lengths → consus reads
+13. h5py writes text that is not UTF-8 → consus reads its bytes
+14. h5py writes an attribute over the limit → consus reads the others
+15. text that is not UTF-8 takes no more time than other text
 """
 
 import io
+import itertools
 import struct
 import sys
 import tempfile
+import time
 
 import h5py
 import numpy as np
@@ -297,6 +304,148 @@ def test_consus_roundtrip_byte_exact() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Test 11: h5py writes attributes → consus reads
+# ---------------------------------------------------------------------------
+def test_h5py_attributes_to_consus() -> None:
+    values = {
+        "flag": np.uint8(1),
+        "three": np.arange(3, dtype="u1"),
+        "fixed": np.bytes_("hello"),
+        "empty": h5py.Empty("<f4"),
+    }
+    for libver in ("earliest", "latest"):
+        buf = io.BytesIO()
+        with h5py.File(buf, "w", libver=libver) as f:
+            f["null"] = h5py.Empty("<f4")
+            for name, value in values.items():
+                f["null"].attrs[name] = value
+            f["null"].attrs["text"] = "\u00b5m"
+            f["null"].attrs["words"] = np.array(["a", "", "bc"], dtype=object)
+        hf = consus.Hdf5File.open_path(buf.getvalue())
+        found = hf.attributes_at("null")
+        assert found == {
+            "flag": b"\1",
+            "three": b"\0\1\2",
+            "fixed": b"hello",
+            "empty": b"",
+            "text": "\u00b5m".encode(),
+            "words": b"a\0\0bc",
+        }
+        assert hf.dataset_at("null").shape is None
+        assert hf.read_dataset("null") == b""
+    check("h5py writes attributes → consus reads their values", True)
+
+
+# ---------------------------------------------------------------------------
+# Test 12: h5py writes files with other offsets and lengths → consus reads
+# ---------------------------------------------------------------------------
+def test_h5py_small_offsets_to_consus() -> None:
+    for sizes in itertools.product((2, 4, 8), repeat=2):
+        creation = h5py.h5p.create(h5py.h5p.FILE_CREATE)
+        creation.set_sizes(*sizes)
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/small.h5"
+            file = h5py.h5f.create(path.encode(), h5py.h5f.ACC_TRUNC, fcpl=creation)
+            with h5py.File(file) as f:
+                f["values"] = np.arange(12, dtype="<i4").reshape(3, 4)
+                # Never written, so without storage.
+                f.create_dataset("late", (3,), "<i4", fillvalue=9)
+            with open(path, "rb") as f:
+                hf = consus.Hdf5File.open_path(f.read())
+        assert hf.dataset_at("values").shape == [3, 4]
+        assert hf.read_dataset("values") == struct.pack("<12i", *range(12))
+        assert hf.read_dataset("late") == struct.pack("<3i", 9, 9, 9)
+    check("h5py writes other offsets and lengths → consus reads", True)
+
+
+# ---------------------------------------------------------------------------
+# Test 13: h5py writes text that is not UTF-8 → consus reads its bytes
+# ---------------------------------------------------------------------------
+def test_h5py_latin1_text_to_consus() -> None:
+    texts = [b"caf\xe9", b"", b"plain"]
+    buf = io.BytesIO()
+    with h5py.File(buf, "w") as f:
+        f.attrs["one"] = np.array(texts[0], dtype=h5py.string_dtype("ascii"))
+        f.attrs["three"] = np.array(texts, dtype=h5py.string_dtype("ascii"))
+        f.attrs["fixed"] = np.bytes_(texts[0])
+    with h5py.File(buf) as f:
+        # h5py has a surrogate for the byte.
+        assert f.attrs["one"].encode("utf-8", "surrogateescape") == texts[0]
+    found = consus.Hdf5File.open_path(buf.getvalue()).attributes_at("/")
+    assert found == {"one": texts[0], "three": b"\0".join(texts), "fixed": texts[0]}
+    check("h5py writes text that is not UTF-8 → consus reads its bytes", True)
+
+
+# ---------------------------------------------------------------------------
+# Test 14: h5py writes an attribute over the limit → consus reads the others
+# ---------------------------------------------------------------------------
+def test_h5py_large_attribute_to_consus() -> None:
+    data = np.arange(200_000, dtype="<u4")
+    text = "y" * 200_000
+    buf = io.BytesIO()
+    with h5py.File(buf, "w", libver="latest") as f:
+        f.attrs["before"] = np.uint8(1)
+        f.attrs["data"] = data
+        f.attrs["text"] = text
+        f.attrs["words"] = np.array(["a", "b"], dtype=object)
+    limited = consus.Hdf5File.open_path(buf.getvalue(), max_alloc_bytes=100_000)
+    others = {"before": b"\1", "words": b"a\0b"}
+    assert limited.attributes_at("/") == {"data": None, "text": None} | others
+    full = {"data": data.tobytes(), "text": text.encode()} | others
+    for limit in (None, 1 << 20):
+        hf = consus.Hdf5File.open_path(buf.getvalue(), max_alloc_bytes=limit)
+        assert hf.attributes_at("/") == full
+    check("h5py writes a large attribute → consus reads the others", True)
+
+
+# ---------------------------------------------------------------------------
+# Test 15: text that is not UTF-8 takes no more time than other text
+# ---------------------------------------------------------------------------
+def test_h5py_latin1_text_takes_linear_time() -> None:
+    count = 2_000
+    creation = h5py.h5p.create(h5py.h5p.GROUP_CREATE)
+    creation.set_attr_phase_change(0, 0)  # Dense, as there are many.
+    buf = io.BytesIO()
+    with h5py.File(buf, "w", libver="latest") as f:
+        group = h5py.Group(h5py.h5g.create(f.id, b"g", gcpl=creation))
+        for index in range(count):
+            group.attrs.create(f"k{index:05}", b"x", dtype=h5py.string_dtype("ascii"))
+    data = buf.getvalue()
+
+    # Move all strings to one collection with 65535 objects of a megabyte.
+    end = len(data) + -len(data) % 8
+    moved, start = data, data.find(b"GCOL")
+    while start >= 0:
+        old = struct.pack("<IQ", 1, start)
+        moved = moved.replace(old, struct.pack("<IQ", 1, end))
+        start = data.find(b"GCOL", start + 1)
+
+    def attributes(text: bytes) -> tuple[dict[str, bytes | None], float]:
+        objects = b"".join(
+            struct.pack("<HHIQ8s", index, 1, 0, 1, text) for index in range(1, 65536)
+        )
+        header = struct.pack("<4sB3xQ", b"GCOL", 1, 32 + len(objects))
+        file = moved.ljust(end, b"\0") + header + objects + bytes(16)
+        hf = consus.Hdf5File.open_path(file)
+        times = []
+        for _ in range(3):
+            before = time.process_time()
+            found = hf.attributes_at("g")
+            times.append(time.process_time() - before)
+        return found, min(times)
+
+    names = [f"k{index:05}" for index in range(count)]
+    ascii_text, ascii_time = attributes(b"x")
+    latin1_text, latin1_time = attributes(b"\xe9")
+    assert ascii_text == dict.fromkeys(names, b"x")
+    assert latin1_text == dict.fromkeys(names, b"\xe9")
+    # Reading the collection again for each attribute takes 100 times as long.
+    detail = f"{latin1_time * 1e3:.1f} ms, {ascii_time * 1e3:.1f} ms for ASCII"
+    assert latin1_time < 10 * ascii_time, detail
+    check("text that is not UTF-8 takes no more time than other text", True, detail)
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -312,6 +461,11 @@ def main() -> None:
     test_h5py_chunked_gzip_to_consus()
     test_h5py_multi_dataset_list()
     test_consus_roundtrip_byte_exact()
+    test_h5py_attributes_to_consus()
+    test_h5py_small_offsets_to_consus()
+    test_h5py_latin1_text_to_consus()
+    test_h5py_large_attribute_to_consus()
+    test_h5py_latin1_text_takes_linear_time()
 
     total = len(_results)
     passed = sum(1 for _, ok, _ in _results if ok)

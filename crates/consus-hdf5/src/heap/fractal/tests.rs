@@ -4,6 +4,33 @@ use super::*;
 use crate::address::ParseContext;
 use consus_core::Error;
 
+/// A heap with `width` columns, and direct blocks of `start` to `largest` bytes.
+pub(super) fn header(width: u16, start: u64, largest: u64) -> FractalHeapHeader {
+    FractalHeapHeader {
+        heap_id_length: 7,
+        io_filter_size: 0,
+        flags: 0,
+        max_managed_object_size: 4096,
+        huge_object_btree_address: 0,
+        free_managed_space: 0,
+        free_space_manager_address: 0,
+        managed_space: 0,
+        allocated_managed_space: 0,
+        managed_object_count: 0,
+        huge_object_size: 0,
+        huge_object_count: 0,
+        tiny_object_size: 0,
+        tiny_object_count: 0,
+        table_width: width,
+        starting_rows: 1,
+        starting_block_size: start,
+        max_direct_block_size: largest,
+        max_heap_size_bits: 32,
+        root_block_address: 0,
+        root_indirect_rows: 1,
+    }
+}
+
 /// Round-trip: build a minimal fractal heap header image, parse it, and
 /// verify every field.
 #[test]
@@ -211,8 +238,8 @@ fn decode_tiny_heap_id() {
         root_indirect_rows: 0,
     };
 
-    // Type = 1 (tiny) → bits 6-7 = 01 → byte 0 = 0b0100_0000 = 0x40
-    let id_bytes: [u8; 5] = [0x40, 0xAA, 0xBB, 0xCC, 0xDD];
+    // Type = 2 (tiny) in bits 4-5, and the length minus one in bits 0-3.
+    let id_bytes: [u8; 5] = [0x23, 0xAA, 0xBB, 0xCC, 0xDD];
     let id = decode_heap_id(&id_bytes, &header).unwrap();
     match id {
         FractalHeapId::Tiny { data } => {
@@ -248,9 +275,9 @@ fn decode_huge_heap_id() {
         root_indirect_rows: 0,
     };
 
-    // Type = 2 (huge) → bits 6-7 = 10 → byte 0 = 0b1000_0000 = 0x80
+    // Type = 1 (huge) in bits 4-5.
     let mut id_bytes = [0u8; 9];
-    id_bytes[0] = 0x80;
+    id_bytes[0] = 0x10;
     id_bytes[1..9].copy_from_slice(&0x0000_DEAD_BEEF_0000u64.to_le_bytes());
     let id = decode_heap_id(&id_bytes, &header).unwrap();
     match id {
@@ -359,4 +386,27 @@ fn read_uint_le_various_widths() {
     assert_eq!(read_uint_le(&data, 3), 0x0003_0201);
     assert_eq!(read_uint_le(&data, 4), 0x0403_0201);
     assert_eq!(read_uint_le(&data, 8), 0x0807_0605_0403_0201);
+}
+
+/// The filters of a heap apply to direct blocks and huge objects, so reading them
+/// as they are would give the filtered bytes. A tiny object is in its ID.
+#[test]
+fn objects_of_a_filtered_heap_are_unsupported() {
+    let ctx = ParseContext::new(8, 8);
+    let filtered = FractalHeapHeader {
+        io_filter_size: 14,
+        root_indirect_rows: 0,
+        ..header(4, 512, 65536)
+    };
+    let source = consus_io::SliceReader::new(&[0; 512]);
+    let managed = read_managed_object(&source, &filtered, 22, 8, &ctx);
+    let huge = read_huge_object(&source, &filtered, 1, &ctx);
+    for result in [managed, huge] {
+        assert!(
+            matches!(result, Err(Error::UnsupportedFeature { .. })),
+            "{result:?}"
+        );
+    }
+    let id = decode_heap_id(&[0x20, 7, 0, 0, 0, 0, 0], &filtered).unwrap();
+    assert!(matches!(id, FractalHeapId::Tiny { data } if data == [7]));
 }

@@ -165,51 +165,31 @@ pub fn read_string_attr(attrs: &[Hdf5Attribute], name: &str) -> Result<String> {
     })
 }
 
-/// Find and return the string value of a named attribute, decoding variable-length
-/// strings via the HDF5 global heap when necessary.
+/// Find and return the string value of a named attribute.
 ///
-/// Handles both `FixedString` attributes (decoded by [`read_string_attr`]) and
-/// `VariableString` attributes written by tools such as hdmf Python.
+/// Unlike [`read_string_attr`], this takes the first string of an array, since
+/// some files have text attributes of shape `(1,)`, and an empty string for an
+/// array without elements. `consus-hdf5` reads the variable-length strings that
+/// hdmf Python writes together with the attributes, so `_file` is not needed.
 #[cfg(feature = "alloc")]
 pub fn read_string_attr_any<R: ReadAt + Sync>(
     attrs: &[Hdf5Attribute],
     name: &str,
-    file: &Hdf5File<R>,
+    _file: &Hdf5File<R>,
 ) -> Result<String> {
-    for attr in attrs {
-        if attr.name == name {
-            match attr.decode_value() {
-                Ok(AttributeValue::String(s)) => return Ok(s),
-                Ok(AttributeValue::Bytes(_))
-                    if matches!(attr.datatype, Datatype::VariableString { .. }) =>
-                {
-                    let byte_vecs = consus_hdf5::heap::resolve_vl_references(
-                        file.addressed_source(),
-                        &attr.raw_data,
-                        file.context(),
-                    )?;
-                    let raw = byte_vecs.into_iter().next().unwrap_or_default();
-                    return core::str::from_utf8(&raw).map(String::from).map_err(|e| {
-                        Error::InvalidFormat {
-                            message: format!(
-                                "HDMF: VL string attribute '{}' contains invalid UTF-8: {}",
-                                name, e
-                            ),
-                        }
-                    });
-                }
-                Ok(_) => {
-                    return Err(Error::InvalidFormat {
-                        message: format!("HDMF: attribute '{}' is not a string", name),
-                    });
-                }
-                Err(e) => return Err(e),
-            }
-        }
+    read_string_array_attr(attrs, name)
+        .map(|strings| strings.into_iter().next().unwrap_or_default())
+}
+
+/// The value of an attribute that a file need not have, or the default.
+///
+/// An attribute that is over the byte budget is there, and its error stays.
+#[cfg(feature = "alloc")]
+pub fn or_default<T: Default>(attribute: Result<T>) -> Result<T> {
+    match attribute {
+        Err(error @ Error::ResourceLimit { .. }) => Err(error),
+        attribute => Ok(attribute.unwrap_or_default()),
     }
-    Err(Error::NotFound {
-        path: format!("attribute '{}'", name),
-    })
 }
 
 /// Find and return a string-array attribute by name.
@@ -235,47 +215,21 @@ pub fn read_string_array_attr(attrs: &[Hdf5Attribute], name: &str) -> Result<Vec
     })
 }
 
-/// Find and return a string-array attribute by name, decoding variable-length
-/// strings via the HDF5 global heap when necessary.
+/// Find and return a string-array attribute by name.
 ///
-/// Handles both fixed-length and variable-length string array attributes.
-/// An empty VL string array (0 elements) returns an empty `Vec`.
+/// Unlike [`read_string_array_attr`], this takes an empty numeric array for an
+/// empty list of strings. `_file` is not needed, as for [`read_string_attr_any`].
 #[cfg(feature = "alloc")]
 pub fn read_string_array_attr_any<R: ReadAt + Sync>(
     attrs: &[Hdf5Attribute],
     name: &str,
-    file: &Hdf5File<R>,
+    _file: &Hdf5File<R>,
 ) -> Result<Vec<String>> {
     for attr in attrs {
         if attr.name == name {
             match attr.decode_value() {
                 Ok(AttributeValue::StringArray(v)) => return Ok(v),
                 Ok(AttributeValue::String(s)) => return Ok(vec![s]),
-                Ok(AttributeValue::Bytes(_))
-                    if matches!(attr.datatype, Datatype::VariableString { .. }) =>
-                {
-                    if attr.raw_data.is_empty() {
-                        return Ok(vec![]);
-                    }
-                    let byte_vecs = consus_hdf5::heap::resolve_vl_references(
-                        file.addressed_source(),
-                        &attr.raw_data,
-                        file.context(),
-                    )?;
-                    let mut out = Vec::with_capacity(byte_vecs.len());
-                    for bytes in byte_vecs {
-                        let s = core::str::from_utf8(&bytes)
-                            .map(String::from)
-                            .map_err(|e| Error::InvalidFormat {
-                                message: format!(
-                                    "HDMF: VL string array attribute '{}' contains invalid UTF-8: {}",
-                                    name, e
-                                ),
-                            })?;
-                        out.push(s);
-                    }
-                    return Ok(out);
-                }
                 // Empty integer array: hdmf Python may write an empty colnames as
                 // a zero-element array of some numeric placeholder type.
                 Ok(AttributeValue::UintArray(v)) if v.is_empty() => return Ok(vec![]),
@@ -429,6 +383,21 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn only_an_attribute_over_the_budget_is_an_error() {
+        let limit = |requested| Error::ResourceLimit {
+            what: "attribute data",
+            requested,
+            limit: 1,
+        };
+        let missing = read_string_attr(&[], "description");
+        assert!(matches!(missing, Err(Error::NotFound { .. })));
+        assert_eq!(or_default(missing).expect("default"), "");
+        assert_eq!(or_default(Ok(2)).expect("value"), 2);
+        let error = or_default::<String>(Err(limit(2))).expect_err("over the budget");
+        assert!(matches!(error, Error::ResourceLimit { requested: 2, .. }));
     }
 
     #[test]

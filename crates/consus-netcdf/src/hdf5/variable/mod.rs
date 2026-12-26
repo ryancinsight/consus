@@ -33,7 +33,7 @@ use alloc::{string::String, vec, vec::Vec};
 
 use consus_core::{Error, Result};
 use consus_hdf5::{
-    attribute::{Hdf5Attribute, decode_attribute_value},
+    attribute::Hdf5Attribute,
     dataset::{Hdf5Dataset, StorageLayout},
     file::Hdf5File,
 };
@@ -61,7 +61,9 @@ use crate::variable::NetcdfVariable;
 /// - The returned variable has `shape` set from `dataset.shape`.
 /// - `fill_value` is `Some(bytes)` only when `fill_value_bytes` is
 ///   `Some(non_empty_bytes)`.
-/// - Decodable attributes other than `CLASS` and `NAME` are attached.
+/// - Decodable attributes other than `CLASS` and `NAME` are attached. One that is
+///   [omitted](Hdf5Attribute::omitted) is not. `extract_group` does not pass such
+///   an attribute, but returns its error.
 /// - `unlimited` is derived from `dataset.shape.has_unlimited()`.
 #[cfg(feature = "alloc")]
 pub fn build_variable(
@@ -75,11 +77,7 @@ pub fn build_variable(
     let decoded_attributes: Vec<(String, consus_core::AttributeValue)> = attrs
         .iter()
         .filter(|attr| attr.name != "CLASS" && attr.name != "NAME")
-        .filter_map(|attr| {
-            decode_attribute_value(&attr.raw_data, &attr.datatype, &attr.shape)
-                .ok()
-                .map(|value| (attr.name.clone(), value))
-        })
+        .filter_map(|attr| super::attribute_value(attr).map(|value| (attr.name.clone(), value)))
         .collect();
 
     let mut var = NetcdfVariable::new(name, dataset.datatype.clone(), dimension_names)

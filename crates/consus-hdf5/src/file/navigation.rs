@@ -54,7 +54,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
 
         let mut current = start;
         for component in path.split('/').filter(|s| !s.is_empty()) {
-            let header = reader::read_object_header(&self.source, current, &self.ctx)?;
+            let header = reader::read_unresolved_header(&self.source, current, &self.ctx)?;
             let mut found: Option<u64> = None;
 
             // Try v2 link messages first (dense or compact).
@@ -119,19 +119,19 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// and correctly return an empty list rather than an error.
     #[cfg(feature = "alloc")]
     pub fn list_group_at(&self, address: u64) -> Result<Vec<(String, u64, consus_core::LinkType)>> {
-        let header = reader::read_object_header(&self.source, address, &self.ctx)?;
+        let header = reader::read_unresolved_header(&self.source, address, &self.ctx)?;
         self.list_group_children_from_header(&header, false)
     }
     /// Classify the object at the given object header address.
     #[cfg(feature = "alloc")]
     pub fn node_type_at(&self, address: u64) -> Result<NodeType> {
-        let header = reader::read_object_header(&self.source, address, &self.ctx)?;
+        let header = reader::read_unresolved_header(&self.source, address, &self.ctx)?;
         Ok(reader::classify_object(&header))
     }
     /// Read the fill value from the object header at `address`, if present.
     #[cfg(feature = "alloc")]
     pub fn fill_value_at(&self, address: u64) -> Result<Option<Vec<u8>>> {
-        let header = reader::read_object_header(&self.source, address, &self.ctx)?;
+        let header = self.dataset_header(address)?;
         Ok(reader::read_fill_value(&header))
     }
     /// Read the canonical datatype from a committed (named) datatype object at `address`.
@@ -148,11 +148,11 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     ///   or the datatype cannot be decoded.
     #[cfg(feature = "alloc")]
     pub fn named_datatype_at(&self, address: u64) -> Result<Datatype> {
-        let header = reader::read_object_header(&self.source, address, &self.ctx)?;
+        let header = self.dataset_header(address)?;
         let dt_msg = reader::find_message(&header, crate::object_header::message_types::DATATYPE)
             .ok_or_else(|| Error::InvalidFormat {
             message: String::from("committed datatype object header missing datatype message"),
         })?;
-        crate::datatype::compound::parse_datatype(&dt_msg.data, &self.ctx.budget)
+        crate::datatype::compound::parse_datatype(dt_msg.body()?, &self.ctx.budget)
     }
 }

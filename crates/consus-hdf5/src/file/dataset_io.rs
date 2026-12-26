@@ -8,9 +8,13 @@ use super::{
 };
 use crate::attribute::Hdf5Attribute;
 #[cfg(feature = "alloc")]
+use crate::constants::UNDEFINED_ADDRESS;
+#[cfg(feature = "alloc")]
 use crate::dataset::pipeline::ChunkBuffers;
 use crate::dataset::{Hdf5Dataset, StorageLayout};
 use crate::object_header::message_types;
+#[cfg(feature = "alloc")]
+use crate::object_header::{ObjectHeader, shared::DATASET_MESSAGES};
 #[cfg(feature = "alloc")]
 use alloc::string::String;
 #[cfg(feature = "alloc")]
@@ -19,18 +23,26 @@ use consus_core::{Datatype, Error, Result};
 use consus_io::ReadAt;
 
 impl<R: ReadAt + Sync> Hdf5File<R> {
+    /// Read the object header of a dataset or a committed datatype.
+    #[cfg(feature = "alloc")]
+    pub(super) fn dataset_header(&self, address: u64) -> Result<ObjectHeader> {
+        reader::read_header_with(&self.source, address, &DATASET_MESSAGES, &self.ctx)
+    }
     /// Read dataset metadata from an object header address.
     #[cfg(feature = "alloc")]
     pub fn dataset_at(&self, object_header_address: u64) -> Result<Hdf5Dataset> {
-        let header = reader::read_object_header(&self.source, object_header_address, &self.ctx)?;
+        let header = self.dataset_header(object_header_address)?;
         let mut dataset = reader::read_dataset_metadata(&header, &self.ctx)?;
         dataset.object_header_address = object_header_address;
         Ok(dataset)
     }
     /// Read attributes attached to an object header address.
+    ///
+    /// [`reader::read_attributes`] says what is read and which errors there are.
     #[cfg(feature = "alloc")]
     pub fn attributes_at(&self, object_header_address: u64) -> Result<Vec<Hdf5Attribute>> {
-        let header = reader::read_object_header(&self.source, object_header_address, &self.ctx)?;
+        let header =
+            reader::read_unresolved_header(&self.source, object_header_address, &self.ctx)?;
         reader::read_attributes(&self.source, &header, &self.ctx)
     }
     /// Read raw bytes from a contiguous dataset region.
@@ -59,7 +71,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         object_header_address: u64,
         variable_element_size: Option<usize>,
     ) -> Result<Vec<u8>> {
-        let header = reader::read_object_header(&self.source, object_header_address, &self.ctx)?;
+        let header = self.dataset_header(object_header_address)?;
         let registry = consus_compression::DefaultCodecRegistry::new();
         let plan = ChunkedRead::new(&header, &self.ctx, variable_element_size, &registry)?;
 
@@ -143,6 +155,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     ///
     /// A dataset that was created and never written may have no storage. Its
     /// elements have the fill value of the dataset, or are zero if it has none.
+    /// A dataset with a null dataspace has no elements, so the result is empty.
     ///
     /// For variable-length element types (`VariableString`, `VarLen`) the
     /// element size is unknown; `variable_element_size` supplies the on-disk
@@ -161,6 +174,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         dataset: &Hdf5Dataset,
         variable_element_size: Option<usize>,
     ) -> Result<Vec<u8>> {
+        if dataset.shape.is_null() {
+            return Ok(Vec::new());
+        }
         match dataset.layout {
             StorageLayout::Contiguous => {
                 let element_size = match &dataset.datatype {
@@ -184,7 +200,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
                     u64::try_from(n_bytes).map_err(|_| Error::Overflow)?,
                     "contiguous dataset output",
                 )?;
-                if self.ctx.is_undefined(data_addr) {
+                if data_addr == UNDEFINED_ADDRESS {
                     let address = dataset.object_header_address;
                     self.fill_unallocated(address, element_size, &mut buf)?;
                 } else {
@@ -211,19 +227,11 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         element_size: usize,
         out: &mut [u8],
     ) -> Result<()> {
-        let header = reader::read_object_header(&self.source, object_header_address, &self.ctx)?;
+        let header = self.dataset_header(object_header_address)?;
         // Without a data address, the data may be in other files.
         if reader::find_message(&header, message_types::EXTERNAL_FILES).is_some() {
             return Err(Error::UnsupportedFeature {
                 feature: String::from("dataset with raw data in external files"),
-            });
-        }
-        // A null dataspace has no elements, where its shape says one.
-        if reader::find_message(&header, message_types::DATASPACE)
-            .is_some_and(|space| matches!(space.data.as_slice(), [2, _, _, 2, ..]))
-        {
-            return Err(Error::UnsupportedFeature {
-                feature: String::from("dataset with a null dataspace"),
             });
         }
         let value = reader::unallocated_value(&header);

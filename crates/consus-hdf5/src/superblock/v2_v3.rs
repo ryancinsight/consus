@@ -19,7 +19,7 @@ use consus_core::Result;
 use consus_io::ReadAt;
 
 use super::Superblock;
-use crate::primitives::read_offset;
+use crate::address::ParseContext;
 
 /// Parse version 2 or 3 superblock at the given offset.
 pub(super) fn parse<R: ReadAt>(source: &R, offset: u64) -> Result<Superblock> {
@@ -32,16 +32,17 @@ pub(super) fn parse<R: ReadAt>(source: &R, offset: u64) -> Result<Superblock> {
     let consistency_flags = buf[11] as u32;
     super::validate_field_sizes(offset_size, length_size)?;
 
-    let s = offset_size as usize;
+    let ctx = ParseContext::new(offset_size, length_size);
+    let s = ctx.offset_bytes();
     let mut pos = 12;
 
-    let base_address = read_offset(&buf[pos..], s);
+    let base_address = ctx.read_offset(&buf[pos..]);
     pos += s;
-    let _extension_address = read_offset(&buf[pos..], s);
+    let _extension_address = ctx.read_offset(&buf[pos..]);
     pos += s;
-    let eof_address = read_offset(&buf[pos..], s);
+    let eof_address = ctx.read_offset(&buf[pos..]);
     pos += s;
-    let root_group_address = read_offset(&buf[pos..], s);
+    let root_group_address = ctx.read_offset(&buf[pos..]);
     // Next 4 bytes: checksum (skipped for now)
 
     Ok(Superblock {

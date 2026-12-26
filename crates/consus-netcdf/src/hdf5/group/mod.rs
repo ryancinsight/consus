@@ -29,8 +29,8 @@
 #[cfg(feature = "alloc")]
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
-use consus_core::{Datatype, NodeType, ReferenceType, Result};
-use consus_hdf5::attribute::{Hdf5Attribute, decode_attribute_value};
+use consus_core::{Datatype, Error, NodeType, ReferenceType, Result};
+use consus_hdf5::attribute::Hdf5Attribute;
 use consus_io::ReadAt;
 
 use crate::dimension::NetcdfDimension;
@@ -95,7 +95,10 @@ fn dimension_names_from_dimension_list(
 ///
 /// ## Errors
 ///
-/// Propagates any `consus_core::Error` from the `Hdf5File` API.
+/// - [`Error::ResourceLimit`] if an attribute has more data than the byte budget
+///   of the file allows, which `Hdf5File::open_with_budget` sets.
+/// - Propagates any `consus_core::Error` from the `Hdf5File` API, except of the
+///   attributes of a group that cannot be read. The group has none then.
 #[cfg(feature = "std")]
 pub fn extract_group<R>(
     file: &consus_hdf5::file::Hdf5File<R>,
@@ -107,12 +110,17 @@ where
 {
     let mut group = NetcdfGroup::new(group_name);
 
-    if let Ok(group_attrs) = file.attributes_at(group_addr) {
-        for attr in &group_attrs {
-            if let Ok(value) = decode_attribute_value(&attr.raw_data, &attr.datatype, &attr.shape) {
-                group.attributes.push((attr.name.clone(), value));
+    match super::read_all(file, group_addr) {
+        Ok(group_attrs) => {
+            for attr in &group_attrs {
+                if let Some(value) = super::attribute_value(attr) {
+                    group.attributes.push((attr.name.clone(), value));
+                }
             }
         }
+        Err(error @ Error::ResourceLimit { .. }) => return Err(error),
+        // The other parts of the group are readable without its attributes.
+        Err(_) => {}
     }
 
     // list_group_at falls back to v1 when v2 returns empty; v2-format
@@ -122,7 +130,7 @@ where
     // treat it as an empty child list rather than propagating the error.
     let children = match file.list_group_at(group_addr) {
         Ok(c) => c,
-        Err(consus_core::Error::InvalidFormat { message })
+        Err(Error::InvalidFormat { message })
             if message.contains("v1 group missing symbol table") =>
         {
             alloc::vec![]
@@ -137,7 +145,7 @@ where
         let node_type = file.node_type_at(child_addr)?;
         match node_type {
             NodeType::Dataset => {
-                let attrs = file.attributes_at(child_addr)?;
+                let attrs = super::read_all(file, child_addr)?;
                 if is_dimension_scale(&attrs) {
                     let dim_name = dimension_name_from_attrs(&attrs, &child_name);
                     let dataset = file.dataset_at(child_addr)?;
@@ -203,7 +211,7 @@ where
 /// Read the canonical netCDF model from the HDF5 root group.
 ///
 /// The returned model preserves a root group name of `/` when the HDF5
-/// root group is addressed as `/`.
+/// root group is addressed as `/`. The errors are those of [`extract_group`].
 #[cfg(feature = "std")]
 pub fn read_model<R>(file: &consus_hdf5::file::Hdf5File<R>) -> Result<crate::model::NetcdfModel>
 where
@@ -230,6 +238,9 @@ mod tests {
             datatype: Datatype::Reference(ReferenceType::Object),
             shape: Shape::fixed(&[addresses.len()]),
             raw_data,
+            omitted: None,
+            strings: None,
+            undecoded: Vec::new(),
             name_encoding: 0,
             creation_order: None,
         }
@@ -268,6 +279,9 @@ mod tests {
             datatype: Datatype::Reference(ReferenceType::Object),
             shape: Shape::fixed(&[2]),
             raw_data: vec![1, 2, 3, 4],
+            omitted: None,
+            strings: None,
+            undecoded: Vec::new(),
             name_encoding: 0,
             creation_order: None,
         }];

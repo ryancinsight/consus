@@ -35,6 +35,7 @@ mod builder_subgroup;
 mod chunk_data;
 mod chunk_index;
 mod dataset;
+#[cfg(feature = "alloc")]
 mod dataspace;
 mod datatype;
 mod filters;
@@ -48,7 +49,7 @@ mod tests;
 #[cfg(feature = "alloc")]
 pub(crate) use attributes::write_group_node;
 #[cfg(feature = "alloc")]
-pub use attributes::{encode_attribute, write_object_header_v2};
+pub use attributes::{encode_attribute, encode_attribute_in, write_object_header_v2};
 #[cfg(feature = "alloc")]
 pub use builder::Hdf5FileBuilder;
 #[cfg(feature = "alloc")]
@@ -65,7 +66,7 @@ pub(crate) use chunk_index::{
 #[cfg(feature = "alloc")]
 pub use dataset::{write_contiguous_data, write_dataset_header};
 #[cfg(feature = "alloc")]
-pub use dataspace::encode_dataspace;
+pub use dataspace::{encode_dataspace, encode_dataspace_in};
 #[cfg(feature = "alloc")]
 pub use datatype::encode_datatype;
 #[cfg(feature = "alloc")]

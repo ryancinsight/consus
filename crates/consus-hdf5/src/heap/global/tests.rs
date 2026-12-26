@@ -17,13 +17,15 @@ fn ctx4() -> ParseContext {
 /// Build a minimal global heap collection with one object.
 fn build_collection_one_object(ctx: &ParseContext, obj_data: &[u8]) -> Vec<u8> {
     let l = ctx.length_bytes();
-    let obj_header_size = 8 + l;
+    // `H5HG_SIZEOF_OBJHDR` and `H5HG_SIZEOF_HDR` pad 8 + l to 16 bytes, also
+    // with lengths of 4 bytes.
+    let obj_header_size = 16;
     let padded_data_size = (obj_data.len() + 7) & !7;
     // End marker object header (index=0)
     let end_marker_size = obj_header_size;
 
     let body_size = obj_header_size + padded_data_size + end_marker_size;
-    let header_size = 8 + l;
+    let header_size = 16;
     let collection_size = header_size + body_size;
 
     let mut buf = vec![0u8; collection_size];
@@ -575,4 +577,169 @@ fn mixed_object_errors_follow_element_order() {
         other => panic!("expected invalid format error, got: {other:?}"),
     }
     assert_eq!(reader.read_count(), 0);
+}
+
+/// A collection of `count` objects without data, with indices from 1.
+fn build_collection_of_empty_objects(count: u16) -> Vec<u8> {
+    let size = 16 * (usize::from(count) + 2);
+    let mut collection = Vec::with_capacity(size);
+    collection.extend_from_slice(b"GCOL\x01\0\0\0");
+    collection.extend_from_slice(&(size as u64).to_le_bytes());
+    for index in 1..=count {
+        collection.extend_from_slice(&index.to_le_bytes());
+        collection.extend_from_slice(&[1, 0, 0, 0, 0, 0]);
+        collection.extend_from_slice(&0u64.to_le_bytes());
+    }
+    collection.resize(size, 0);
+    collection
+}
+
+/// A search from the first object for each reference takes 6.5 billion steps
+/// here, which is minutes in a debug build.
+#[test]
+fn references_to_a_full_collection_take_linear_time() {
+    let ctx = ctx8();
+    let collection = build_collection_of_empty_objects(u16::MAX);
+    let raw_data = build_reference(&ctx, 0, u32::from(u16::MAX)).repeat(100_000);
+    let start = std::time::Instant::now();
+    let values = resolve_vl_references(&MemCursor::from_bytes(collection), &raw_data, &ctx)
+        .expect("references must resolve");
+    assert!(values.len() == 100_000 && values.iter().all(Vec::is_empty));
+    let elapsed = start.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+/// Objects of one collection are not found in the next one, and the first of two
+/// objects with one index counts.
+#[test]
+fn objects_are_those_of_their_collection() {
+    let ctx = ctx8();
+    let object = |index: u8, data: &[u8; 8]| {
+        let mut object = vec![index, 0, 1, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0];
+        object.extend_from_slice(data);
+        object
+    };
+    let collection = |objects: &[Vec<u8>]| {
+        let body = objects.concat();
+        let mut collection = b"GCOL\x01\0\0\0".to_vec();
+        collection.extend_from_slice(&(16 + body.len() as u64).to_le_bytes());
+        collection.extend_from_slice(&body);
+        collection
+    };
+    let first = collection(&[object(1, b"one     "), object(3, b"three   ")]);
+    let second = collection(&[object(1, b"other   "), object(1, b"repeated")]);
+    let address = first.len() as u64;
+    let source = MemCursor::from_bytes([first, second].concat());
+    let resolve = |references: &[(u64, u32)]| {
+        let raw_data: Vec<u8> = references
+            .iter()
+            .flat_map(|&(address, index)| build_reference(&ctx, address, index))
+            .collect();
+        resolve_vl_references(&source, &raw_data, &ctx)
+    };
+
+    assert_eq!(
+        resolve(&[(address, 1), (0, 3), (0, 1), (address, 1)]).expect("values"),
+        [b"other   ", b"three   ", b"one     ", b"other   "]
+    );
+    let error = resolve(&[(0, 3), (address, 3)]).expect_err("3 is in the first one");
+    let expected = "VL object index 3 not found";
+    assert!(
+        matches!(&error, Error::InvalidFormat { message } if message.contains(expected)),
+        "{error:?}"
+    );
+}
+
+/// The size of a collection in the file bounds the copies of its objects only if
+/// each is copied once.
+#[test]
+fn copies_of_one_object_are_limited() {
+    let budget = consus_core::ParseBudget::new(1024, 1024, 8);
+    let ctx = ParseContext::with_budget(8, 8, budget);
+    let source = MemCursor::from_bytes(build_collection_one_object(&ctx, &[7; 512]));
+    let reference = build_reference(&ctx, 0, 1);
+
+    // Eight copies after the first one are 4 * 1024 bytes.
+    let values = resolve_vl_references(&source, &reference.repeat(9), &ctx).expect("values");
+    assert_eq!(values, vec![vec![7; 512]; 9]);
+    let error =
+        resolve_vl_references(&source, &reference.repeat(10), &ctx).expect_err("another copy");
+    assert!(
+        matches!(
+            error,
+            Error::ResourceLimit {
+                requested: 512,
+                limit: 0,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// Bytes that were asked for, also by reads that fail.
+struct CountedBytes {
+    inner: MemCursor,
+    bytes: AtomicUsize,
+}
+
+impl consus_io::ReadAt for CountedBytes {
+    fn read_at(&self, position: u64, buffer: &mut [u8]) -> consus_core::Result<()> {
+        self.bytes.fetch_add(buffer.len(), Ordering::Relaxed);
+        self.inner.read_at(position, buffer)
+    }
+}
+
+/// A damaged size may make a collection cover the next one, which is read all the
+/// same.
+#[test]
+fn a_collection_inside_another_is_read() {
+    let ctx = ctx8();
+    let inner = build_collection_one_object(&ctx, b"inner");
+    let outer = build_collection_one_object(&ctx, &inner);
+    let source = MemCursor::from_bytes(outer);
+    let raw_data = [build_reference(&ctx, 32, 1), build_reference(&ctx, 0, 1)].concat();
+    let values = resolve_vl_references(&source, &raw_data, &ctx).expect("values");
+    assert_eq!(values, [b"inner".to_vec(), inner]);
+}
+
+/// In a small file, each of many headers may claim the rest of the file, or more.
+#[test]
+fn what_overlapping_collections_cover_is_limited() {
+    const COUNT: usize = 1000;
+    let limit = 1 << 16;
+    let budget = consus_core::ParseBudget::new(limit, COUNT, 8);
+    let ctx = ParseContext::with_budget(8, 8, budget);
+    // One object without data each, and then free space.
+    let build = |past_the_end: usize| {
+        let length = 48 * COUNT;
+        let mut file = Vec::with_capacity(length);
+        for number in 0..COUNT {
+            let size = (length - file.len() + past_the_end) as u64;
+            file.extend_from_slice(b"GCOL\x01\0\0\0");
+            file.extend_from_slice(&size.to_le_bytes());
+            file.extend_from_slice(&[1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            file.extend_from_slice(&[0; 16]);
+            assert_eq!(file.len(), 48 * (number + 1));
+        }
+        CountedBytes {
+            inner: MemCursor::from_bytes(file),
+            bytes: AtomicUsize::new(0),
+        }
+    };
+    let raw_data: Vec<u8> = (0..COUNT)
+        .flat_map(|number| build_reference(&ctx, 48 * number as u64, 1))
+        .collect();
+    for past_the_end in [0, 8] {
+        let source = build(past_the_end);
+        let error = resolve_vl_references(&source, &raw_data, &ctx).expect_err("limit");
+        if past_the_end == 0 {
+            assert!(matches!(error, Error::ResourceLimit { .. }), "{error:?}");
+        }
+        // The file once, four times the budget, and the header of each.
+        let bytes = source.bytes.load(Ordering::Relaxed);
+        let most = 48 * COUNT + 4 * limit + 16 * COUNT;
+        assert!(bytes <= most, "{bytes} bytes read, at most {most}");
+        assert!(bytes > 3 * limit, "{bytes} bytes read");
+    }
 }

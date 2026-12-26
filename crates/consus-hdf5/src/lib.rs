@@ -72,6 +72,8 @@ pub mod address;
 #[cfg(feature = "alloc")]
 pub mod attribute;
 #[cfg(feature = "alloc")]
+pub(crate) mod block;
+#[cfg(feature = "alloc")]
 pub mod btree;
 pub mod constants;
 #[cfg(feature = "alloc")]
@@ -90,6 +92,8 @@ pub mod group;
 pub mod heap;
 #[cfg(feature = "alloc")]
 pub mod link;
+#[cfg(feature = "alloc")]
+pub(crate) mod metered;
 #[cfg(feature = "alloc")]
 pub mod object_header;
 pub mod primitives;

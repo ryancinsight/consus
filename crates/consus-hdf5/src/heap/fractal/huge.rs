@@ -1,26 +1,23 @@
-//! Huge-object reads, bounded reads, and little-endian decode helpers.
+//! Huge objects, which have storage of their own.
 
-use super::FractalHeapHeader;
-#[cfg(feature = "alloc")]
-use crate::address::ParseContext;
-#[cfg(feature = "alloc")]
-use alloc::string::String;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
+use super::{FractalHeapHeader, HeapObjects, read_uint_le};
+use crate::{
+    address::ParseContext,
+    btree::v2::{BTreeV2Header, find_huge_object_record},
+    constants::UNDEFINED_ADDRESS,
+    metered::Metered,
+};
+use alloc::{format, vec::Vec};
 use consus_core::{Error, Result};
-#[cfg(feature = "alloc")]
 use consus_io::ReadAt;
-
-// ---------------------------------------------------------------------------
-// HUGE object reading
-// ---------------------------------------------------------------------------
 
 /// Read a HUGE object from a fractal heap.
 ///
-/// HUGE objects are stored outside the managed address space and indexed
-/// by a v2 B-tree. The `btree_key` from [`FractalHeapId::Huge`][super::FractalHeapId::Huge] is either:
-/// - A **direct file address** (when header flag bit 0 is SET), or
-/// - A **B-tree key** to search (when header flag bit 0 is CLEAR).
+/// HUGE objects are stored outside the managed address space. An ID with room
+/// for the address and the length of an object holds both. Otherwise it holds
+/// the key of the object in a v2 B-tree, whose records have the two
+/// (`H5HF__huge_init`). `btree_key` is that of
+/// [`FractalHeapId::Huge`][super::FractalHeapId::Huge], which covers either.
 ///
 /// ## Arguments
 ///
@@ -29,127 +26,74 @@ use consus_io::ReadAt;
 /// - `btree_key`: The key from `FractalHeapId::Huge`.
 /// - `ctx`: Parse context.
 ///
-/// ## Returns
-///
-/// The raw object bytes, or an error on I/O or parse failure.
-/// Filtered huge objects (flag bit 2 set) currently return
-/// [`Error::UnsupportedFeature`] — I/O filter pipeline integration
-/// is deferred.
-///
 /// ## Errors
 ///
-/// - [`Error::UnsupportedFeature`] if flag bit 2 (huge-objects-filtered)
-///   is set (filtered data requires I/O filter pipeline).
-/// - Propagates errors from B-tree search or direct address read.
-#[cfg(feature = "alloc")]
+/// - [`Error::UnsupportedFeature`] if the heap has I/O filters, or if the
+///   address and length in an ID need more than the 8 bytes of `btree_key`.
+/// - [`Error::InvalidFormat`] if the B-tree has no such object.
+/// - Propagates errors from the B-tree search and the read.
 pub fn read_huge_object<R: ReadAt>(
     source: &R,
     header: &FractalHeapHeader,
     btree_key: u64,
     ctx: &ParseContext,
 ) -> Result<Vec<u8>> {
-    use crate::btree::v2::find_huge_object_record;
-
-    // Case 1: Direct address mode (flag bit 0 set)
-    if header.flags & 0x01 != 0 {
-        // btree_key IS the direct file address of the object.
-        // We still need to know the length. For direct-mode HUGE objects,
-        // the length is stored separately in the B-tree record — we must
-        // search the B-tree to get the length even in direct mode.
-        if header.huge_object_btree_address == crate::constants::UNDEFINED_ADDRESS {
-            return Err(Error::InvalidFormat {
-                message: String::from(
-                    "huge object direct-address mode but B-tree address is undefined",
-                ),
-            });
-        }
-        let btree_header =
-            crate::btree::v2::BTreeV2Header::parse(source, header.huge_object_btree_address, ctx)?;
-        let location = find_huge_object_record(
-            source,
-            header.huge_object_btree_address,
-            &btree_header,
-            btree_key,
-            ctx,
-        )?
-        .ok_or_else(|| Error::InvalidFormat {
-            message: String::from("huge object record not found in B-tree"),
-        })?;
-
-        return read_bounded_bytes(
-            source,
-            location.address,
-            location.length,
-            ctx,
-            "fractal heap huge object",
-        );
-    }
-
-    // Case 2: B-tree lookup mode (flag bit 0 clear)
-    // btree_key is the search key in the HUGE object B-tree.
-    if header.huge_object_btree_address == crate::constants::UNDEFINED_ADDRESS {
-        return Err(Error::InvalidFormat {
-            message: String::from("huge object B-tree address is undefined"),
-        });
-    }
-
-    // Check if huge objects are filtered (flag bit 2)
-    if header.flags & 0x04 != 0 {
-        // HUGE objects are filtered — would need I/O filter pipeline.
-        // This is not yet implemented.
+    let key = btree_key.to_le_bytes();
+    if is_direct(header, ctx) && ctx.offset_bytes() + ctx.length_bytes() > key.len() {
         return Err(Error::UnsupportedFeature {
-            feature: String::from("filtered huge fractal heap objects require I/O filter pipeline"),
+            feature: format!(
+                "huge object by a key of {} bytes, whose ID holds {} bytes",
+                key.len(),
+                ctx.offset_bytes() + ctx.length_bytes()
+            ),
         });
     }
-
-    let btree_header =
-        crate::btree::v2::BTreeV2Header::parse(source, header.huge_object_btree_address, ctx)?;
-    let location = find_huge_object_record(
-        source,
-        header.huge_object_btree_address,
-        &btree_header,
-        btree_key,
-        ctx,
-    )?
-    .ok_or_else(|| Error::InvalidFormat {
-        message: String::from("huge object record not found in B-tree"),
-    })?;
-
-    read_bounded_bytes(
-        source,
-        location.address,
-        location.length,
-        ctx,
-        "fractal heap huge object",
-    )
+    let source = Metered::new(source, &ctx.budget, "fractal heap object bytes");
+    HeapObjects::new(&source, header.clone(), ctx).huge(&key)
 }
 
-/// Read a file region only after applying the parser byte ceiling and a
-/// fallible allocation. All managed and huge heap objects use this boundary;
-/// no file-supplied length reaches `vec![0; length]` directly.
-#[cfg(feature = "alloc")]
-pub(crate) fn read_bounded_bytes<R: ReadAt>(
+/// Whether the IDs of huge objects hold their addresses and lengths.
+pub(super) fn is_direct(header: &FractalHeapHeader, ctx: &ParseContext) -> bool {
+    ctx.offset_bytes() + ctx.length_bytes() < usize::from(header.heap_id_length)
+}
+
+/// The address and length in the ID of a huge object.
+pub(super) fn direct_location(key: &[u8], ctx: &ParseContext) -> Result<(u64, u64)> {
+    let offset_bytes = ctx.offset_bytes();
+    if key.len() < offset_bytes + ctx.length_bytes() {
+        return Err(Error::InvalidFormat {
+            message: "huge heap ID too short".into(),
+        });
+    }
+    Ok((ctx.read_offset(key), ctx.read_length(&key[offset_bytes..])))
+}
+
+/// Read the header of the B-tree with the huge objects of a heap.
+pub(super) fn open_index<R: ReadAt>(
     source: &R,
-    address: u64,
-    length: u64,
+    header: &FractalHeapHeader,
     ctx: &ParseContext,
-    what: &'static str,
-) -> Result<Vec<u8>> {
-    let mut buffer = ctx.budget.zeroed(length, what)?;
-    source.read_at(address, &mut buffer)?;
-    Ok(buffer)
+) -> Result<BTreeV2Header> {
+    let address = header.huge_object_btree_address;
+    if address == UNDEFINED_ADDRESS {
+        return Err(Error::InvalidFormat {
+            message: "huge object B-tree address is undefined".into(),
+        });
+    }
+    BTreeV2Header::parse(source, address, ctx)
 }
 
-// ---------------------------------------------------------------------------
-// Helpers (crate-private)
-// ---------------------------------------------------------------------------
-
-/// Read an unsigned little-endian integer of 1–8 bytes.
-///
-/// Delegates to [`consus_core::read_uint_width`], the single home for
-/// fixed-width byte-order decoding.
-#[cfg(feature = "alloc")]
-pub(crate) fn read_uint_le(data: &[u8], size: usize) -> u64 {
-    consus_core::read_uint_width(data, size.min(8), consus_core::ByteOrder::LittleEndian)
-        .expect("fractal-heap integer width is 0..=8 and the caller supplies the bytes")
+/// The address and length of the huge object with a key in the B-tree.
+pub(super) fn indexed_location<R: ReadAt>(
+    source: &R,
+    index: &BTreeV2Header,
+    key: &[u8],
+    ctx: &ParseContext,
+) -> Result<(u64, u64)> {
+    let key = read_uint_le(key, key.len().min(8));
+    find_huge_object_record(source, index.root_address, index, key, ctx)?
+        .map(|location| (location.address, location.length))
+        .ok_or_else(|| Error::InvalidFormat {
+            message: format!("huge object {key} not found in B-tree"),
+        })
 }

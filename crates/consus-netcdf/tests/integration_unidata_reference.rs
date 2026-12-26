@@ -52,3 +52,22 @@ fn test_unidata_reference_netcdf4_4_0() {
         assert_eq!(hdf5_mapping.name, var.name);
     }
 }
+
+/// netCDF-C wrote the attribute `c` of `b` with `nc_put_att_text` and no
+/// characters. It has a character type and a null dataspace, which h5py shows as
+/// `Empty('S1')`.
+#[test]
+fn text_without_characters_is_an_empty_string() {
+    use consus_core::AttributeValue;
+
+    let bytes = include_bytes!("data/ref_nc_test_netcdf4_4_0.nc");
+    let file = Hdf5File::open(SliceReader::new(bytes)).expect("open");
+    let root = consus_netcdf::read_model(&file).expect("model").root;
+    let b = root.variables.iter().find(|variable| variable.name == "b");
+    let c = b
+        .expect("b")
+        .attributes
+        .iter()
+        .find(|(name, _)| name == "c");
+    assert_eq!(c.expect("c").1, AttributeValue::String(String::new()));
+}

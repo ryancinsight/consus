@@ -2,9 +2,12 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, dataset_filter_ids, encode_dataset_layout, encode_dataspace,
-    encode_datatype, encode_filter_pipeline, encode_layout, write_object_header_v2,
+    DatasetCreationProps, WriteState, dataset_filter_ids, encode_dataset_layout,
+    encode_dataspace_in, encode_datatype, encode_filter_pipeline, encode_layout,
+    write_object_header_v2,
 };
+#[cfg(feature = "alloc")]
+use crate::constants::UNDEFINED_ADDRESS;
 #[cfg(feature = "alloc")]
 use crate::object_header::message_types;
 #[cfg(feature = "alloc")]
@@ -38,7 +41,7 @@ pub fn write_dataset_header<W: WriteAt>(
     props: &DatasetCreationProps,
 ) -> Result<u64> {
     let dt_bytes = encode_datatype(datatype)?;
-    let ds_bytes = encode_dataspace(shape)?;
+    let ds_bytes = encode_dataspace_in(shape, &state.ctx)?;
     let filter_ids = dataset_filter_ids(props);
     let layout_bytes = match props.layout {
         DatasetLayout::Chunked => {
@@ -85,13 +88,18 @@ pub fn write_dataset_header<W: WriteAt>(
 /// Write raw contiguous data to the file.
 ///
 /// Allocates space at the current EOF and writes `data` verbatim.
-/// Returns the file address where the data was written.
+/// Returns the file address where the data was written. Without data it is
+/// [`UNDEFINED_ADDRESS`]: libhdf5 opens a dataset without elements only if it has
+/// no storage.
 #[cfg(feature = "alloc")]
 pub fn write_contiguous_data<W: WriteAt>(
     sink: &mut W,
     state: &mut WriteState,
     data: &[u8],
 ) -> Result<u64> {
+    if data.is_empty() {
+        return Ok(UNDEFINED_ADDRESS);
+    }
     let addr = state.allocate_aligned(data.len() as u64);
     sink.write_at(addr, data)?;
     Ok(addr)

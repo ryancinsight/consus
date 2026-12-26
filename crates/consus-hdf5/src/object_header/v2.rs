@@ -375,7 +375,7 @@ fn parse_ochk_chunk<R: ReadAt>(
 ///   `continuations` for the caller to follow.
 /// - All other messages are appended to `messages`.
 #[cfg(feature = "alloc")]
-fn extract_messages(
+pub(crate) fn extract_messages(
     data: &[u8],
     track_creation_order: bool,
     ctx: &ParseContext,

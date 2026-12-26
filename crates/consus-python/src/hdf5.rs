@@ -4,7 +4,8 @@
 
 use core::num::NonZeroUsize;
 
-use consus_core::{ByteOrder, Compression, Datatype, Shape};
+use consus_core::{ByteOrder, Compression, Datatype, ParseBudget, Shape};
+use consus_hdf5::attribute::Hdf5Attribute;
 use consus_hdf5::dataset::StorageLayout;
 use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps, Hdf5FileBuilder};
 use consus_hdf5::file::Hdf5File;
@@ -29,8 +30,9 @@ pub struct PyDatasetInfo {
     pub address: u64,
     #[pyo3(get)]
     pub dtype: String,
+    /// ``None`` for a dataset with a null dataspace, as in h5py.
     #[pyo3(get)]
-    pub shape: Vec<usize>,
+    pub shape: Option<Vec<usize>>,
     #[pyo3(get)]
     pub layout: String,
     #[pyo3(get)]
@@ -88,15 +90,27 @@ fn layout_str(l: StorageLayout) -> &'static str {
 #[pyclass(frozen)]
 pub struct PyHdf5File {
     data: Vec<u8>,
+    budget: ParseBudget,
 }
 
 #[pymethods]
 impl PyHdf5File {
     /// Construct from raw HDF5 bytes.
+    ///
+    /// ``max_alloc_bytes`` is the most bytes that one attribute or another part
+    /// of the metadata may have, 64 MiB by default. A listing of links or
+    /// attributes may take four times as many. Raise it for files that you trust
+    /// if one of these is a ``ResourceLimit``, or if an attribute is ``None``.
     #[staticmethod]
-    fn open_path(data: &[u8]) -> PyResult<Self> {
+    #[pyo3(signature = (data, max_alloc_bytes=None))]
+    fn open_path(data: &[u8], max_alloc_bytes: Option<usize>) -> PyResult<Self> {
+        let mut budget = ParseBudget::DEFAULT;
+        if let Some(bytes) = max_alloc_bytes {
+            budget.max_alloc_bytes = bytes;
+        }
         Ok(Self {
             data: data.to_vec(),
+            budget,
         })
     }
 
@@ -124,7 +138,7 @@ impl PyHdf5File {
             let file = self.open_file()?;
             let address = file.open_path(path).map_err(from_consus)?;
             let ds = file.dataset_at(address).map_err(from_consus)?;
-            let shape: Vec<usize> = ds.shape.current_dims().to_vec();
+            let shape = (!ds.shape.is_null()).then(|| ds.shape.current_dims().to_vec());
             let chunk_shape = ds.chunk_shape.as_ref().map(|cs| cs.dims().to_vec());
             Ok(PyDatasetInfo {
                 address,
@@ -174,26 +188,59 @@ impl PyHdf5File {
         Ok(PyBytes::new(py, &bytes).unbind())
     }
 
-    /// Return attributes of the object at `path` as a ``dict[str, bytes]``.
+    /// Return attributes of the object at `path` as a ``dict[str, bytes | None]``.
+    ///
+    /// The value has the bytes of the elements in the file. A variable-length
+    /// string is its text instead, and an array of them has a null byte, which no
+    /// such string contains, between two strings. These are the bytes in the file
+    /// too, usually UTF-8. They are not decoded, so text in another encoding,
+    /// such as Latin-1, is for the caller to decode.
+    ///
+    /// ``None`` stands for a value that was not read: it has more bytes than the
+    /// ``max_alloc_bytes`` of the file allows, or the file does not have one of
+    /// its strings.
     fn attributes_at(&self, path: &str, py: Python<'_>) -> PyResult<Py<PyDict>> {
         let attrs = py.detach(|| {
             let file = self.open_file()?;
             let address = file.open_path(path).map_err(from_consus)?;
-            file.attributes_at(address).map_err(from_consus)
+            let attrs = file.attributes_at(address).map_err(from_consus)?;
+            Ok::<Vec<_>, PyErr>(
+                attrs
+                    .into_iter()
+                    .map(|mut attr| (core::mem::take(&mut attr.name), attribute_bytes(attr)))
+                    .collect(),
+            )
         })?;
         let dict = PyDict::new(py);
-        for attr in attrs {
-            let value = PyBytes::new(py, &attr.raw_data);
-            dict.set_item(&attr.name, value)?;
+        for (name, value) in attrs {
+            dict.set_item(name, value.map(|value| PyBytes::new(py, &value)))?;
         }
         Ok(dict.unbind())
     }
 }
 
+/// The value of an attribute for `attributes_at`.
+fn attribute_bytes(attr: Hdf5Attribute) -> Option<Vec<u8>> {
+    if attr.omitted.is_some() {
+        return None;
+    }
+    if !matches!(attr.datatype, Datatype::VariableString { .. }) {
+        return Some(attr.raw_data);
+    }
+    let strings = attr.strings?;
+    let mut texts: Vec<&[u8]> = strings.iter().map(String::as_bytes).collect();
+    // The reader kept the bytes of what is not UTF-8.
+    for (index, text) in &attr.undecoded {
+        texts[*index] = text;
+    }
+    Some(texts.join(&0))
+}
+
 impl PyHdf5File {
     /// Parse the stored bytes into a reader over a private copy of them.
     fn open_file(&self) -> PyResult<Hdf5File<MemCursor>> {
-        Hdf5File::open(MemCursor::from_bytes(self.data.clone())).map_err(from_consus)
+        Hdf5File::open_with_budget(MemCursor::from_bytes(self.data.clone()), self.budget)
+            .map_err(from_consus)
     }
 }
 

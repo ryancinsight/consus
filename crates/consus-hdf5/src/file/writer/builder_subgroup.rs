@@ -2,7 +2,7 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, encode_attribute, encode_dataspace, encode_datatype,
+    DatasetCreationProps, WriteState, encode_attribute_in, encode_dataspace_in, encode_datatype,
     encode_group_info, encode_hard_link, encode_layout, encode_link_info, write_contiguous_data,
     write_object_header_v2,
 };
@@ -63,8 +63,9 @@ impl<'a> SubGroupBuilder<'a> {
         let data_addr = write_contiguous_data(&mut *self.sink, &mut *self.state, raw_data)?;
 
         let dt_bytes = encode_datatype(dt)?;
-        let ds_bytes = encode_dataspace(shape)?;
-        let layout_bytes = encode_layout(data_addr, dcpl, &self.state.ctx)?;
+        let ctx = self.state.ctx;
+        let ds_bytes = encode_dataspace_in(shape, &ctx)?;
+        let layout_bytes = encode_layout(data_addr, dcpl, &ctx)?;
 
         let mut msgs: Vec<(u16, Vec<u8>)> = vec![
             (message_types::DATATYPE, dt_bytes),
@@ -75,7 +76,7 @@ impl<'a> SubGroupBuilder<'a> {
         for (attr_name, attr_dt, attr_shape, attr_data) in attributes {
             msgs.push((
                 message_types::ATTRIBUTE,
-                encode_attribute(attr_name, attr_dt, attr_shape, attr_data)?,
+                encode_attribute_in(attr_name, attr_dt, attr_shape, attr_data, &ctx)?,
             ));
         }
 
@@ -129,7 +130,7 @@ impl<'a> SubGroupBuilder<'a> {
         for (attr_name, attr_dt, attr_shape, attr_data) in group_attrs {
             msgs.push((
                 message_types::ATTRIBUTE,
-                encode_attribute(attr_name, attr_dt, attr_shape, attr_data)?,
+                encode_attribute_in(attr_name, attr_dt, attr_shape, attr_data, &ctx)?,
             ));
         }
 

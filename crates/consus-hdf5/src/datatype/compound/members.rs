@@ -1,7 +1,7 @@
 //! Compound datatype member parsing across layout versions.
 
 use super::{names::parse_member_name, parse_datatype_inner, read_uint_le};
-use alloc::{format, vec::Vec};
+use alloc::{boxed::Box, format, vec::Vec};
 use consus_core::{CompoundField, Datatype, Error, ParseBudget, Result};
 
 /// Smallest number of property bytes one compound member can occupy: a name
@@ -28,8 +28,12 @@ const MIN_COMPOUND_MEMBER_BYTES: usize = 10;
 /// |----------------|---------------------------------------------|
 /// | Name           | null-terminated, padded to 8-byte boundary  |
 /// | Byte offset    | 4 bytes (u32 LE)                            |
-/// | Dimensionality | 12 + rank×4 bytes (deprecated, typically 0) |
+/// | Dimensionality | 28 bytes, version 1 only                    |
 /// | Datatype msg   | recursive, variable                         |
+///
+/// Version 1 has no array class. A member with a rank above 0 is an array of the
+/// datatype that follows, and it becomes the same [`Datatype::Array`] as an
+/// array member of a later version.
 ///
 /// **Version 3** (per member):
 ///
@@ -112,30 +116,11 @@ fn parse_compound_member(
         off
     };
 
-    // Dimensionality (version 1/2 only, deprecated) -----------------------
-    //
-    // | Size | Field                                              |
-    // |------|----------------------------------------------------- |
-    // | 1    | Number of dimensions (rank; typically 0 for scalar)|
-    // | 3    | Reserved                                           |
-    // | 4    | Dimension permutation index (deprecated)           |
-    // | 4    | Reserved                                           |
-    // | 4×4  | Dimension sizes — ALWAYS 4 slots × 4 bytes (16 B) |
-    //
-    // HDF5 spec III.4.5: versions 1 and 2 reserve space for exactly 4
-    // dimension size entries (16 bytes) regardless of the actual rank.
-    // The total fixed overhead is 1+3+4+4+16 = 28 bytes.
-    if version < 3 {
-        if pos + 28 > data.len() {
-            return Err(Error::InvalidFormat {
-                message: format!("compound member {member_index} dimensionality section truncated"),
-            });
-        }
-        // Read rank for documentation purposes; it is not used to size the
-        // array because the 4-slot layout is fixed by the spec.
-        let _rank = data[pos];
-        // 1 (rank) + 3 (reserved) + 4 (perm) + 4 (reserved) + 4×4 (dim_sizes) = 28
-        pos += 28;
+    let mut dims = Vec::new();
+    if version == 1 {
+        let (fields, consumed) = parse_member_dimensions(data, pos, member_index)?;
+        dims = fields;
+        pos += consumed;
     }
 
     // -- Member datatype (recursive) -----------------------------------------
@@ -144,8 +129,14 @@ fn parse_compound_member(
             message: format!("compound member {member_index} datatype missing"),
         });
     }
-    let (datatype, dt_consumed) = parse_datatype_inner(&data[pos..], budget, depth)?;
+    let (mut datatype, dt_consumed) = parse_datatype_inner(&data[pos..], budget, depth)?;
     pos += dt_consumed;
+    if !dims.is_empty() {
+        datatype = Datatype::Array {
+            base: Box::new(datatype),
+            dims,
+        };
+    }
 
     Ok((
         CompoundField {
@@ -155,6 +146,45 @@ fn parse_compound_member(
         },
         pos,
     ))
+}
+
+/// Read the dimensions of a version 1 compound member at `pos`. Returns them and
+/// the bytes of the field.
+///
+/// | Size | Field                                              |
+/// |------|----------------------------------------------------|
+/// | 1    | Number of dimensions (rank; 0 for a scalar)        |
+/// | 3    | Reserved                                           |
+/// | 4    | Dimension permutation index (never used)           |
+/// | 4    | Reserved                                           |
+/// | 4×4  | Dimension sizes, with room for 4 whatever the rank |
+///
+/// `H5O__dtype_decode_helper` of libhdf5 skips this field only for version 1.
+/// Version 2 added the array class and dropped it.
+fn parse_member_dimensions(
+    data: &[u8],
+    pos: usize,
+    member_index: usize,
+) -> Result<(Vec<usize>, usize)> {
+    const LENGTH: usize = 28;
+    const SIZES: usize = 12;
+
+    let field = data
+        .get(pos..pos + LENGTH)
+        .ok_or_else(|| Error::InvalidFormat {
+            message: format!("compound member {member_index} dimensionality section truncated"),
+        })?;
+    let rank = usize::from(field[0]);
+    let sizes = field[SIZES..]
+        .get(..4 * rank)
+        .ok_or_else(|| Error::InvalidFormat {
+            message: format!("compound member {member_index} with {rank} dimensions, above 4"),
+        })?;
+    let dims = sizes
+        .chunks_exact(4)
+        .map(|size| read_uint_le(size, 4) as usize)
+        .collect();
+    Ok((dims, LENGTH))
 }
 
 /// Compute the byte count used for member offsets in compound datatype

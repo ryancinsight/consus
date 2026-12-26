@@ -176,6 +176,9 @@ mod tests {
             },
             shape: Shape::scalar(),
             raw_data: value.to_le_bytes().to_vec(),
+            omitted: None,
+            strings: None,
+            undecoded: Vec::new(),
             name_encoding: 0,
             creation_order: None,
         }
@@ -193,6 +196,9 @@ mod tests {
             },
             shape: Shape::scalar(),
             raw_data: value.to_le_bytes().to_vec(),
+            omitted: None,
+            strings: None,
+            undecoded: Vec::new(),
             name_encoding: 0,
             creation_order: None,
         }

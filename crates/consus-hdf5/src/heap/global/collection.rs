@@ -1,5 +1,7 @@
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec, vec::Vec};
+#[cfg(feature = "alloc")]
+use core::ops::Range;
 
 use consus_core::{Error, Result};
 use consus_io::ReadAt;
@@ -19,6 +21,16 @@ pub struct GlobalHeapObject {
     /// Object data.
     #[cfg(feature = "alloc")]
     pub data: Vec<u8>,
+}
+
+/// Bytes of the header of a collection, and of an object in it.
+///
+/// Both are 8 bytes and a length, and libhdf5 aligns what follows to 8 bytes
+/// (`H5HG_SIZEOF_HDR` and `H5HG_SIZEOF_OBJHDR`). The padding is only there with
+/// lengths of 2 or 4 bytes.
+#[cfg(feature = "alloc")]
+const fn padded_header(ctx: &ParseContext) -> usize {
+    (8 + ctx.length_bytes()).next_multiple_of(8)
 }
 
 /// A parsed global heap collection.
@@ -51,114 +63,18 @@ impl GlobalHeapCollection {
     /// - [`Error::InvalidFormat`] if the version is not 1.
     /// - [`Error::InvalidFormat`] if the collection is truncated.
     pub fn parse<R: ReadAt>(source: &R, address: u64, ctx: &ParseContext) -> Result<Self> {
-        let l = ctx.length_bytes();
-        // Header: signature(4) + version(1) + reserved(3) + collection_size(L)
-        let header_size = 8 + l;
-        let mut header_buf = vec![0u8; header_size];
-        source.read_at(address, &mut header_buf)?;
-
-        // Validate signature
-        if header_buf[0..4] != GLOBAL_HEAP_SIGNATURE {
-            return Err(Error::InvalidFormat {
-                message: String::from("invalid global heap collection signature"),
-            });
-        }
-
-        // Validate version
-        let version = header_buf[4];
-        if version != 1 {
-            return Err(Error::InvalidFormat {
-                message: alloc::format!("unsupported global heap version: {version}, expected 1"),
-            });
-        }
-
-        let collection_size = ctx.read_length(&header_buf[8..]);
-        let collection_size_usize = ctx
-            .budget
-            .checked_bytes(collection_size, "global heap collection size")?;
-
-        // Read the entire collection body
-        let body_size = collection_size_usize
-            .checked_sub(header_size)
-            .ok_or_else(|| Error::InvalidFormat {
-                message: alloc::format!(
-                    "global heap collection size {} is smaller than its {}-byte header",
-                    collection_size,
-                    header_size
-                ),
-            })?;
-        if body_size == 0 {
-            return Ok(Self {
-                collection_size,
-                objects: Vec::new(),
-            });
-        }
-
-        let mut body = ctx.budget.zeroed(
-            u64::try_from(body_size).map_err(|_| Error::Overflow)?,
-            "global heap collection body",
-        )?;
-        let body_address = address
-            .checked_add(u64::try_from(header_size).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        source.read_at(body_address, &mut body)?;
-
-        // Parse objects
+        let mut body = Vec::new();
+        let collection_size = read_header(source, address, ctx)?;
+        let size = read_body(source, address, collection_size, ctx, &mut body)?;
+        let body = &body[..size];
         let mut objects = Vec::new();
-        let mut cursor = 0usize;
-
-        // Object header: index(2) + ref_count(2) + reserved(4) + size(L) = 8 + L bytes
-        let obj_header_size = 8 + l;
-
-        while cursor
-            .checked_add(obj_header_size)
-            .is_some_and(|end| end <= body.len())
-        {
-            let index = u16::from_le_bytes([body[cursor], body[cursor + 1]]);
-
-            // Index 0 marks end of objects (free-space marker)
-            if index == 0 {
-                break;
-            }
-
-            let reference_count =
-                u32::from(u16::from_le_bytes([body[cursor + 2], body[cursor + 3]]));
-            // bytes [cursor+4..cursor+8] are reserved
-
-            let object_size = ctx.budget.checked_bytes(
-                ctx.read_length(&body[cursor + 8..]),
-                "global heap object size",
-            )?;
-            cursor = cursor.checked_add(obj_header_size).ok_or(Error::Overflow)?;
-
-            // Read object data
-            let object_end = cursor.checked_add(object_size).ok_or(Error::Overflow)?;
-            if object_end > body.len() {
-                return Err(Error::InvalidFormat {
-                    message: alloc::format!(
-                        "global heap object {} truncated: need {} bytes at offset {}, have {}",
-                        index,
-                        object_size,
-                        cursor,
-                        body.len()
-                    ),
-                });
-            }
-
-            let data = Vec::from(&body[cursor..object_end]);
+        for_each_object(body, ctx, |index, reference_count, data| {
             objects.push(GlobalHeapObject {
                 index,
-                reference_count,
-                data,
+                reference_count: u32::from(reference_count),
+                data: Vec::from(&body[data]),
             });
-
-            // Advance past object data, padded to 8-byte boundary
-            let padded_size = object_size.checked_add(7).ok_or(Error::Overflow)? & !7;
-            cursor = object_end
-                .checked_add(padded_size - object_size)
-                .ok_or(Error::Overflow)?;
-        }
-
+        })?;
         Ok(Self {
             collection_size,
             objects,
@@ -177,5 +93,207 @@ impl GlobalHeapCollection {
     /// Returns `None` if no object with the given index exists.
     pub fn get_data(&self, index: u16) -> Option<&[u8]> {
         self.get(index).map(|o| o.data.as_slice())
+    }
+}
+
+/// Read the size of the collection at `address`.
+#[cfg(feature = "alloc")]
+fn read_header<R: ReadAt>(source: &R, address: u64, ctx: &ParseContext) -> Result<u64> {
+    // Header: signature(4) + version(1) + reserved(3) + collection_size(L),
+    // padded like the objects.
+    let mut header_buf = vec![0u8; padded_header(ctx)];
+    source.read_at(address, &mut header_buf)?;
+
+    if header_buf[0..4] != GLOBAL_HEAP_SIGNATURE {
+        return Err(Error::InvalidFormat {
+            message: String::from("invalid global heap collection signature"),
+        });
+    }
+    let version = header_buf[4];
+    if version != 1 {
+        return Err(Error::InvalidFormat {
+            message: alloc::format!("unsupported global heap version: {version}, expected 1"),
+        });
+    }
+    Ok(ctx.read_length(&header_buf[8..]))
+}
+
+/// Read what follows the header of a collection to the start of `buffer`, and
+/// return how many bytes these are.
+///
+/// The buffer grows to the largest collection that was read into it.
+#[cfg(feature = "alloc")]
+fn read_body<R: ReadAt>(
+    source: &R,
+    address: u64,
+    collection_size: u64,
+    ctx: &ParseContext,
+    buffer: &mut Vec<u8>,
+) -> Result<usize> {
+    let header_size = padded_header(ctx);
+    let body_size = ctx
+        .budget
+        .checked_bytes(collection_size, "global heap collection size")?
+        .checked_sub(header_size)
+        .ok_or_else(|| Error::InvalidFormat {
+            message: alloc::format!(
+                "global heap collection size {collection_size} is smaller than its \
+                 {header_size}-byte header"
+            ),
+        })?;
+    if buffer.len() < body_size {
+        // At least twice the size, so that many growing collections do not zero
+        // the buffer each time.
+        let size = body_size.max(
+            buffer
+                .len()
+                .saturating_mul(2)
+                .min(ctx.budget.max_alloc_bytes),
+        );
+        *buffer = ctx
+            .budget
+            .zeroed(size as u64, "global heap collection body")?;
+    }
+    if body_size > 0 {
+        let body_address = address
+            .checked_add(header_size as u64)
+            .ok_or(Error::Overflow)?;
+        source.read_at(body_address, &mut buffer[..body_size])?;
+    }
+    Ok(body_size)
+}
+
+/// Call `visit` with the index, the reference count, and the place in `body` of
+/// each object, up to the free space.
+#[cfg(feature = "alloc")]
+fn for_each_object(
+    body: &[u8],
+    ctx: &ParseContext,
+    mut visit: impl FnMut(u16, u16, Range<usize>),
+) -> Result<()> {
+    // Object header: index(2) + ref_count(2) + reserved(4) + size(L), padded.
+    let header_size = padded_header(ctx);
+    let mut cursor = 0usize;
+    while let Some(header) = body.get(cursor..).and_then(|rest| rest.get(..header_size)) {
+        let index = u16::from_le_bytes([header[0], header[1]]);
+        // Index 0 marks end of objects (free-space marker)
+        if index == 0 {
+            break;
+        }
+        let reference_count = u16::from_le_bytes([header[2], header[3]]);
+        let size = ctx
+            .budget
+            .checked_bytes(ctx.read_length(&header[8..]), "global heap object size")?;
+        let start = cursor + header_size;
+        let end = start
+            .checked_add(size)
+            .filter(|&end| end <= body.len())
+            .ok_or_else(|| Error::InvalidFormat {
+                message: alloc::format!(
+                    "global heap object {index} truncated: need {size} bytes at offset {start}, \
+                     have {}",
+                    body.len()
+                ),
+            })?;
+        visit(index, reference_count, start..end);
+        // Data is padded to 8 bytes.
+        cursor = start
+            .checked_add(size.checked_next_multiple_of(8).ok_or(Error::Overflow)?)
+            .ok_or(Error::Overflow)?;
+    }
+    Ok(())
+}
+
+/// Reads collections one after another, and finds objects in the last one.
+///
+/// Both take constant time for each object and for each search. The buffers are
+/// kept between collections.
+#[cfg(feature = "alloc")]
+pub(super) struct Collections<'a, R> {
+    source: &'a R,
+    ctx: &'a ParseContext,
+    body: Vec<u8>,
+    /// By index. An entry may be from an earlier collection, so that reading one
+    /// does not take time for the highest index of all.
+    objects: Vec<Place>,
+    /// Number of the last collection, from 1.
+    current: usize,
+    /// End in the file of what was read.
+    end: u64,
+}
+
+/// Where an object is.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Default)]
+struct Place {
+    /// Number of the collection, or 0.
+    collection: usize,
+    data: Range<usize>,
+    /// Whether the object was asked for.
+    used: bool,
+}
+
+/// An object in the last collection.
+#[cfg(feature = "alloc")]
+pub(super) struct Found<'a> {
+    pub(super) data: &'a [u8],
+    /// Whether this is not the first time.
+    pub(super) again: bool,
+}
+
+#[cfg(feature = "alloc")]
+impl<'a, R: ReadAt> Collections<'a, R> {
+    pub(super) const fn new(source: &'a R, ctx: &'a ParseContext) -> Self {
+        Self {
+            source,
+            ctx,
+            body: Vec::new(),
+            objects: Vec::new(),
+            current: 0,
+            end: 0,
+        }
+    }
+
+    /// Read the collection at `address`, which is higher than for the last call.
+    ///
+    /// Returns how many of its bytes no collection before it has. All of them, if
+    /// the file is valid. A collection with a damaged size may cover those after
+    /// it, and they are read all the same.
+    pub(super) fn read(&mut self, address: u64) -> Result<u64> {
+        self.current += 1;
+        let size = read_header(self.source, address, self.ctx)?;
+        let body = read_body(self.source, address, size, self.ctx, &mut self.body)?;
+        let end = address.saturating_add(size);
+        let new = end.saturating_sub(self.end.max(address));
+        self.end = self.end.max(end);
+        let (objects, current) = (&mut self.objects, self.current);
+        for_each_object(&self.body[..body], self.ctx, |index, _, data| {
+            let index = usize::from(index);
+            if objects.len() <= index {
+                objects.resize(index + 1, Place::default());
+            }
+            // The first object with an index counts, as in `GlobalHeapCollection::get`.
+            if objects[index].collection != current {
+                objects[index] = Place {
+                    collection: current,
+                    data,
+                    used: false,
+                };
+            }
+        })?;
+        Ok(new)
+    }
+
+    /// The object with this index in the last collection.
+    pub(super) fn find(&mut self, index: u16) -> Option<Found<'_>> {
+        let place = self
+            .objects
+            .get_mut(usize::from(index))
+            .filter(|place| place.collection == self.current)?;
+        let again = core::mem::replace(&mut place.used, true);
+        Some(Found {
+            data: &self.body[place.data.clone()],
+            again,
+        })
     }
 }

@@ -14,6 +14,7 @@ use super::{ChunkRecord, Content, IndexWalk};
 use crate::{
     address::ParseContext,
     btree::v1::{BTreeV1Header, BTreeV1Type},
+    constants::UNDEFINED_ADDRESS,
     file::checked_v1_chunk_btree_data_size,
 };
 use byteorder::{ByteOrder, LittleEndian};
@@ -58,7 +59,7 @@ impl IndexWalk<'_> {
             let length = header_length(self.ctx);
             for entry in entries.rev() {
                 let child = self.ctx.read_offset(&entry[key..]);
-                if !self.ctx.is_undefined(child) {
+                if child != UNDEFINED_ADDRESS {
                     let level = Some(below);
                     self.visit(child, length, Content::TreeV1Node { level })?;
                 }
