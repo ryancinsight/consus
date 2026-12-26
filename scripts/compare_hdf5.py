@@ -428,8 +428,9 @@ def test_h5py_latin1_text_takes_linear_time() -> None:
         file = moved.ljust(end, b"\0") + header + objects + bytes(16)
         hf = consus.Hdf5File.open_path(file)
         times = []
-        # Not `process_time`, which only ticks every 16 ms on Windows.
-        for _ in range(5):
+        # Not `process_time`, which only ticks every 16 ms on Windows. A busy
+        # machine can slow a few reads in a row, but not all of these.
+        for _ in range(30):
             before = time.perf_counter()
             found = hf.attributes_at("g")
             times.append(time.perf_counter() - before)
@@ -440,7 +441,7 @@ def test_h5py_latin1_text_takes_linear_time() -> None:
     latin1_text, latin1_time = attributes(b"\xe9")
     assert ascii_text == dict.fromkeys(names, b"x")
     assert latin1_text == dict.fromkeys(names, b"\xe9")
-    # Reading the collection again for each attribute takes 100 times as long.
+    # Reading the collection again for each attribute takes 800 times as long.
     detail = f"{latin1_time * 1e3:.1f} ms, {ascii_time * 1e3:.1f} ms for ASCII"
     assert latin1_time < 10 * ascii_time, detail
     check("text that is not UTF-8 takes no more time than other text", True, detail)
