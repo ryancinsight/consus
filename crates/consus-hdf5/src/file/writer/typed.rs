@@ -201,6 +201,8 @@ impl<'a, T: NumericElement> ArraySpec<'a, T> {
                 ),
             });
         }
+        // Reject before encoding the values or collecting attributes.
+        self.dcpl.validate_filter_layout()?;
         let mut dims = Vec::from(self.dims);
         if self.layout == Layout::ColumnMajor {
             dims.reverse();

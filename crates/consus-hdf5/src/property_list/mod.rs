@@ -133,8 +133,8 @@ pub struct DatasetCreationProps {
     pub chunk_dims: Option<Vec<usize>>,
     /// Compression configuration applied to chunked data.
     ///
-    /// Ignored for non-chunked layouts. The compression codec is
-    /// inserted into the filter pipeline during dataset creation.
+    /// Any codec other than [`Compression::None`] requires [`DatasetLayout::Chunked`]
+    /// and explicit chunk dimensions. The writer never guesses a chunk shape.
     pub compression: Compression,
     /// Fill value as raw bytes in the dataset's native byte order.
     ///
@@ -145,7 +145,7 @@ pub struct DatasetCreationProps {
     pub fill_time: FillTime,
     /// Policy controlling when storage space is allocated.
     pub alloc_time: AllocationTime,
-    /// Additional HDF5 filter IDs to apply in the pipeline.
+    /// Additional HDF5 filter IDs. A nonempty list requires [`DatasetLayout::Chunked`].
     ///
     /// Standard filter IDs:
     /// - 1: Deflate
@@ -168,6 +168,29 @@ pub struct DatasetCreationProps {
     ///
     /// Defaults to `None`, which selects version 3 for compatibility.
     pub layout_version: Option<u8>,
+}
+
+#[cfg(feature = "alloc")]
+impl DatasetCreationProps {
+    /// Check that the requested filters can run on this storage layout.
+    /// Chunk dimensions and codec availability are separate checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`consus_core::Error::UnsupportedFeature`] for any filter on
+    /// non-chunked storage, even if chunk dimensions were supplied.
+    pub fn validate_filter_layout(&self) -> consus_core::Result<()> {
+        if self.layout != DatasetLayout::Chunked
+            && (!matches!(self.compression, Compression::None) || !self.filters.is_empty())
+        {
+            return Err(consus_core::Error::UnsupportedFeature {
+                feature:
+                    "compression and filters require a chunked layout and explicit chunk dimensions"
+                        .into(),
+            });
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "alloc")]

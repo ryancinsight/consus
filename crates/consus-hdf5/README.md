@@ -23,6 +23,11 @@ not that of the HDF5 plugin
 a filter, a dataset that uses it is `UnsupportedFeature`. Without `std`, `alloc`
 has the readers and writers.
 
+Compression and other filters require `DatasetLayout::Chunked` and explicit
+`chunk_dims`. The default layout is contiguous, even if you supply dimensions.
+The writer rejects filters on that layout before writing the dataset. Choose
+`layout_version: Some(4)` for more than 64 chunks in a fixed-size dataset.
+
 ## Arrays of numbers
 
 ```rust

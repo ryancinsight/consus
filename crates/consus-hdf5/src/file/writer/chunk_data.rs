@@ -2,8 +2,8 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, WrittenIndex, check_data_length, dataset_filter_ids,
-    fixed_array_length, write_chunk_btree_v1, write_chunk_btree_v2, write_chunk_farray,
+    DatasetCreationProps, WriteState, WrittenIndex, check_data_length, fixed_array_length,
+    write_chunk_btree_v1, write_chunk_btree_v2, write_chunk_farray,
 };
 #[cfg(feature = "alloc")]
 use crate::dataset::{
@@ -28,6 +28,7 @@ pub(crate) fn write_chunked_data<W: WriteAt>(
     shape: &Shape,
     raw_data: &[u8],
     props: &DatasetCreationProps,
+    filter_ids: &[u16],
 ) -> Result<u64> {
     let chunk_dims = props
         .chunk_dims
@@ -70,7 +71,7 @@ pub(crate) fn write_chunked_data<W: WriteAt>(
         });
     }
     let registry = consus_compression::DefaultCodecRegistry::new();
-    let filters = FilterChain::from_ids(&dataset_filter_ids(props), element_size, &registry)?;
+    let filters = FilterChain::from_ids(filter_ids, element_size, &registry)?;
     let has_filters = !filters.is_empty();
     let format = RecordFormat::v4(&state.ctx, has_filters, grid.bytes);
 

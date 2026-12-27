@@ -343,7 +343,9 @@ impl PyFileBuilder {
     /// chunk_dims : list[int] | None, optional
     ///     Chunk dimensions (required when ``layout="chunked"``).
     /// compression : str, optional
-    ///     Compression codec: ``"none"`` (default), ``"gzip"``, ``"lzf"``.
+    ///     Use ``"none"`` (default) or ``"gzip"`` (alias ``"deflate"``).
+    ///     Compression requires ``layout="chunked"`` and explicit ``chunk_dims``.
+    ///     A non-chunked layout with compression raises ``ValueError``.
     /// layout_version : int | None, optional
     ///     Layout message version (3 or 4). ``None`` selects version 3.
     #[pyo3(signature = (name, dtype, shape, data, layout="contiguous", chunk_dims=None, compression="none", layout_version=None))]
@@ -385,6 +387,8 @@ impl PyFileBuilder {
         let builder = guard
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("FileBuilder already consumed by finish()"))?;
+        dcpl.validate_filter_layout()
+            .map_err(|err| PyValueError::new_err(err.to_string()))?;
         py.detach(|| builder.add_dataset(name, &dt, &sh, data, &dcpl))
             .map_err(from_consus)?;
         Ok(())
