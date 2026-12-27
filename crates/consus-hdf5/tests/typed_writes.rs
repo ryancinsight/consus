@@ -5,8 +5,8 @@
 //! `roundtrip_consus_to_h5py.rs` reads the same file with h5py.
 
 use consus_core::{
-    AttributeValue, Compression, Datatype, Error, Layout, NumericElement, Shape, StringEncoding,
-    test_support::assert_rejects,
+    AttributeValue, Compression, Datatype, Error, Extent, Layout, NumericElement, Shape,
+    StringEncoding, test_support::assert_rejects,
 };
 use consus_hdf5::attribute::Hdf5Attribute;
 use consus_hdf5::dataset::StorageLayout;
@@ -188,6 +188,18 @@ fn an_array_that_does_not_fit_its_dimensions_or_layout_is_refused() {
             );
         }
     }
+    // The index of extendible chunks has one node here, for 65,535 of them.
+    let extendible = Shape::new(&[Extent::Unlimited { current: 70_000 }]);
+    let chunks = DatasetCreationProps {
+        layout: DatasetLayout::Chunked,
+        chunk_dims: Some(vec![1]),
+        layout_version: Some(4),
+        ..DatasetCreationProps::default()
+    };
+    assert_rejects(
+        &builder.add_dataset("a", &u8::DATATYPE, &extendible, &vec![0; 70_000], &chunks),
+        "unsupported feature: multi-level v2 chunk B-tree writes",
+    );
     // Nothing of the refused datasets is in the file.
     let image = builder.finish().expect("image");
     let empty = Hdf5FileBuilder::new(FileCreationProps::default())

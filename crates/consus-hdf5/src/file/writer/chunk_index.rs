@@ -188,10 +188,8 @@ pub(crate) fn write_chunk_btree_v2<W: WriteAt>(
     let s = state.ctx.offset_bytes();
     let l = state.ctx.length_bytes();
     let record_type: u8 = if has_filters { 11 } else { 10 };
-    // The number of records in a node is a 16-bit field.
-    let count = u16::try_from(chunks.len()).map_err(|_| Error::UnsupportedFeature {
-        feature: "multi-level v2 chunk B-tree writes".into(),
-    })?;
+    // The caller has checked the count.
+    let count = u16::try_from(chunks.len()).map_err(|_| Error::Overflow)?;
     let record_size = format.length() + 8 * grid.shape().len();
 
     // Leaf node: signature(4) + version(1) + type(1) + records + checksum(4).

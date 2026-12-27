@@ -171,11 +171,12 @@ impl<'r> FilterChain<'r> {
             .fold(decoded_size, |size, (_, stage)| match stage {
                 Stage::Shuffle(_) => size,
                 Stage::Fletcher32 => size.saturating_add(FLETCHER32_BYTES),
-                // A codec makes data that it cannot compress a little longer:
-                // by 1 in 255 bytes for LZ4 and less for the others, and a
-                // header. An eighth and a page are more than that.
+                // A codec makes data that it cannot compress longer: szip by a
+                // byte for each block, which is at most the size of the data,
+                // and the others by less than a hundredth. A header is smaller
+                // than a page.
                 Stage::Codec(_) | Stage::Unavailable(_) => {
-                    size.saturating_add(size / 8).saturating_add(4096)
+                    size.saturating_mul(2).saturating_add(4096)
                 }
             })
     }
@@ -371,6 +372,26 @@ mod tests {
         assert!(buffers.data.len() > 100, "the filters make it longer");
         chain.decode(0, 100, &mut buffers).expect("decode");
         assert_eq!(buffers.data, noise);
+    }
+
+    /// szip has the most to add: a byte for each block, and another bit for each
+    /// sample of 255. This crate does not have it as a feature, but another crate
+    /// in a build can enable it, as the checks of the workspace do.
+    #[cfg(feature = "deflate")]
+    #[test]
+    fn a_chunk_that_szip_makes_longer_is_read() {
+        let registry = DefaultCodecRegistry::new();
+        if registry.get(&CodecId::FilterId(4)).is_err() {
+            return;
+        }
+        let worst = vec![255; 1 << 17];
+        let chain = FilterChain::from_ids(&[4, 1], 1, &registry).expect("resolve");
+        let mut buffers = ChunkBuffers::holding(worst.clone());
+        assert_eq!(chain.encode(CompressionLevel(1), &mut buffers), 0);
+        chain
+            .decode(0, worst.len(), &mut buffers)
+            .expect("what the chain wrote");
+        assert_eq!(buffers.data, worst);
     }
 
     #[test]

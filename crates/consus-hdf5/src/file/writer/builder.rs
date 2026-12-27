@@ -69,7 +69,7 @@ impl Hdf5FileBuilder {
     ///
     /// ## Errors
     ///
-    /// Nothing is written for a dataset that is refused.
+    /// Nothing is written for a dataset that is refused for one of these.
     ///
     /// - [`Error::InvalidFormat`](consus_core::Error::InvalidFormat) or [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) if the
     ///   datatype is not encodable, or the properties do not go with the layout.

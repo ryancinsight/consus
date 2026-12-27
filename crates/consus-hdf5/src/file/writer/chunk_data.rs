@@ -63,6 +63,12 @@ pub(crate) fn write_chunked_data<W: WriteAt>(
             feature: "multi-level v1 chunk B-tree writes".into(),
         });
     }
+    // The number of records in a node is a 16-bit field.
+    if index == WrittenIndex::BTreeV2 && count > usize::from(u16::MAX) {
+        return Err(Error::UnsupportedFeature {
+            feature: "multi-level v2 chunk B-tree writes".into(),
+        });
+    }
     let registry = consus_compression::DefaultCodecRegistry::new();
     let filters = FilterChain::from_ids(&dataset_filter_ids(props), element_size, &registry)?;
     let has_filters = !filters.is_empty();

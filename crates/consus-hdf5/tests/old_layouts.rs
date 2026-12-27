@@ -5,7 +5,7 @@
 //! `data/generate_old_layout_fixtures.py` made the file and checked that libhdf5
 //! reads these values from it. The groups `v1` and `v2` have the same datasets.
 
-use consus_core::{Datatype, NumericElement};
+use consus_core::{Datatype, NumericElement, test_support::assert_rejects};
 use consus_hdf5::dataset::StorageLayout;
 use consus_hdf5::file::Hdf5File;
 use consus_io::SliceReader;
@@ -70,4 +70,54 @@ fn chunks_are_in_a_version_1_tree() {
 #[test]
 fn compact_data_is_in_the_message() {
     check("compact", StorageLayout::Compact, &[3], &[-3, 0, 70_000]);
+}
+
+/// The data of a compact dataset, with another size than the shape needs. The
+/// header of the file is of version 1, which has no checksum.
+#[test]
+fn compact_data_of_another_size_than_the_shape() {
+    // The fields after the version: one dimension and the class, 5 reserved bytes,
+    // the dimensions 3 and 4, and the size of 12 bytes before the data.
+    let sizes = [3_u32, 4, 12].map(u32::to_le_bytes).concat();
+    let message = [
+        &[1, 2, 0, 0, 0, 0, 0, 0][..],
+        &sizes,
+        &(-3_i32).to_le_bytes(),
+    ]
+    .concat();
+    let at = |bytes: &[u8]| {
+        let found: Vec<_> = FILE
+            .windows(bytes.len())
+            .enumerate()
+            .filter_map(|(at, window)| (window == bytes).then_some(at))
+            .collect();
+        let [at] = found[..] else {
+            panic!("one message, not {}", found.len());
+        };
+        at
+    };
+    let size = at(&message) + 16;
+
+    let mut short = FILE.to_vec();
+    short[size] = 8;
+    let file = Hdf5File::open(SliceReader::new(&short)).expect("open");
+    assert_rejects(
+        &file.read_array::<i32>("v1/compact").map(drop),
+        "invalid format: compact dataset of 12 bytes has 8 in its object header",
+    );
+
+    // Data past the last element is not part of the dataset. The dataspace message
+    // comes first in the header: version, rank, whether there are maximum
+    // dimensions, five reserved bytes, and the dimensions.
+    let dataspace = [&[1, 1, 1, 0, 0, 0, 0, 0][..], &3_u64.to_le_bytes()].concat();
+    let before = &FILE[..size];
+    let shape = before
+        .windows(dataspace.len())
+        .rposition(|window| window == dataspace)
+        .expect("dataspace message");
+    let mut long = FILE.to_vec();
+    long[shape + 8] = 2;
+    let file = Hdf5File::open(SliceReader::new(&long)).expect("open");
+    let array = file.read_array::<i32>("v1/compact").expect("two elements");
+    assert_eq!(array.values(), [-3, 0]);
 }
