@@ -696,3 +696,41 @@ fn write_nested_two_level_sub_group_roundtrip() {
         "'data' DIMENSION_LIST must resolve to ['n']"
     );
 }
+
+/// A record dimension before the first record: the scale, and a variable over it,
+/// have no elements.
+#[test]
+fn a_dimension_without_records_is_written() {
+    let mut root = NetcdfGroup::new(String::from("/"));
+    root.dimensions
+        .push(NetcdfDimension::unlimited(String::from("time"), 0));
+    root.dimensions
+        .push(NetcdfDimension::new(String::from("x"), 3));
+    root.variables.push(
+        NetcdfVariable::new(
+            String::from("temperature"),
+            f32_dt(),
+            vec![String::from("time"), String::from("x")],
+        )
+        .with_shape(Shape::fixed(&[0, 3])),
+    );
+    let bytes = NetcdfWriter::new()
+        .write_model(&NetcdfModel { root })
+        .expect("model without records");
+
+    let file = Hdf5File::open(SliceReader::new(&bytes)).expect("open");
+    let time = file.read_array::<u32>("time").expect("time");
+    assert_eq!(time.shape().current_dims().as_slice(), [0]);
+    assert_eq!(time.values(), [] as [u32; 0]);
+    let temperature = file.read_array::<f32>("temperature").expect("temperature");
+    assert_eq!(temperature.shape().current_dims().as_slice(), [0, 3]);
+
+    let root = file.root_group();
+    let group = extract_group(&file, root.path, root.object_header_address).expect("group");
+    let sizes: Vec<_> = group
+        .dimensions
+        .iter()
+        .map(|dimension| (dimension.name.as_str(), dimension.size))
+        .collect();
+    assert_eq!(sizes, [("time", 0), ("x", 3)]);
+}
