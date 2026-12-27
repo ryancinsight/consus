@@ -45,6 +45,13 @@
   infinity or minus infinity if that is the fill value. They read as zero.
 - [patch] `consus_zarr::shard::extract_sharding_config` returns `None` for a list of
   codecs with an entry that is not a codec, where it left the entry out.
+- [patch] `consus-zarr` reads numbers in metadata exactly, with `float_roundtrip` of
+  `serde_json`. Some floats came out as the one next to them, among them the default
+  fill value of netCDF, 9.969209968386869e36, which a comparison for missing values
+  then did not find.
+- [patch] `consus_zarr::write_zarr_json` returns an error for a fill value that is not a
+  number for a float, which it wrote as text or as `null`, and writes the names of
+  Zarr v3 for NaN and the infinities.
 
 ## [consus-zarr 0.7.0]
 

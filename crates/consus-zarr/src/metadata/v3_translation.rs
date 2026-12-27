@@ -210,13 +210,34 @@ fn fill_value(value: &FillValue, dtype: &str) -> Result<FillValue, String> {
         ("uint16", _) => within(0, u16::MAX.into()),
         ("uint32", _) => within(0, u32::MAX.into()),
         ("uint64", _) => within(0, u64::MAX),
-        // Text can be the bits of a number, as in `"0x7fc00001"`.
-        ("float16" | "float32" | "float64", FillValue::Float(_) | FillValue::String(_)) => {
-            Some(value.clone())
+        ("float16" | "float32" | "float64", FillValue::Float(text)) => {
+            text.parse::<f64>().ok().map(|number| {
+                FillValue::Float(match number {
+                    f64::INFINITY => "Infinity".to_owned(),
+                    f64::NEG_INFINITY => "-Infinity".to_owned(),
+                    number if number.is_nan() => "NaN".to_owned(),
+                    _ => text.clone(),
+                })
+            })
+        }
+        ("float16" | "float32" | "float64", FillValue::String(text)) => {
+            is_float_bits(text, dtype).then(|| value.clone())
         }
         ("float16" | "float32" | "float64", _) => whole.and_then(number),
         ("complex64" | "complex128", _) => None,
         _ => Some(value.clone()),
     };
     translated.ok_or_else(|| format!("the data type {dtype} cannot have the fill value {value:?}"))
+}
+
+/// Whether `text` is the bits of a number of the type `dtype`, as `"0x7fc00001"` is for
+/// `float32`.
+fn is_float_bits(text: &str, dtype: &str) -> bool {
+    let digits = match dtype {
+        "float16" => 4,
+        "float32" => 8,
+        _ => 16,
+    };
+    text.strip_prefix("0x")
+        .is_some_and(|bits| bits.len() == digits && bits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
