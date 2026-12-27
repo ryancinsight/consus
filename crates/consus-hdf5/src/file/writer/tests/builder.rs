@@ -557,3 +557,65 @@ fn an_attribute_that_a_message_cannot_hold_is_refused() {
     assert_eq!(attributes.len(), 1);
     assert_eq!(attributes[0].raw_data, vec![7; largest]);
 }
+
+/// A short header after a large write used to double the image's capacity.
+#[test]
+fn contiguous_image_keeps_only_bounded_spare_capacity() {
+    use consus_core::{NumericElement, Shape};
+
+    let data: Vec<u8> = (0..=255).cycle().take((1 << 20) + 3).collect();
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    builder
+        .add_dataset_with_attributes(
+            "values",
+            &u8::DATATYPE,
+            &Shape::fixed(&[data.len()]),
+            &data,
+            &DatasetCreationProps::default(),
+            &[("tag", &u8::DATATYPE, &Shape::fixed(&[1024]), &[7; 1024])],
+        )
+        .unwrap();
+    let image = builder.finish().unwrap();
+    assert!(image.capacity() - image.len() < 4096);
+    let file = Hdf5File::open(consus_io::MemCursor::from_bytes(image)).unwrap();
+    assert_eq!(file.read_array::<u8>("values").unwrap().values(), data);
+    let addr = file.open_path("values").unwrap();
+    assert_eq!(file.attributes_at(addr).unwrap()[0].raw_data, [7; 1024]);
+}
+
+#[test]
+fn contiguous_appends_match_positioned_writes_including_padding() {
+    use consus_io::MemCursor;
+
+    let mut actual = MemCursor::new();
+    let mut expected = MemCursor::new();
+    let mut state = WriteState::new(FileCreationProps::default());
+    state.eof = 48;
+    let mut reference = state.clone();
+    for size in [0, 1, 7, 8, 257, 0, 4097, 65_535] {
+        let data = vec![0xa5; size];
+        let address =
+            super::super::dataset::append_contiguous(&mut actual, &mut state, &data, &[]).unwrap();
+        assert_eq!(
+            address,
+            write_contiguous_data(&mut expected, &mut reference, &data).unwrap()
+        );
+        assert_eq!(state.eof, reference.eof);
+        assert_eq!(actual.as_bytes(), expected.as_bytes());
+    }
+}
+
+#[test]
+fn failed_contiguous_reservation_preserves_cursor_and_eof() {
+    use consus_io::MemCursor;
+
+    let mut sink = MemCursor::from_bytes(vec![1, 2, 3]);
+    let mut state = WriteState::new(FileCreationProps::default());
+    // An unrepresentable Vec capacity must fail before touching the allocator.
+    let original = isize::MAX as u64;
+    state.eof = original;
+    let result = super::super::dataset::append_contiguous(&mut sink, &mut state, &[1], &[]);
+    assert!(result.is_err());
+    assert_eq!(sink.as_bytes(), [1, 2, 3]);
+    assert_eq!(state.eof, original);
+}

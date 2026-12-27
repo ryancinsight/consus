@@ -18,7 +18,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 #[cfg(feature = "alloc")]
 use consus_core::{Datatype, Error, Result, Shape};
 #[cfg(feature = "alloc")]
-use consus_io::WriteAt;
+use consus_io::{MemCursor, WriteAt};
 
 // ---------------------------------------------------------------------------
 // Dataset header
@@ -102,8 +102,8 @@ pub fn write_dataset_header<W: WriteAt>(
 /// Each attribute is `(name, datatype, shape, raw_data)`. Returns the address of
 /// the object header.
 #[cfg(feature = "alloc")]
-pub(crate) fn write_dataset<W: WriteAt>(
-    sink: &mut W,
+pub(crate) fn write_dataset(
+    sink: &mut MemCursor,
     state: &mut WriteState,
     datatype: &Datatype,
     shape: &Shape,
@@ -140,7 +140,7 @@ pub(crate) fn write_dataset<W: WriteAt>(
 
     let layout_bytes = match props.layout {
         DatasetLayout::Contiguous => {
-            let data_addr = write_contiguous_data(sink, state, raw_data)?;
+            let data_addr = append_contiguous(sink, state, raw_data, &messages)?;
             encode_contiguous(data_addr, raw_data.len() as u64, &ctx)
         }
         DatasetLayout::Compact => encode_compact(raw_data)?,
@@ -197,6 +197,48 @@ pub(crate) fn check_data_length(shape: &Shape, element_size: usize, raw_data: &[
 // ---------------------------------------------------------------------------
 // Contiguous data write
 // ---------------------------------------------------------------------------
+
+/// Append to the builder's in-memory file. Only the superblock reservation
+/// and alignment gap need zeroes. A positioned write would first zero all
+/// the bytes we are about to copy, then often double capacity for the header.
+#[cfg(feature = "alloc")]
+pub(super) fn append_contiguous(
+    sink: &mut MemCursor,
+    state: &mut WriteState,
+    data: &[u8],
+    messages: &[(u16, Vec<u8>)],
+) -> Result<u64> {
+    if data.is_empty() {
+        return Ok(UNDEFINED_ADDRESS);
+    }
+    // Reserve the encoded messages, plus room for the layout, alignment,
+    // object framing and a typical root link. This is a capacity hint only.
+    let tail = messages
+        .iter()
+        .try_fold(192usize, |size, (_, bytes)| {
+            size.checked_add(4 + bytes.len())
+        })
+        .ok_or(Error::Overflow)?;
+    let eof = usize::try_from(state.eof).map_err(|_| Error::Overflow)?;
+    let additional = eof
+        .checked_sub(sink.byte_len())
+        .and_then(|gap| gap.checked_add(7))
+        .and_then(|n| n.checked_add(data.len()))
+        .and_then(|n| n.checked_add(tail))
+        .ok_or(Error::Overflow)?;
+    let mut bytes = core::mem::take(sink).into_bytes();
+    if bytes.try_reserve(additional).is_err() {
+        *sink = MemCursor::from_bytes(bytes);
+        return Err(Error::CapacityExceeded {
+            message: "cannot reserve contiguous dataset storage".into(),
+        });
+    }
+    let addr = state.allocate_aligned(data.len() as u64);
+    bytes.resize(addr as usize, 0);
+    bytes.extend_from_slice(data);
+    *sink = MemCursor::from_bytes(bytes);
+    Ok(addr)
+}
 
 /// Write raw contiguous data to the file.
 ///
