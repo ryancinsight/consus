@@ -43,7 +43,7 @@ consus-hdmf = { path = "crates/consus-hdmf", version = "0.6.0", default-features
 consus-core = { path = "crates/consus-core", version = "0.5.1", default-features = false }
 consus-hdf5 = { path = "crates/consus-hdf5", version = "0.7.1", default-features = false }
 consus-fits = { path = "crates/consus-fits", version = "0.7.0", default-features = false }
-consus-zarr = { path = "crates/consus-zarr", version = "0.6.1", default-features = false }
+consus-zarr = { path = "crates/consus-zarr", version = "0.7.0", default-features = false }
 consus-netcdf = { path = "crates/consus-netcdf", version = "0.6.0", default-features = false }
 consus-parquet = { path = "crates/consus-parquet", version = "0.5.0", default-features = false }
 consus-arrow = { path = "crates/consus-arrow", version = "0.5.0", default-features = false }
@@ -72,7 +72,7 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 
 # Compression (optional)
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-zrip = { version = "0.8.5", default-features = false, features = ["alloc"] }
+zrip = { version = "0.8.38", default-features = false, features = ["alloc"] }
 lz4_flex = { version = "0.11", default-features = false }
 
 # Parallelism: Moirai defaults provide the data-parallel API, Mnemosyne memory

@@ -16,11 +16,16 @@
   a chunk may decode to, 64 MiB if it is not given
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
 
-## [consus-zarr 0.6.1]
+## [consus-zarr 0.7.0]
 
-It needs `consus-compression` 0.6.1, whose codecs stop at a limit. No item is removed or
-changed in the API. What an entry says about another crate comes with the next version
-of that crate.
+What an entry says about another crate comes with the next version of that crate.
+
+### Breaking
+
+- [minor] `consus-zarr` 0.7.0 needs `consus-compression` 0.6.1, whose codecs stop at a
+  limit, where 0.6.0 needed 0.5. `CodecPipeline::compress` and `decompress` take a
+  `CompressionRegistry` of that crate, so a program that passes one needs the same
+  version. The other items of the API are as they were.
 
 ### Fixed
 
@@ -136,7 +141,7 @@ It needs `consus-compression` 0.6.1 and `aequitas` 0.14.2.
 
 ## [consus-compression 0.6.1]
 
-No item is removed or changed in the API.
+It needs `zrip` 0.8.38. No item is removed or changed in the API.
 
 ### Fixed
 
@@ -314,6 +319,10 @@ an entry says about another crate comes with the next version of that crate.
 
 ### Added
 
+- [minor] `consus-hdmf`, `consus-netcdf`, and `consus-nwb` have the default feature
+  `deflate`, with which they read data that is compressed with gzip. By themselves
+  they returned `UnsupportedFeature` for it
+  ([#366](https://github.com/ryancinsight/consus/issues/366)).
 - [minor] `consus-netcdf` 0.6.0. `NetcdfVariable::unit`, `time_axis`, and
   `packing` parse CF metadata on demand. Units that match an aequitas
   quantity (`m`, `m s-1`, `kg m-2`, `K`, time units) carry that dimension
