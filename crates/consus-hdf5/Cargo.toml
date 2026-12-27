@@ -13,7 +13,7 @@ keywords = ["hdf5", "scientific-computing", "storage", "chunked", "no-std"]
 categories = ["science", "encoding", "filesystem", "no-std"]
 
 [features]
-default = ["std"]
+default = ["std", "deflate"]
 std = ["alloc", "consus-core/std", "consus-io/std", "consus-compression/std"]
 alloc = ["consus-core/alloc", "consus-io/alloc", "consus-compression/alloc"]
 # Async HDF5 parsing is implemented against Moirai's native positioned I/O.

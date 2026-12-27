@@ -68,7 +68,7 @@ impl Hdf5Attribute {
     /// use consus_core::{AttributeValue, NumericElement, Shape};
     /// use consus_hdf5::attribute::Hdf5Attribute;
     ///
-    /// let data = 2.5_f64.to_ne_bytes().to_vec();
+    /// let data = 2.5_f64.to_le_bytes().to_vec();
     /// let attribute = Hdf5Attribute::new("scale", f64::DATATYPE, Shape::scalar(), data);
     /// assert_eq!(attribute.decode_value()?, AttributeValue::Float(2.5));
     /// # Ok::<(), consus_core::Error>(())
