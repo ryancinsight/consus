@@ -16,7 +16,7 @@
 //! - What write_zarr_json makes of the metadata of v2 arrays and of shards
 
 use consus_zarr::chunk::{Selection, read_array, write_array};
-use consus_zarr::metadata::{ArrayMetadata, ArrayMetadataV2, ZarrJson};
+use consus_zarr::metadata::{ArrayMetadata, ArrayMetadataV2, FillValue, ZarrJson};
 use consus_zarr::store::{InMemoryStore, Store};
 use consus_zarr::write_zarr_json;
 use serde_json::{Value, json};
@@ -1068,6 +1068,22 @@ fn a_fill_value_is_one_that_the_data_type_can_have() {
         assert_eq!(fill("<f4", value.clone()).unwrap(), value);
     }
     assert!(fill("<f8", json!(true)).is_err());
+    // Text is the bits of a number, with every digit of them.
+    for (dtype, bits) in [
+        ("<f2", "0x7e01"),
+        ("<f4", "0x7fc00001"),
+        ("<f8", "0x7ff8000000000001"),
+    ] {
+        assert_eq!(fill(dtype, json!(bits)).unwrap(), bits);
+        for other in [
+            &bits[..bits.len() - 1],
+            &bits[2..],
+            &bits.replace('7', "g"),
+            "abc",
+        ] {
+            assert!(fill(dtype, json!(other)).is_err(), "{dtype} {other}");
+        }
+    }
     // The fill value of a complex number is a pair, which this crate cannot write yet.
     for value in [json!(null), json!(0), json!(1.5)] {
         assert!(fill("<c8", value.clone()).is_err(), "{value}");
@@ -1092,6 +1108,55 @@ fn the_fill_values_of_floats_with_a_name_are_numbers() {
         let store = InMemoryStore::new();
         let read = read_array(&store, "", &Selection::full(2), &meta).unwrap();
         assert_eq!(read, number.to_ne_bytes(), "{name}");
+    }
+}
+
+/// A program can have other names for the same numbers than a document.
+#[test]
+fn a_float_from_a_program_gets_its_name_in_v3() {
+    let mut meta = v2(json!({}));
+    for (text, stated) in [
+        ("nan", json!("NaN")),
+        ("inf", json!("Infinity")),
+        ("-inf", json!("-Infinity")),
+        ("1e400", json!("Infinity")),
+        ("1.50", json!(1.5)),
+    ] {
+        meta.fill_value = FillValue::Float(text.into());
+        assert_eq!(written(&meta).unwrap()["fill_value"], stated, "{text}");
+    }
+    meta.fill_value = FillValue::Float("x".into());
+    assert!(written(&meta).is_err());
+}
+
+/// The first is the default fill value of netCDF. Without exact parsing, it came
+/// out as the float next to it.
+#[test]
+fn a_fill_value_keeps_its_last_digit() {
+    for text in [
+        "9.969209968386869e36",
+        "-9.969209968386869e36",
+        "1.7976931348623157e308",
+    ] {
+        let number: f64 = text.parse().unwrap();
+        let json = format!(
+            r#"{{"zarr_format": 2, "shape": [1], "chunks": [1], "dtype": "<f8", "order": "C",
+                "compressor": null, "filters": null, "fill_value": {text}}}"#
+        );
+        let meta = ArrayMetadataV2::parse(&json).unwrap().to_canonical();
+        let store = InMemoryStore::new();
+        let read = read_array(&store, "", &Selection::full(1), &meta).unwrap();
+        assert_eq!(read, number.to_le_bytes(), "{text}");
+
+        let mut store = InMemoryStore::new();
+        write_zarr_json(&mut store, "a", &meta).unwrap();
+        let document = String::from_utf8(store.get("a/zarr.json").unwrap()).unwrap();
+        let meta = ZarrJson::parse(&document)
+            .ok()
+            .and_then(|document| document.to_array_canonical())
+            .unwrap();
+        let read = read_array(&store, "a", &Selection::full(1), &meta).unwrap();
+        assert_eq!(read, number.to_ne_bytes(), "{text} in v3");
     }
 }
 
