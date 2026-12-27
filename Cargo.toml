@@ -43,7 +43,7 @@ consus-hdmf = { path = "crates/consus-hdmf", version = "0.6.0", default-features
 consus-core = { path = "crates/consus-core", version = "0.5.1", default-features = false }
 consus-hdf5 = { path = "crates/consus-hdf5", version = "0.7.2", default-features = false }
 consus-fits = { path = "crates/consus-fits", version = "0.7.0", default-features = false }
-consus-zarr = { path = "crates/consus-zarr", version = "0.7.0", default-features = false }
+consus-zarr = { path = "crates/consus-zarr", version = "0.7.1", default-features = false }
 consus-netcdf = { path = "crates/consus-netcdf", version = "0.6.0", default-features = false }
 consus-parquet = { path = "crates/consus-parquet", version = "0.5.0", default-features = false }
 consus-arrow = { path = "crates/consus-arrow", version = "0.5.0", default-features = false }
@@ -69,7 +69,7 @@ byteorder = { version = "1", default-features = false }
 memmap2      = { version = "0.9" }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 # Without `float_roundtrip`, a number can come out as the float next to it.
-serde_json = { version = "1", default-features = false, features = ["alloc", "float_roundtrip"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["alloc", "float_roundtrip"] }
 
 # Compression (optional)
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

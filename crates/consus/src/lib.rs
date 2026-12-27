@@ -154,3 +154,8 @@ pub mod prelude {
     #[cfg(feature = "alloc")]
     pub use crate::sync::{ByteView, IoRange, ZeroCopyRead};
 }
+
+/// Compiles and runs the example in the README.
+#[cfg(all(doctest, feature = "std", feature = "hdf5"))]
+#[doc = include_str!("../README.md")]
+struct Readme;

@@ -82,22 +82,32 @@ All eighteen crates above are `[workspace] members` of the root `Cargo.toml`;
 
 ## Quick Start
 
-```rust,ignore
-use consus::File;
+```rust
+use consus::core::Layout;
+use consus::hdf5::file::writer::{ArraySpec, FileCreationProps};
+use consus::hdf5::{Hdf5File, Hdf5FileBuilder};
+use consus::io::MemCursor;
 
 fn main() -> consus::Result<()> {
-    // Create a new HDF5 file
-    let file = File::create("experiment.h5")?;
-    let group = file.create_group("/simulations/run_001")?;
+    let temperature = [1.0_f64, 2.0, 3.0, 4.0];
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    builder.add_array(&ArraySpec::new("temperature", &[2, 2], &temperature))?;
+    // The bytes of the file, as `std::fs::write("experiment.h5", bytes)` takes them.
+    let bytes = builder.finish()?;
 
-    let data: Vec<f64> = vec![1.0, 2.0, 3.0, 4.0];
-    group.create_dataset("temperature")
-        .shape(&[2, 2])
-        .write(&data)?;
-
+    let file = Hdf5File::open(MemCursor::from_bytes(bytes))?;
+    let read = file.read_array::<f64>("temperature")?;
+    assert_eq!(read.dims(Layout::RowMajor)?, [2, 2]);
+    assert_eq!(read.values(), temperature);
     Ok(())
 }
 ```
+
+`consus::File`, with its groups and datasets, is an interface over backends that a
+program registers. No format crate has one yet, so without a backend of your own
+`File::open` and `File::create` return `UnsupportedFeature`
+([#340](https://github.com/ryancinsight/consus/issues/340)). Use the module of the
+format, as above.
 
 ## Python Distribution
 
