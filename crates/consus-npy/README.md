@@ -7,7 +7,7 @@ Python runtime and without an `ndarray` dependency.
 
 ```toml
 [dependencies]
-consus-npy = "0.4"
+consus-npy = "0.5"
 ```
 
 ## Coverage

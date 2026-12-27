@@ -12,8 +12,16 @@ runtime or trait family.
 
 ```toml
 [dependencies]
-consus-hdf5 = { version = "0.4", default-features = false }
+consus-hdf5 = "0.7"
 ```
+
+The default features are `std` and `deflate`, the filter that h5py calls `gzip`.
+`zstd` adds that filter, `parallel-io` decodes chunks in parallel, and `async` adds
+the asynchronous reader. `lz4` reads and writes the LZ4 data of Consus alone, and
+not that of the HDF5 plugin
+([#331](https://github.com/ryancinsight/consus/issues/331)). Without the feature of
+a filter, a dataset that uses it is `UnsupportedFeature`. Without `std`, `alloc`
+has the readers and writers.
 
 ## Arrays of numbers
 
@@ -44,9 +52,9 @@ fn main() -> consus_core::Result<()> {
 32- and 64-bit floats, and either byte order. It converts them to the type that you
 name, or fails if a value would change: `u64` refuses -1, and `f32` refuses a 64-bit
 float. Numbers with fewer bits than their element, such as those of a 12-bit
-converter, are `UnsupportedFeature`. MATLAB, Fortran, and Julia store a column-major array with its dimensions
-reversed, and `Layout::ColumnMajor` gives and takes the dimensions of that array. The
-values are never reordered.
+converter, are `UnsupportedFeature`. MATLAB, Fortran, and Julia store a
+column-major array with its dimensions reversed, and `Layout::ColumnMajor` gives and
+takes the dimensions of that array. The values are never reordered.
 
 A contiguous dataset may have any size that the file has. A chunked one may have
 64 MiB and 16 Mi elements, because a few stored bytes can expand to many. Raise that

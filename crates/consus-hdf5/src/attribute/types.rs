@@ -17,7 +17,10 @@ use crate::{
 /// Contains the attribute name, decoded datatype descriptor, dataspace
 /// (shape), and the raw attribute data bytes. The caller is responsible
 /// for interpreting `raw_data` according to `datatype` and `shape`.
+///
+/// Later versions may add fields. [`Hdf5Attribute::new`] builds one without a file.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Hdf5Attribute {
     /// Attribute name.
     pub name: String,
@@ -58,8 +61,43 @@ pub struct Hdf5Attribute {
     pub creation_order: Option<u16>,
 }
 
+impl Hdf5Attribute {
+    /// An attribute with the given elements, stored as `datatype` says.
+    ///
+    /// ```
+    /// use consus_core::{AttributeValue, NumericElement, Shape};
+    /// use consus_hdf5::attribute::Hdf5Attribute;
+    ///
+    /// let data = 2.5_f64.to_le_bytes().to_vec();
+    /// let attribute = Hdf5Attribute::new("scale", f64::DATATYPE, Shape::scalar(), data);
+    /// assert_eq!(attribute.decode_value()?, AttributeValue::Float(2.5));
+    /// # Ok::<(), consus_core::Error>(())
+    /// ```
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        datatype: consus_core::Datatype,
+        shape: Shape,
+        raw_data: Vec<u8>,
+    ) -> Self {
+        let name = name.into();
+        Self {
+            name_encoding: u8::from(!name.is_ascii()),
+            name,
+            datatype,
+            shape,
+            raw_data,
+            omitted: None,
+            strings: None,
+            undecoded: Vec::new(),
+            creation_order: None,
+        }
+    }
+}
+
 /// The value of an attribute that is over the byte budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OmittedData {
     /// Bytes that it needs: the size of the data in the file, or, for
     /// variable-length strings, that of the first part of them that did not fit.

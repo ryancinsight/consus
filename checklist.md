@@ -3,7 +3,7 @@
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
 
-## Active target — consus-hdf5 0.6.2 [patch]
+## Active target — consus-hdf5 0.7.0 [minor]
 
 - [x] [patch] Read independent libhdf5 edge chunks, preserve explicitly sized legacy data, reject ambiguous storage and verify full padded writer chunks with h5py. [Scope and limits](gap_audit.md#hdf5-edge-chunks).
 - [ ] [patch] Qualify the registry archive and run the MINC2 regressions on the same published artifact after release approval.

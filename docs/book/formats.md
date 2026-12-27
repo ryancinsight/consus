@@ -61,7 +61,7 @@ Codecs are selected per-dataset at creation time via `DatasetConfig`.
 
 ```toml
 [dependencies]
-consus = { version = "0.4", features = ["hdf5", "zarr", "netcdf"] }
+consus = { version = "0.7", features = ["hdf5", "zarr", "netcdf"] }
 ```
 
 | Feature | Default | Enables |
