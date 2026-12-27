@@ -3,8 +3,8 @@
 #[cfg(feature = "alloc")]
 use super::{
     ChunkCodecs, ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, checked_chunk_bytes,
-    chunk_key_for_array, read_array_sharded, read_chunk_with_budget, selected_elements, strides,
-    try_expand_fill_value, write_array_sharded,
+    chunk_key_for_array, chunk_order, read_array_sharded, read_chunk_with_budget,
+    selected_elements, strides, try_expand_fill_value, write_array_sharded,
 };
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
@@ -31,6 +31,11 @@ const BYTES_PER_REQUEST: usize = 16 << 20;
 #[cfg(feature = "alloc")]
 const MIN_CHUNKS_PER_REQUEST: usize = 16;
 
+/// The most chunks in one request. A key takes more memory than a chunk of a few
+/// bytes.
+#[cfg(feature = "alloc")]
+const MAX_CHUNKS_PER_REQUEST: usize = 4096;
+
 /// Reads data from an array using a selection.
 ///
 /// A chunk that is not in the store has the fill value. This is
@@ -52,8 +57,8 @@ pub fn read_array<S: Store>(
 /// Reads data from an array, as [`read_array`] does, if the selection and a chunk
 /// of the array have at most `budget.max_alloc_bytes` bytes each.
 ///
-/// The result is row-major, also for an array that is stored column-major
-/// (`meta.order` is `'F'`).
+/// The result is row-major, also for a v2 array in Fortran order (`meta.order` is
+/// `'F'`), whose chunks are column-major.
 ///
 /// The shapes are in the metadata, which a small file can state as it likes. Raise
 /// the budget for large arrays from a source that is trusted, or up to what the
@@ -83,7 +88,7 @@ pub fn read_array_with_budget<S: Store>(
     }
     let steps = selection.normalized_steps(&meta.shape)?;
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
-    let mut layout = ChunkLayout::new(&meta.chunks, meta.order, element_size)?;
+    let mut layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     let mut walk = ChunkWalk::new(&steps, &meta.shape, &meta.chunks)?;
     let mut requested = walk.clone();
     let mut output = try_expand_fill_value(
@@ -99,7 +104,8 @@ pub fn read_array_with_budget<S: Store>(
     let codecs = ChunkCodecs::new(&meta.codecs, &meta.dtype);
     let mut region = RegionCopy::new(element_size);
 
-    let per_request = (BYTES_PER_REQUEST / layout.bytes().max(1)).max(MIN_CHUNKS_PER_REQUEST);
+    let per_request = (BYTES_PER_REQUEST / layout.bytes().max(1))
+        .clamp(MIN_CHUNKS_PER_REQUEST, MAX_CHUNKS_PER_REQUEST);
     let mut keys: Vec<String> = Vec::new();
     let mut coords: Vec<u64> = Vec::new();
     loop {
@@ -191,7 +197,7 @@ pub fn write_array_selection_with_budget<S: Store>(
     if data.len() != checked_chunk_bytes(elements, element_size, budget)? {
         return Err(ChunkError::UnexpectedLength);
     }
-    let layout = ChunkLayout::new(&meta.chunks, meta.order, element_size)?;
+    let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     if elements > 0 {
         checked_chunk_bytes(layout.elements(), element_size, budget)?;
     }
@@ -208,7 +214,8 @@ pub fn write_array_selection_with_budget<S: Store>(
 /// on a complex dtype fills the element with the integer's bytes, not with the
 /// real part and a zero imaginary part.
 ///
-/// `data` is row-major. The chunks are column-major if `meta.order` is `'F'`.
+/// `data` is row-major. The chunks of a v2 array are column-major if `meta.order` is
+/// `'F'`.
 ///
 /// # Errors
 ///
@@ -232,7 +239,7 @@ pub fn write_array<S: Store>(
     if data.len() as u64 != selected_elements(&steps).saturating_mul(element_size as u64) {
         return Err(ChunkError::UnexpectedLength);
     }
-    let layout = ChunkLayout::new(&meta.chunks, meta.order, element_size)?;
+    let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     // The array replaces every chunk, so none is read under the budget, and the
     // writer's own chunk is no untrusted declaration.
     let budget = ParseBudget::DEFAULT;
@@ -252,6 +259,9 @@ fn write_steps<S: Store>(
     budget: &ParseBudget,
 ) -> Result<(), ChunkError> {
     let mut walk = ChunkWalk::new(steps, &meta.shape, &meta.chunks)?;
+    if selected_elements(steps) == 0 {
+        return Ok(());
+    }
     let data_strides = strides(steps.iter().map(|step| step.count as usize), 'C');
     let codecs = ChunkCodecs::new(&meta.codecs, &meta.dtype);
     let mut padded = PaddedChunk::new(&meta.fill_value, &layout);

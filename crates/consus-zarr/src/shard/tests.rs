@@ -24,6 +24,9 @@ fn sharding_config_total_inner_chunks() {
     };
     assert_eq!(cfg.total_inner_chunks(&[4, 4]), 4);
     assert_eq!(cfg.total_inner_chunks(&[4, 6]), 6);
+    assert_eq!(cfg.total_inner_chunks(&[usize::MAX, 0]), 0);
+    assert_eq!(cfg.total_inner_chunks(&[usize::MAX, 6]), usize::MAX);
+    assert_eq!(cfg.index_size_bytes(&[usize::MAX, 6]), usize::MAX);
 }
 
 #[test]

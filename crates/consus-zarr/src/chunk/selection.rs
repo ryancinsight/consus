@@ -95,7 +95,10 @@ impl Selection {
             if step.count == 0 {
                 return Err(ChunkError::UnexpectedLength);
             }
-            if step.end() > extent as u64 {
+            let last = (step.count - 1)
+                .checked_mul(step.stride)
+                .and_then(|distance| distance.checked_add(step.start));
+            if last.is_none_or(|last| last >= extent as u64) {
                 return Err(ChunkError::ChunkOutOfBounds);
             }
         }

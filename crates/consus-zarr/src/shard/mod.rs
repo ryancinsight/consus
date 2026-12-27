@@ -24,7 +24,7 @@ pub use config::{ShardingConfig, extract_sharding_config};
 pub use error::ShardError;
 pub use io::inner_linear_index;
 #[cfg(feature = "alloc")]
-pub(crate) use io::stored_inner_chunk;
+pub(crate) use io::{INDEX_ENTRY, stored_inner_chunk, try_write_shard};
 #[cfg(feature = "alloc")]
 pub use io::{read_inner_chunk_from_shard, write_shard};
 

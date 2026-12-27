@@ -133,4 +133,5 @@ Memory order: the chunks of a v2 array with `"order": "F"` are column-major. Wha
 `read_array` returns and `write_array` takes is row-major for both orders, and
 `read_chunk` and `write_chunk` have the elements as they are stored. Earlier Consus
 versions stored the chunks of such an array row-major, so what they wrote reads
-differently now, and as `zarr-python` has always read it.
+differently now, and as `zarr-python` has always read it. Zarr v3 has no such field,
+and the chunks of a v3 array are row-major.

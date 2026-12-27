@@ -365,6 +365,36 @@ fn the_chunks_of_an_array_in_fortran_order_are_column_major() {
     assert_eq!(first, [1, 7, 3, 9, 2, 8, 4, 10]);
 }
 
+/// In v3 only a `transpose` codec changes the order of a chunk. The metadata has an
+/// order of its own if it comes from a v2 array.
+#[test]
+fn the_chunks_of_a_v3_array_are_row_major_whatever_its_order_is() {
+    let plain = ArrayMetadata {
+        version: ZarrVersion::V3,
+        ..meta(&[2, 3], &[2, 2], "|u1", 'F')
+    };
+    let shards = ArrayMetadata {
+        order: 'F',
+        ..sharded(&[2, 3], &[2, 2], &[2, 2], "|u1")
+    };
+    let data = [1, 2, 3, 4, 5, 6];
+    let one = Selection::from_steps(vec![step(1, 1, 1), step(0, 1, 1)]);
+
+    let mut store = InMemoryStore::new();
+    write_array(&mut store, "a", &plain, &data).unwrap();
+    assert_eq!(store.get("a/c/0/0").unwrap(), [1, 2, 4, 5]);
+    write_array_selection(&mut store, "a", &one, &plain, &[9]).unwrap();
+    assert_eq!(store.get("a/c/0/0").unwrap(), [1, 2, 9, 5]);
+    let read = read_array(&store, "a", &Selection::full(2), &plain).unwrap();
+    assert_eq!(read, [1, 2, 3, 9, 5, 6]);
+
+    write_array(&mut store, "b", &shards, &data).unwrap();
+    assert_eq!(store.get("b/c/0/0").unwrap()[..4], [1, 2, 4, 5]);
+    let read = read_array(&store, "b", &Selection::full(2), &shards).unwrap();
+    assert_eq!(read, data);
+    assert_eq!(read_array(&store, "b", &one, &shards).unwrap(), [4]);
+}
+
 // ---------------------------------------------------------------------------
 // Shards
 // ---------------------------------------------------------------------------
@@ -475,24 +505,32 @@ fn an_array_with_a_dimension_of_zero_has_no_chunk() {
             assert_eq!(error, ChunkError::UnexpectedLength, "{shape:?}");
         }
     }
-    let meta = meta(&[0, 5], &[4, 4], "|u1", 'C');
-    let mut store = InMemoryStore::new();
-    write_array_selection(&mut store, "a", &Selection::full(2), &meta, &[]).unwrap();
-    assert!(store.list("").unwrap().is_empty());
+    // An element of 1 TiB, of which there is none.
+    for dtype in ["|u1", "|V1099511627776"] {
+        let meta = meta(&[0, 5], &[1, 1], dtype, 'C');
+        let mut store = InMemoryStore::new();
+        write_array(&mut store, "a", &meta, &[]).unwrap();
+        write_array_selection(&mut store, "a", &Selection::full(2), &meta, &[]).unwrap();
+        assert!(store.list("").unwrap().is_empty());
+        let read = read_array(&store, "a", &Selection::full(2), &meta).unwrap();
+        assert!(read.is_empty());
+    }
 }
 
 /// Everything that reads or writes an array of 5 elements in each of the last two
 /// dimensions, with one cell of a selection.
-fn errors(meta: &ArrayMetadata, shard: &[u8]) -> [ChunkError; 4] {
+fn errors(meta: &ArrayMetadata, shard: &[u8]) -> [ChunkError; 5] {
     let mut store = InMemoryStore::new();
     let cells: usize = meta.shape.iter().product();
     let key = chunk_key_for_array("a", &vec![0; meta.shape.len()], &meta.chunk_key_encoding);
     let write = write_array(&mut store, "a", meta, &vec![1; cells]).unwrap_err();
     assert!(store.list("").unwrap().is_empty());
+    let nothing_stored = read_array(&store, "a", &Selection::full(0), meta).unwrap_err();
     store.set(&key, shard).unwrap();
     let one = Selection::from_steps(vec![step(0, 1, 1); meta.shape.len()]);
     [
         write,
+        nothing_stored,
         read_array(&store, "a", &Selection::full(0), meta).unwrap_err(),
         read_array(&store, "a", &one, meta).unwrap_err(),
         match crate::shard::extract_sharding_config(&meta.codecs) {
@@ -518,10 +556,19 @@ fn a_chunk_shape_that_overflows_is_an_error_everywhere() {
         for stored in [&[0; 16][..], &[9; 25]] {
             assert_eq!(
                 errors(&meta, stored),
-                [const { ChunkError::ChunkSizeOverflow }; 4]
+                [const { ChunkError::ChunkSizeOverflow }; 5]
             );
         }
     }
+}
+
+#[test]
+fn a_shard_that_the_allocator_refuses_is_an_error() {
+    // The index is as large as a buffer can be.
+    let shards = sharded(&[1], &[isize::MAX as usize / 16], &[1], "|u1");
+    let mut store = InMemoryStore::new();
+    let error = write_array(&mut store, "a", &shards, &[1]).unwrap_err();
+    assert_eq!(error, ChunkError::AllocationFailed);
 }
 
 #[test]
@@ -535,7 +582,7 @@ fn a_chunk_shape_with_a_zero_or_another_rank_is_an_error_everywhere() {
         sharded(&[5], &[2], &[2, 1], "|u1"),
         sharded(&[5, 5], &[2, 2], &[2], "|u1"),
     ] {
-        let expected = [const { ChunkError::ChunkOutOfBounds }; 4];
+        let expected = [const { ChunkError::ChunkOutOfBounds }; 5];
         assert_eq!(errors(&meta, &[0; 16]), expected, "{:?}", meta.chunks);
     }
 }
@@ -553,6 +600,21 @@ fn a_step_past_the_largest_index_is_out_of_bounds() {
         let error = read_array(&InMemoryStore::new(), "a", &selection, &meta).unwrap_err();
         assert_eq!(error, ChunkError::ChunkOutOfBounds, "{:?}", selection.steps);
     }
+
+    // No index is as large as the largest extent.
+    let largest = ArrayMetadata {
+        shape: vec![usize::MAX],
+        ..meta
+    };
+    for step in [step(u64::MAX, 1, 1), step(3, u64::MAX / 2, 2)] {
+        let selection = Selection::from_steps(vec![step]);
+        let error = read_array(&InMemoryStore::new(), "a", &selection, &largest).unwrap_err();
+        assert_eq!(error, ChunkError::ChunkOutOfBounds, "{:?}", selection.steps);
+    }
+    let last = Selection::from_steps(vec![step(usize::MAX as u64 - 1, 1, 1)]);
+    let mut store = InMemoryStore::new();
+    write_array_selection(&mut store, "a", &last, &largest, &[9]).unwrap();
+    assert_eq!(read_array(&store, "a", &last, &largest).unwrap(), [9]);
 }
 
 // ---------------------------------------------------------------------------
@@ -631,11 +693,16 @@ fn a_read_asks_for_a_part_of_the_chunks_at_a_time() {
     assert_eq!(read_array(&store, "a", &every, &large).unwrap(), [FILL; 40]);
     assert_eq!(store.requests(), [16, 16, 8]);
 
-    // Chunks of 1 KiB, of which 16 MiB are 16,384.
-    let small = meta(&[20_000 << 10], &[1 << 10], "|u1", 'C');
-    let every = Selection::from_steps(vec![step(0, 20_000, 1 << 10)]);
-    read_array(&store, "a", &every, &small).unwrap();
-    assert_eq!(store.requests(), [16_384, 3_616]);
+    // Chunks of 64 KiB, of which 16 MiB are 256.
+    let medium = meta(&[300 << 16], &[1 << 16], "|u1", 'C');
+    let every = Selection::from_steps(vec![step(0, 300, 1 << 16)]);
+    read_array(&store, "a", &every, &medium).unwrap();
+    assert_eq!(store.requests(), [256, 44]);
+
+    // Chunks of a byte, of which 4,096 are the most.
+    let small = meta(&[10_000], &[1], "|u1", 'C');
+    read_array(&store, "a", &Selection::full(1), &small).unwrap();
+    assert_eq!(store.requests(), [4_096, 4_096, 1_808]);
 }
 
 #[test]

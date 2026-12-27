@@ -42,7 +42,8 @@ pub fn read_chunk<S: Store>(
 /// Reads and decompresses a single chunk that decodes to at most
 /// `budget.max_alloc_bytes` bytes.
 ///
-/// Its elements are in the order of `meta.order`, as they are stored.
+/// Its elements are in the order that they are stored in: column-major for a v2 array
+/// whose `meta.order` is `'F'`, and otherwise row-major.
 ///
 /// A few stored bytes can expand to a thousand times as many and more, and the
 /// chunk shape is no safe limit where the metadata comes from the same source. A
@@ -114,7 +115,8 @@ pub fn read_chunk_with_budget<S: Store>(
 
 /// Writes and compresses a single chunk to the store.
 ///
-/// The elements in `data` are in the order of `meta.order`, as they are stored.
+/// The elements in `data` are in the order that they are stored in: column-major for
+/// a v2 array whose `meta.order` is `'F'`, and otherwise row-major.
 #[cfg(feature = "alloc")]
 pub fn write_chunk<S: Store>(
     store: &mut S,

@@ -468,6 +468,21 @@ fn a_chunk_over_the_default_budget_needs_a_larger_one() {
     assert_eq!(read.expect("element"), [9]);
 }
 
+/// No codec has a limit of its own here, so it is the length of the result.
+#[test]
+fn a_chunk_that_does_not_expand_has_a_limit_too() {
+    for chain in [vec![], vec![codec("bytes", &[("endian", "little")])]] {
+        let pipeline = CodecPipeline::new(chain);
+        let decode = |limit| pipeline.decompress_within(&[1; 10], limit, default_registry());
+        assert_eq!(decode(10).expect("as long as the limit"), [1; 10]);
+        let error = decode(9).expect_err("longer than the limit");
+        assert!(
+            matches!(error, consus_core::Error::ResourceLimit { .. }),
+            "{error}"
+        );
+    }
+}
+
 /// Neither a chunk that no codec changes is copied, nor are all chunks of an array
 /// in memory at once.
 #[test]

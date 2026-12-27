@@ -23,6 +23,7 @@ pub(crate) use fill::{
     try_expand_fill_value, try_filled_buffer,
 };
 pub(crate) use region::{
-    ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, selected_elements, strides,
+    ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, check_extents, chunk_order,
+    selected_elements, strides,
 };
 pub(crate) use sharded::{read_array_sharded, write_array_sharded};

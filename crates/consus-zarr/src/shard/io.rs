@@ -10,6 +10,10 @@ use consus_core::Result;
 
 use super::ShardError;
 
+/// The size of an entry of the shard index: the offset and the length of a chunk.
+#[cfg(feature = "alloc")]
+pub(crate) const INDEX_ENTRY: usize = 16;
+
 /// Compute the row-major linear index for inner chunk coordinates within a shard.
 ///
 /// `linear = sum_i( coords[i] * product(inner_per_dim[i+1..]) )`
@@ -79,7 +83,7 @@ pub(crate) fn stored_inner_chunk(
     inner_linear_idx: usize,
     total_inner_chunks: usize,
 ) -> Result<Option<&[u8]>> {
-    let index_size = total_inner_chunks.saturating_mul(16);
+    let index_size = total_inner_chunks.saturating_mul(INDEX_ENTRY);
     if shard_data.len() < index_size {
         return Err(ShardError::ShardTooSmall {
             shard_size: shard_data.len() as u64,
@@ -136,24 +140,40 @@ pub(crate) fn stored_inner_chunk(
 ///
 /// - `inner_chunks`: `linear_idx -> compressed_chunk_bytes`.
 /// - `total_inner_chunks`: total number of inner chunk slots (index entries).
+///
+/// # Panics
+///
+/// If there is no memory for the shard.
 #[cfg(feature = "alloc")]
 pub fn write_shard(inner_chunks: &BTreeMap<usize, Vec<u8>>, total_inner_chunks: usize) -> Vec<u8> {
-    let mut data_section: Vec<u8> = Vec::new();
-    let mut index_entries: Vec<(u64, u64)> = vec![(u64::MAX, u64::MAX); total_inner_chunks];
-    let mut current_offset: u64 = 0;
-    for (&linear_idx, chunk_bytes) in inner_chunks {
-        if linear_idx < total_inner_chunks {
-            index_entries[linear_idx] = (current_offset, chunk_bytes.len() as u64);
-            data_section.extend_from_slice(chunk_bytes);
-            current_offset += chunk_bytes.len() as u64;
-        }
+    try_write_shard(inner_chunks, total_inner_chunks).expect("memory for the shard")
+}
+
+/// [`write_shard`], or `None` if there is no memory for the shard.
+#[cfg(feature = "alloc")]
+pub(crate) fn try_write_shard(
+    inner_chunks: &BTreeMap<usize, Vec<u8>>,
+    total_inner_chunks: usize,
+) -> Option<Vec<u8>> {
+    let stored = || inner_chunks.range(..total_inner_chunks);
+    let index_start = stored().map(|(_, chunk)| chunk.len()).sum::<usize>();
+    let size = total_inner_chunks
+        .checked_mul(INDEX_ENTRY)?
+        .checked_add(index_start)?;
+    let mut shard = Vec::new();
+    shard.try_reserve_exact(size).ok()?;
+    for (_, chunk) in stored() {
+        shard.extend_from_slice(chunk);
     }
-    let index_size = total_inner_chunks * 16;
-    let mut shard = Vec::with_capacity(data_section.len() + index_size);
-    shard.extend_from_slice(&data_section);
-    for (offset, length) in &index_entries {
-        shard.extend_from_slice(&offset.to_le_bytes());
-        shard.extend_from_slice(&length.to_le_bytes());
+    // An entry of ones is a chunk that is not in the shard.
+    shard.resize(size, 0xFF);
+    let mut offset = 0;
+    for (&number, chunk) in stored() {
+        let entry = &mut shard[index_start + number * INDEX_ENTRY..][..INDEX_ENTRY];
+        let (start, length) = entry.split_at_mut(INDEX_ENTRY / 2);
+        start.copy_from_slice(&(offset as u64).to_le_bytes());
+        length.copy_from_slice(&(chunk.len() as u64).to_le_bytes());
+        offset += chunk.len();
     }
-    shard
+    Some(shard)
 }

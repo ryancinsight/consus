@@ -55,7 +55,8 @@ pub struct ArrayMetadata {
     pub dtype: String,
     /// Fill value.
     pub fill_value: FillValue,
-    /// Memory order: `'C'` (row-major) or `'F'` (column-major).
+    /// Memory order of the chunks of a v2 array: `'C'` (row-major) or `'F'`
+    /// (column-major). Those of a v3 array are row-major, whatever this is.
     pub order: char,
     /// Codecs applied to each chunk.
     /// - v2: at most one compressor codec (and optional filters list)

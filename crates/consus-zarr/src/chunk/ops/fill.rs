@@ -125,6 +125,10 @@ pub(crate) fn try_expand_fill_value(
     num_elements: u64,
     budget: &ParseBudget,
 ) -> Result<Vec<u8>, ChunkError> {
+    if num_elements == 0 {
+        // The size of an element is not checked by a product with zero.
+        return Ok(Vec::new());
+    }
     let element_size = crate::metadata::dtype_to_element_size(dtype).unwrap_or(8);
     let total_size = budget
         .checked_bytes(

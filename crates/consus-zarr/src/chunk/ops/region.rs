@@ -13,7 +13,7 @@ use crate::chunk::error::ChunkError;
 #[cfg(feature = "alloc")]
 use crate::chunk::selection::SelectionStep;
 #[cfg(feature = "alloc")]
-use crate::metadata::FillValue;
+use crate::metadata::{ArrayMetadata, FillValue, ZarrVersion};
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
 
@@ -107,9 +107,7 @@ impl ChunkWalk {
         shape: &[usize],
         chunks: &[usize],
     ) -> Result<Self, ChunkError> {
-        if chunks.len() != shape.len() || steps.len() != shape.len() || chunks.contains(&0) {
-            return Err(ChunkError::ChunkOutOfBounds);
-        }
+        check_extents(chunks, shape.len())?;
         let axes = steps
             .iter()
             .zip(shape.iter().zip(chunks))
@@ -150,9 +148,7 @@ impl ChunkWalk {
     /// [`ChunkError::ChunkOutOfBounds`] if `inner` has another number of
     /// dimensions than the array, or a zero.
     pub(crate) fn inside(&self, inner: &[usize]) -> Result<Self, ChunkError> {
-        if inner.len() != self.axes.len() || inner.contains(&0) {
-            return Err(ChunkError::ChunkOutOfBounds);
-        }
+        check_extents(inner, self.axes.len())?;
         let axes = self
             .axes
             .iter()
@@ -195,6 +191,33 @@ impl ChunkWalk {
             Progress::End
         };
         found.then_some(self.spans.as_slice())
+    }
+}
+
+/// Checks that a chunk shape has a chunk for every index of an array of `rank`
+/// dimensions.
+///
+/// # Errors
+///
+/// [`ChunkError::ChunkOutOfBounds`] if it has another number of dimensions, or a
+/// zero.
+#[cfg(feature = "alloc")]
+pub(crate) fn check_extents(chunks: &[usize], rank: usize) -> Result<(), ChunkError> {
+    if chunks.len() != rank || chunks.contains(&0) {
+        return Err(ChunkError::ChunkOutOfBounds);
+    }
+    Ok(())
+}
+
+/// The order of the elements in the chunks of an array: `'F'` for column-major.
+///
+/// Only v2 has an order. In v3 a chunk is row-major unless a `transpose` codec says
+/// otherwise, whatever `meta.order` is.
+#[cfg(feature = "alloc")]
+pub(crate) fn chunk_order(meta: &ArrayMetadata) -> char {
+    match meta.version {
+        ZarrVersion::V2 => meta.order,
+        ZarrVersion::V3 => 'C',
     }
 }
 
