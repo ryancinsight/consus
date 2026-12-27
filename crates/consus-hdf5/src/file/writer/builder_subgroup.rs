@@ -35,8 +35,8 @@ use consus_core::{Datatype, Result, Shape};
 /// - Nested `SubGroupBuilder` values borrow the parent exclusively (standard
 ///   Rust exclusion) and must be finished before the parent can be used.
 #[cfg(feature = "alloc")]
-pub struct SubGroupBuilder<'a> {
-    pub(crate) sink: &'a mut consus_io::MemCursor,
+pub struct SubGroupBuilder<'a, W = consus_io::MemCursor> {
+    pub(crate) sink: &'a mut W,
     pub(crate) state: &'a mut WriteState,
     /// Link destination table in the parent (root_links or parent child_links).
     pub(crate) parent_links: &'a mut Vec<(String, u64)>,
@@ -44,7 +44,7 @@ pub struct SubGroupBuilder<'a> {
     pub(crate) child_links: Vec<(String, u64)>,
 }
 #[cfg(feature = "alloc")]
-impl<'a> SubGroupBuilder<'a> {
+impl<'a, W: consus_io::WriteAt> SubGroupBuilder<'a, W> {
     /// Write a dataset with attached attributes into this group.
     ///
     /// The dataset is written immediately (data blocks + object header).
@@ -77,7 +77,7 @@ impl<'a> SubGroupBuilder<'a> {
     /// The returned `SubGroupBuilder` borrows `self` exclusively.  It must be
     /// finished with [`finish_with_attributes`][SubGroupBuilder::finish_with_attributes]
     /// before `self` can be used again.
-    pub fn begin_sub_group<'b>(&'b mut self, name: &str) -> SubGroupBuilder<'b> {
+    pub fn begin_sub_group<'b>(&'b mut self, name: &str) -> SubGroupBuilder<'b, W> {
         SubGroupBuilder {
             sink: &mut *self.sink,
             state: &mut *self.state,

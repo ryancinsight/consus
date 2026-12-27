@@ -125,6 +125,18 @@ pub fn write_superblock<W: WriteAt>(
     state: &mut WriteState,
     root_group_address: u64,
 ) -> Result<()> {
+    emit_superblock(sink, state, root_group_address, 0)
+}
+
+// The low-level writer reserves EOF for patching. The builder already knows
+// the final address and can include it in the first checksum.
+#[cfg(feature = "alloc")]
+pub(super) fn emit_superblock<W: WriteAt>(
+    sink: &mut W,
+    state: &mut WriteState,
+    root_group_address: u64,
+    eof: u64,
+) -> Result<()> {
     let s = state.ctx.offset_bytes();
     let data_len = 12 + 4 * s; // bytes before checksum
     let total_len = data_len + 4; // + Jenkins lookup3 checksum (4 bytes)
@@ -153,8 +165,8 @@ pub fn write_superblock<W: WriteAt>(
     // Superblock extension address = undefined
     write_offset(&mut buf[pos..], s, UNDEFINED_ADDRESS);
     pos += s;
-    // EOF address = placeholder (updated at close)
-    write_offset(&mut buf[pos..], s, 0);
+    // EOF address
+    write_offset(&mut buf[pos..], s, eof);
     pos += s;
     // Root group object header address
     write_offset(&mut buf[pos..], s, root_group_address);
