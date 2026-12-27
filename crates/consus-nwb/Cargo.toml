@@ -2,6 +2,7 @@
 name = "consus-nwb"
 version = "0.6.0"
 edition = "2021"
+rust-version.workspace = true
 description = "Neurodata Without Borders (NWB) read/write support for Consus"
 homepage.workspace = true
 readme = "README.md"
@@ -11,9 +12,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/ryancinsight/consus"
 
 [features]
-default = ["std"]
+default = ["std", "deflate"]
 std    = ["alloc", "consus-core/std", "consus-hdf5/std", "consus-io/std", "aequitas/std"]
 alloc  = ["consus-core/alloc", "consus-io/alloc", "consus-hdf5/alloc"]
+# Data that is compressed with gzip, as most of the files of other libraries are.
+deflate = ["std", "consus-hdf5/deflate"]
 
 [dependencies]
 aequitas = { version = "0.14.2", default-features = false }

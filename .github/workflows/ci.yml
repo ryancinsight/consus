@@ -280,6 +280,12 @@ jobs:
         run: cargo nextest run --locked -p consus-mat
       - name: cargo nextest (consus-mat, no compress / no v73)
         run: cargo nextest run --locked -p consus-mat --no-default-features --features std,alloc
+      # In a build with other crates, one of those can turn the codec on.
+      - name: cargo nextest (gzip data in each crate on HDF5 alone)
+        run: |
+          for crate in hdmf netcdf nwb; do
+            cargo nextest run --locked -p "consus-$crate" --test gzip
+          done
 
   # The fuzz crate is excluded from the workspace (`[workspace]` in
   # fuzz/Cargo.toml), so nothing in the matrices above ever compiles it. Left
