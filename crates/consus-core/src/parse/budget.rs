@@ -238,11 +238,12 @@ impl ParseBudget {
             })?;
         Ok(collection)
     }
+
     /// Read a stream into a bounded buffer without trusting its declared size.
     ///
-    /// The initial capacity is only a hint from the format metadata, never a
-    /// size: it is clamped to `max_alloc_bytes`, and one the allocator cannot
-    /// supply is dropped and the buffer grows from the data. Every
+    /// The initial capacity comes from the format metadata, and one that is over
+    /// `max_alloc_bytes` or that the allocator cannot supply is an error. Use
+    /// [`read_with_hint`](Self::read_with_hint) to read the stream anyway. Every
     /// subsequent growth is checked against `max_alloc_bytes` and uses
     /// fallible reservation, so a compressed stream cannot turn expansion or
     /// allocator exhaustion into a process abort. The buffer doubles as it
@@ -250,9 +251,10 @@ impl ParseBudget {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::ResourceLimit`] when the stream exceeds the byte
-    /// ceiling or growth cannot be allocated, [`Error::Io`] when reading
-    /// fails, or [`Error::Overflow`] when the accumulated length overflows.
+    /// Returns [`Error::ResourceLimit`] when the initial capacity or the stream
+    /// exceeds the byte ceiling or allocation cannot be satisfied, [`Error::Io`]
+    /// when reading fails, or [`Error::Overflow`] when the accumulated length
+    /// overflows.
     ///
     /// For a stream over the budget, `requested` is the length accumulated at
     /// the read that first crosses `max_alloc_bytes`: exact only when the
@@ -266,14 +268,55 @@ impl ParseBudget {
         initial_capacity: usize,
         what: &'static str,
     ) -> Result<Vec<u8>> {
-        let initial_capacity = initial_capacity.min(self.max_alloc_bytes);
+        let requested = u64::try_from(initial_capacity).map_err(|_| Error::Overflow)?;
+        let initial_capacity = self.checked_bytes(requested, what)?;
         let mut output = Vec::new();
-        if output.try_reserve_exact(initial_capacity).is_err() {
+        output
+            .try_reserve_exact(initial_capacity)
+            .map_err(|_| Error::ResourceLimit {
+                what,
+                requested,
+                limit: self.max_alloc_bytes as u64,
+            })?;
+        self.read_into(reader, output, what)
+    }
+
+    /// Read a stream as [`read_bounded`](Self::read_bounded) does, with an initial
+    /// capacity that is only a hint.
+    ///
+    /// A hint over `max_alloc_bytes` is clamped to it, and one that the allocator
+    /// cannot supply is dropped, so that the buffer grows from the data.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`read_bounded`](Self::read_bounded), but none for the hint.
+    #[cfg(all(feature = "alloc", feature = "std"))]
+    pub fn read_with_hint<R: std::io::Read>(
+        &self,
+        reader: &mut R,
+        capacity_hint: usize,
+        what: &'static str,
+    ) -> Result<Vec<u8>> {
+        let mut output = Vec::new();
+        if output
+            .try_reserve_exact(capacity_hint.min(self.max_alloc_bytes))
+            .is_err()
+        {
             // A failed reservation leaves the buffer empty: the hint is unmet,
             // not the budget, so the data decides how much is allocated.
             output = Vec::new();
         }
+        self.read_into(reader, output, what)
+    }
 
+    /// Append a stream to the empty `output`, which grows within the budget.
+    #[cfg(all(feature = "alloc", feature = "std"))]
+    fn read_into<R: std::io::Read>(
+        &self,
+        reader: &mut R,
+        mut output: Vec<u8>,
+        what: &'static str,
+    ) -> Result<Vec<u8>> {
         let mut chunk = [0u8; 8192];
         loop {
             let read = reader.read(&mut chunk).map_err(Error::Io)?;

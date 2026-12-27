@@ -103,11 +103,11 @@ fn read_bounded_rejects_output_above_budget() {
 
 #[cfg(feature = "std")]
 #[test]
-fn read_bounded_clamps_a_hint_above_the_budget() {
+fn a_hint_above_the_budget_is_clamped() {
     let budget = ParseBudget::new(16, 4, 1);
     let mut reader = std::io::Cursor::new([1u8, 2, 3, 4, 5]);
     let decoded = budget
-        .read_bounded(&mut reader, 1 << 20, "decompressed output")
+        .read_with_hint(&mut reader, 1 << 20, "decompressed output")
         .unwrap();
     assert_eq!(decoded, [1, 2, 3, 4, 5]);
     assert!(decoded.capacity() <= 16);
@@ -115,12 +115,12 @@ fn read_bounded_clamps_a_hint_above_the_budget() {
 
 #[cfg(feature = "std")]
 #[test]
-fn read_bounded_refuses_data_above_the_budget_whatever_the_hint() {
+fn data_above_the_budget_is_refused_whatever_the_hint() {
     let budget = ParseBudget::new(4, 4, 1);
     for hint in [0, 4, 1 << 20, usize::MAX] {
         let mut reader = std::io::Cursor::new([1u8, 2, 3, 4, 5]);
         let error = budget
-            .read_bounded(&mut reader, hint, "decompressed output")
+            .read_with_hint(&mut reader, hint, "decompressed output")
             .unwrap_err();
         assert!(
             matches!(
@@ -138,12 +138,12 @@ fn read_bounded_refuses_data_above_the_budget_whatever_the_hint() {
 
 #[cfg(feature = "std")]
 #[test]
-fn read_bounded_decodes_under_a_zero_hint_and_one_equal_to_the_budget() {
+fn a_zero_hint_and_one_equal_to_the_budget_decode() {
     let budget = ParseBudget::new(8, 4, 1);
     for hint in [0, 8] {
         let mut reader = std::io::Cursor::new([1u8, 2, 3, 4]);
         let decoded = budget
-            .read_bounded(&mut reader, hint, "decompressed output")
+            .read_with_hint(&mut reader, hint, "decompressed output")
             .unwrap();
         assert_eq!(decoded, [1, 2, 3, 4], "hint {hint}");
     }
@@ -151,12 +151,12 @@ fn read_bounded_decodes_under_a_zero_hint_and_one_equal_to_the_budget() {
 
 #[cfg(feature = "std")]
 #[test]
-fn read_bounded_decodes_a_stream_exactly_at_the_budget() {
+fn a_stream_exactly_at_the_budget_decodes_under_any_hint() {
     let budget = ParseBudget::new(8, 4, 1);
     for hint in [0, 3, 8, 1 << 20] {
         let mut reader = std::io::Cursor::new([1u8, 2, 3, 4, 5, 6, 7, 8]);
         let decoded = budget
-            .read_bounded(&mut reader, hint, "decompressed output")
+            .read_with_hint(&mut reader, hint, "decompressed output")
             .unwrap();
         assert_eq!(decoded, [1, 2, 3, 4, 5, 6, 7, 8], "hint {hint}");
     }
@@ -215,11 +215,11 @@ fn read_bounded_reports_the_length_read_when_the_budget_is_first_crossed() {
 
 #[cfg(feature = "std")]
 #[test]
-fn read_bounded_reserves_the_budget_for_a_hint_above_it() {
+fn a_hint_above_the_budget_reserves_the_budget() {
     let budget = ParseBudget::new(16, 4, 1);
     let mut reader = std::io::Cursor::new([1u8, 2, 3]);
     let decoded = budget
-        .read_bounded(&mut reader, 1 << 20, "decompressed output")
+        .read_with_hint(&mut reader, 1 << 20, "decompressed output")
         .unwrap();
     assert_eq!(decoded, [1, 2, 3]);
     assert_eq!(decoded.capacity(), 16);
@@ -227,11 +227,29 @@ fn read_bounded_reserves_the_budget_for_a_hint_above_it() {
 
 #[cfg(feature = "std")]
 #[test]
-fn read_bounded_grows_from_the_data_when_the_hint_cannot_be_reserved() {
+fn the_buffer_grows_from_the_data_when_the_hint_cannot_be_reserved() {
     let budget = ParseBudget::new(usize::MAX, 4, 1);
     let mut reader = std::io::Cursor::new([1u8, 2, 3, 4, 5]);
     let decoded = budget
-        .read_bounded(&mut reader, usize::MAX, "decompressed output")
+        .read_with_hint(&mut reader, usize::MAX, "decompressed output")
         .unwrap();
     assert_eq!(decoded, [1, 2, 3, 4, 5]);
+}
+
+/// A caller may rely on the refusal: the declared size can be the only limit that
+/// it has, as in the gzip codec of `consus-compression` 0.5.0.
+#[cfg(feature = "std")]
+#[test]
+fn read_bounded_refuses_an_initial_capacity_that_it_cannot_have() {
+    let refusal = |budget: ParseBudget, capacity: usize| {
+        let mut reader = std::io::Cursor::new([1u8]);
+        match budget.read_bounded(&mut reader, capacity, "decompressed output") {
+            Err(Error::ResourceLimit { requested, .. }) => requested,
+            other => panic!("expected ResourceLimit, got {other:?}"),
+        }
+    };
+    assert_eq!(refusal(ParseBudget::new(16, 4, 1), 17), 17);
+    // Within the budget, but more than an allocation can have.
+    let unlimited = ParseBudget::new(usize::MAX, 4, 1);
+    assert_eq!(refusal(unlimited, usize::MAX), usize::MAX as u64);
 }

@@ -161,6 +161,26 @@ impl Error {
             Self::InvalidFormat {}
         }
     }
+
+    /// Construct a shape error with a formatted diagnostic when `alloc` is enabled.
+    ///
+    /// The variant has its field only with the `alloc` feature of this crate, which
+    /// another crate cannot test for. So a crate that supports a build without
+    /// `alloc` needs this instead of the variant.
+    #[must_use]
+    pub fn shape(message: ::core::fmt::Arguments<'_>) -> Self {
+        #[cfg(feature = "alloc")]
+        {
+            Self::ShapeError {
+                message: alloc::fmt::format(message),
+            }
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            let _ = message;
+            Self::ShapeError {}
+        }
+    }
 }
 
 impl ::core::fmt::Display for Error {
