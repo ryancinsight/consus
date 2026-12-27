@@ -111,29 +111,9 @@ pub(crate) fn write_dataset<W: WriteAt>(
     props: &DatasetCreationProps,
     attributes: &[(&str, &Datatype, &Shape, &[u8])],
 ) -> Result<u64> {
-    props.validate_filter_layout()?;
+    let (messages, filter_ids) = prepare_dataset(state, datatype, shape, props, attributes)?;
     let ctx = state.ctx;
     let element_size = datatype.element_size();
-    let mut messages: Vec<(u16, Vec<u8>)> = vec![
-        (message_types::DATATYPE, encode_datatype(datatype)?),
-        (message_types::DATASPACE, encode_dataspace_in(shape, &ctx)?),
-    ];
-    let filter_ids = dataset_filter_ids(props);
-    if !filter_ids.is_empty() {
-        messages.push((
-            message_types::FILTER_PIPELINE,
-            encode_filter_pipeline(&filter_ids, &props.compression, element_size.unwrap_or(1))?,
-        ));
-    }
-    for (name, datatype, shape, raw_data) in attributes {
-        messages.push((
-            message_types::ATTRIBUTE,
-            encode_attribute_in(name, datatype, shape, raw_data, &ctx)?,
-        ));
-    }
-
-    // Nothing is written for a dataset that no object header can describe.
-    check_message_sizes(messages.iter().map(|(kind, data)| (*kind, data.as_slice())))?;
     if let Some(element_size) = element_size {
         check_data_length(shape, element_size, raw_data)?;
     }
@@ -161,6 +141,53 @@ pub(crate) fn write_dataset<W: WriteAt>(
         }
         DatasetLayout::Virtual => return Err(virtual_layout()),
     };
+    finish_dataset(sink, state, messages, layout_bytes)
+}
+
+#[cfg(feature = "alloc")]
+type Messages = Vec<(u16, Vec<u8>)>;
+
+#[cfg(feature = "alloc")]
+pub(super) fn prepare_dataset(
+    state: &WriteState,
+    datatype: &Datatype,
+    shape: &Shape,
+    props: &DatasetCreationProps,
+    attributes: &[(&str, &Datatype, &Shape, &[u8])],
+) -> Result<(Messages, Vec<u16>)> {
+    props.validate_filter_layout()?;
+    let ctx = state.ctx;
+    let element_size = datatype.element_size();
+    let mut messages: Vec<(u16, Vec<u8>)> = vec![
+        (message_types::DATATYPE, encode_datatype(datatype)?),
+        (message_types::DATASPACE, encode_dataspace_in(shape, &ctx)?),
+    ];
+    let filter_ids = dataset_filter_ids(props);
+    if !filter_ids.is_empty() {
+        messages.push((
+            message_types::FILTER_PIPELINE,
+            encode_filter_pipeline(&filter_ids, &props.compression, element_size.unwrap_or(1))?,
+        ));
+    }
+    for (name, datatype, shape, raw_data) in attributes {
+        messages.push((
+            message_types::ATTRIBUTE,
+            encode_attribute_in(name, datatype, shape, raw_data, &ctx)?,
+        ));
+    }
+
+    // Nothing is written for a dataset that no object header can describe.
+    check_message_sizes(messages.iter().map(|(kind, data)| (*kind, data.as_slice())))?;
+    Ok((messages, filter_ids))
+}
+
+#[cfg(feature = "alloc")]
+pub(super) fn finish_dataset(
+    sink: &mut impl WriteAt,
+    state: &mut WriteState,
+    mut messages: Messages,
+    layout_bytes: Vec<u8>,
+) -> Result<u64> {
     messages.insert(2, (message_types::DATA_LAYOUT, layout_bytes));
 
     let messages: Vec<(u16, &[u8])> = messages
@@ -174,15 +201,7 @@ pub(crate) fn write_dataset<W: WriteAt>(
 /// dataset with less data.
 #[cfg(feature = "alloc")]
 pub(crate) fn check_data_length(shape: &Shape, element_size: usize, raw_data: &[u8]) -> Result<()> {
-    let expected = if shape.is_null() {
-        0
-    } else {
-        shape
-            .current_dims()
-            .iter()
-            .try_fold(element_size, |bytes, &extent| bytes.checked_mul(extent))
-            .ok_or(Error::Overflow)?
-    };
+    let expected = payload_len(shape, element_size)?;
     if raw_data.len() != expected {
         return Err(Error::ShapeError {
             message: format!(
@@ -216,4 +235,16 @@ pub fn write_contiguous_data<W: WriteAt>(
     let addr = state.allocate_aligned(data.len() as u64);
     sink.write_at(addr, data)?;
     Ok(addr)
+}
+
+#[cfg(feature = "alloc")]
+pub(super) fn payload_len(shape: &Shape, element_size: usize) -> Result<usize> {
+    if shape.is_null() {
+        return Ok(0);
+    }
+    shape
+        .current_dims()
+        .iter()
+        .try_fold(element_size, |bytes, &extent| bytes.checked_mul(extent))
+        .ok_or(Error::Overflow)
 }

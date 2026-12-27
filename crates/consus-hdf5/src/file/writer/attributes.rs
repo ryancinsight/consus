@@ -201,7 +201,7 @@ pub fn encode_attribute_in(
 ///    ATTRIBUTE messages for `group_attributes`.
 #[cfg(feature = "alloc")]
 pub(crate) fn write_group_node(
-    sink: &mut consus_io::MemCursor,
+    sink: &mut impl WriteAt,
     state: &mut WriteState,
     group_attributes: &[(&str, &Datatype, &Shape, &[u8])],
     datasets: &[ChildDatasetSpec<'_>],

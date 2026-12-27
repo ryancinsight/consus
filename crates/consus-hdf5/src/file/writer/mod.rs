@@ -43,6 +43,10 @@ mod group;
 mod layout;
 mod links;
 mod state;
+#[cfg(feature = "alloc")]
+mod stream;
+#[cfg(feature = "alloc")]
+pub use stream::ContiguousWriter;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "alloc")]

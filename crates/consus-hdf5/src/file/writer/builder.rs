@@ -6,8 +6,8 @@ use super::attribute_payloads::RootAttributePayloads;
 use super::{
     ChildDatasetSpec, ChildGroupSpec, DatasetCreationProps, FileCreationProps, SubGroupBuilder,
     WriteState, check_message_sizes, encode_attribute_in, encode_datatype, encode_group_info,
-    encode_hard_link, encode_link_info, update_superblock_eof, write_dataset, write_dataset_header,
-    write_group_node, write_object_header_v2, write_superblock, write_v1_group_header,
+    encode_hard_link, encode_link_info, write_dataset, write_dataset_header, write_group_node,
+    write_object_header_v2, write_v1_group_header,
 };
 #[cfg(feature = "alloc")]
 use crate::object_header::message_types;
@@ -22,8 +22,9 @@ use consus_core::{Datatype, Result, Shape};
 
 /// High-level HDF5 file builder.
 ///
-/// Accumulates datasets and root-group attributes in memory, then writes a
-/// well-formed HDF5 v2 file on [`finish`][Self::finish].
+/// Use [`Hdf5FileBuilder::new`] for an in-memory image or [`Self::with_sink`]
+/// to emit datasets directly to positioned storage. Finalization writes the
+/// root and a single complete superblock.
 ///
 /// ### Write Order (bottom-up; no back-patching required)
 ///
@@ -31,16 +32,16 @@ use consus_core::{Datatype, Result, Shape};
 /// 2. Dataset raw data blocks (addresses known before headers).
 /// 3. Dataset object headers (data address known).
 /// 4. Root group object header (all child addresses known).
-/// 5. Actual superblock written at offset 0; EOF address patched.
+/// 5. Actual superblock written at offset 0; EOF and checksum included.
 ///
 /// This ordering guarantees every address reference in each structure
 /// points to an already-allocated region.
 #[cfg(feature = "alloc")]
-pub struct Hdf5FileBuilder {
-    sink: consus_io::MemCursor,
-    state: WriteState,
+pub struct Hdf5FileBuilder<W = consus_io::MemCursor> {
+    pub(super) sink: W,
+    pub(super) state: WriteState,
     /// Encoded hard-link (name, address) pairs for the root group.
-    root_links: Vec<(String, u64)>,
+    pub(super) root_links: Vec<(String, u64)>,
     /// Encoded attribute message payloads for the root group.
     root_attributes: RootAttributePayloads,
 }
@@ -49,13 +50,28 @@ pub struct Hdf5FileBuilder {
 impl Hdf5FileBuilder {
     /// Create a new builder with the given file creation properties.
     pub fn new(props: FileCreationProps) -> Self {
+        Self::with_sink(props, consus_io::MemCursor::new())
+    }
+
+    /// Finalise an in-memory file and return its complete image.
+    pub fn finish(self) -> Result<Vec<u8>> {
+        Ok(self.finish_into_sink()?.into_bytes())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<W: consus_io::WriteAt> Hdf5FileBuilder<W> {
+    /// Write to an empty, non-appending positioned sink such as a newly
+    /// created file. The caller owns truncation. No read access is needed.
+    /// Discard the sink and builder on I/O failure. Writes are not atomic.
+    pub fn with_sink(props: FileCreationProps, sink: W) -> Self {
         let mut state = WriteState::new(props);
         // Reserve superblock space at offset 0 so subsequent allocations
         // do not overwrite it.
         let sb_size = 12 + 4 * state.ctx.offset_bytes() + 4;
         state.eof = sb_size as u64;
         Self {
-            sink: consus_io::MemCursor::new(),
+            sink,
             state,
             root_links: Vec::new(),
             root_attributes: RootAttributePayloads::default(),
@@ -206,11 +222,12 @@ impl Hdf5FileBuilder {
         Ok(())
     }
 
-    /// Finalise the file and return the complete HDF5 image as bytes.
+    /// Write the root and superblock, flush and return the sink.
+    /// Its cursor position is unspecified. This does not request a disk sync.
     ///
-    /// Writes the root group object header (with all accumulated links and
-    /// attributes), then writes and patches the superblock.
-    pub fn finish(mut self) -> Result<Vec<u8>> {
+    /// # Errors
+    /// Returns metadata, address overflow, write and flush errors to the caller.
+    pub fn finish_into_sink(mut self) -> Result<W> {
         let ctx = self.state.ctx;
 
         // Root group messages: LINK_INFO + GROUP_INFO first, then links and attributes.
@@ -239,10 +256,10 @@ impl Hdf5FileBuilder {
         let root_addr = write_object_header_v2(&mut self.sink, &mut self.state, &msg_refs)?;
 
         self.state.check_end(self.state.eof)?;
-        write_superblock(&mut self.sink, &mut self.state, root_addr)?;
-        update_superblock_eof(&mut self.sink, &self.state)?;
-
-        Ok(self.sink.into_bytes())
+        let eof = self.state.eof;
+        super::state::emit_superblock(&mut self.sink, &mut self.state, root_addr, eof)?;
+        self.sink.flush()?;
+        Ok(self.sink)
     }
 
     /// Add a named group to the root group with attached attributes and child datasets.
@@ -314,9 +331,9 @@ impl Hdf5FileBuilder {
     /// datasets (e.g. `DIMENSION_LIST` referencing dimension-scale addresses).
     ///
     /// The group must be finished with
-    /// [`SubGroupBuilder::finish_with_attributes`] before [`finish`][Self::finish]
+    /// [`SubGroupBuilder::finish_with_attributes`] before [`Self::finish_into_sink`]
     /// is called.
-    pub fn begin_group(&mut self, name: &str) -> SubGroupBuilder<'_> {
+    pub fn begin_group(&mut self, name: &str) -> SubGroupBuilder<'_, W> {
         SubGroupBuilder {
             sink: &mut self.sink,
             state: &mut self.state,

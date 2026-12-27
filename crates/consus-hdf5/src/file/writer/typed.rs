@@ -225,7 +225,7 @@ struct RawDataset<'a> {
     attributes: &'a [(&'a str, &'a Datatype, &'a Shape, &'a [u8])],
 }
 
-impl Hdf5FileBuilder {
+impl<W: consus_io::WriteAt> Hdf5FileBuilder<W> {
     /// Add a dataset of numbers to the root group, and return the address of its
     /// object header.
     ///
@@ -262,7 +262,7 @@ impl Hdf5FileBuilder {
     }
 }
 
-impl SubGroupBuilder<'_> {
+impl<W: consus_io::WriteAt> SubGroupBuilder<'_, W> {
     /// Add a dataset of numbers to this group, as [`Hdf5FileBuilder::add_array`]
     /// does to the root group.
     ///
