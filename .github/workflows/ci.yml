@@ -117,6 +117,14 @@ jobs:
             cargo check --locked -p "$package" -p consus-core \
               --no-default-features --features consus-core/alloc
           done
+      # The workspace builds enable every codec, and `std`. A codec enables what
+      # it needs, so each has to compile alone.
+      - name: cargo check (consus-compression, each codec alone)
+        run: |
+          for codec in deflate gzip zstd lz4 szip blosc; do
+            cargo check --locked -p consus-compression \
+              --no-default-features --features "$codec"
+          done
 
   test:
     # Pull requests run one OS; the 3-OS matrix runs on schedule,

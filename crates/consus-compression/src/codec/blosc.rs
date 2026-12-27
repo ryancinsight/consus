@@ -59,6 +59,7 @@
 //!   `Error::UnsupportedFeature` because sub-compressor implementations
 //!   are provided by their respective codec modules and not embedded here.
 
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use byteorder::{ByteOrder, LittleEndian};

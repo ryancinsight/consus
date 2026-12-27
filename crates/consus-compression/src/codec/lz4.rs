@@ -6,7 +6,6 @@
 //!
 //! HDF5 filter ID 32004.
 
-#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
 use super::traits::{Codec, CompressionLevel};
@@ -25,13 +24,11 @@ impl Codec for Lz4Codec {
         Some(32004)
     }
 
-    #[cfg(feature = "alloc")]
     fn compress(&self, input: &[u8], _level: CompressionLevel) -> Result<Vec<u8>> {
         // LZ4 block format does not have compression levels.
         Ok(lz4_flex::compress_prepend_size(input))
     }
 
-    #[cfg(feature = "alloc")]
     fn decompress(&self, input: &[u8], _expected_size: usize) -> Result<Vec<u8>> {
         let (decoded_size, payload) =
             lz4_flex::block::uncompressed_size(input).map_err(|e| Error::CompressionError {

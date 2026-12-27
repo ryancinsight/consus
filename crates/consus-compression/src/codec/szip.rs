@@ -48,6 +48,7 @@
 //! - `bits_per_sample` is derived from the input representation; this
 //!   implementation treats all input bytes as 8-bit samples.
 
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::traits::{Codec, CompressionLevel};

@@ -33,6 +33,11 @@
   `InvalidFormat`, since readers would cut it there. HDMF text columns and booleans
   still have other datatypes than those of hdmf
   ([#325](https://github.com/ryancinsight/consus/issues/325)).
+- [patch] `consus-compression` compiles with each codec alone. `blosc` and `szip`
+  failed without `std`, and so did `gzip` together with `alloc`. `gzip` now enables
+  `std`, as `deflate` does, and `zstd` and `lz4` enable `alloc`, without which they
+  had a codec that could not decompress
+  ([#403](https://github.com/ryancinsight/consus/issues/403)).
 
 ## [consus-mat 0.6.0] - Unreleased
 
