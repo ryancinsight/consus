@@ -282,7 +282,8 @@ impl CodecPipeline {
         &self.codecs
     }
 
-    /// The `bytes` codec, shared by both directions.
+    /// The `bytes` codec, shared by both directions. Data that is in the order of
+    /// the host already is returned as it came.
     ///
     /// Byte-order conversion is its own inverse, so read and write are the
     /// same operation and must not be two copies that can drift apart.
@@ -292,7 +293,7 @@ impl CodecPipeline {
     /// assuming `"little"` silently produces host-order output on a
     /// little-endian machine and wrong output everywhere else, which is the
     /// class of defect this codec was just fixed for.
-    fn apply_bytes_codec(&self, codec: &Codec, data: &[u8]) -> Result<Vec<u8>> {
+    fn apply_bytes_codec<'d>(&self, codec: &Codec, data: Cow<'d, [u8]>) -> Result<Cow<'d, [u8]>> {
         let Some(configured) = codec.bytes_endian() else {
             return Err(consus_core::Error::InvalidFormat {
                 message: alloc::string::String::from(
@@ -302,9 +303,9 @@ impl CodecPipeline {
             });
         };
         if matches_host_endianness(configured)? || self.element_size == 1 {
-            return Ok(data.to_vec());
+            return Ok(data);
         }
-        byte_swap_elements(data, self.element_size)
+        byte_swap_elements(&data, self.element_size).map(Cow::Owned)
     }
 
     /// Compress data through the full codec chain.
@@ -324,12 +325,21 @@ impl CodecPipeline {
         data: &[u8],
         registry: &dyn CompressionRegistryTrait,
     ) -> Result<Vec<u8>> {
-        let mut current = data.to_vec();
-        for codec in &self.codecs {
-            let encoded = self.apply_compress(codec, &current, registry)?;
-            current = encoded;
-        }
-        Ok(current)
+        self.encode(data, registry).map(Cow::into_owned)
+    }
+
+    /// Apply the codecs to `data`, as [`compress`](Self::compress) does. If none of
+    /// them changes it, it is not copied.
+    pub(crate) fn encode<'d>(
+        &self,
+        data: &'d [u8],
+        registry: &dyn CompressionRegistryTrait,
+    ) -> Result<Cow<'d, [u8]>> {
+        self.codecs
+            .iter()
+            .try_fold(Cow::Borrowed(data), |current, codec| {
+                self.apply_compress(codec, current, registry)
+            })
     }
 
     /// Decompress data through the full codec chain in reverse order.
@@ -348,7 +358,8 @@ impl CodecPipeline {
         data: &[u8],
         registry: &dyn CompressionRegistryTrait,
     ) -> Result<Vec<u8>> {
-        self.decode(data, None, registry)
+        self.decode(Cow::Borrowed(data), None, registry)
+            .map(Cow::into_owned)
     }
 
     /// Decompress a chunk of at most `chunk_bytes` bytes, as
@@ -367,27 +378,29 @@ impl CodecPipeline {
         chunk_bytes: usize,
         registry: &dyn CompressionRegistryTrait,
     ) -> Result<Vec<u8>> {
-        let chunk = self.decode(data, Some(chunk_bytes), registry)?;
-        if chunk.len() > chunk_bytes {
-            return Err(over_the_limit(chunk.len(), chunk_bytes));
-        }
-        Ok(chunk)
+        self.decode(Cow::Borrowed(data), Some(chunk_bytes), registry)
+            .map(Cow::into_owned)
     }
 
-    /// Apply the codecs to `data` in reverse, each within its share of
-    /// `chunk_bytes` if there is one.
-    fn decode(
+    /// Apply the codecs to `data` in reverse, as
+    /// [`decompress_within`](Self::decompress_within) does if there is a size, and
+    /// otherwise as [`decompress`](Self::decompress). If none of them changes the
+    /// data, it is not copied.
+    pub(crate) fn decode<'d>(
         &self,
-        data: &[u8],
+        data: Cow<'d, [u8]>,
         chunk_bytes: Option<usize>,
         registry: &dyn CompressionRegistryTrait,
-    ) -> Result<Vec<u8>> {
-        let mut current = Cow::Borrowed(data);
+    ) -> Result<Cow<'d, [u8]>> {
+        let mut current = data;
         for (index, codec) in self.codecs.iter().enumerate().rev() {
             let limit = chunk_bytes.map(|size| self.encoded_limit(index, size));
-            current = Cow::Owned(self.apply_decompress(codec, &current, limit, registry)?);
+            current = self.apply_decompress(codec, current, limit, registry)?;
         }
-        Ok(current.into_owned())
+        match chunk_bytes {
+            Some(size) if current.len() > size => Err(over_the_limit(current.len(), size)),
+            _ => Ok(current),
+        }
     }
 
     /// The most bytes that codec `index` can have had as input, for a chunk of
@@ -407,21 +420,24 @@ impl CodecPipeline {
     }
 
     /// Apply a single codec in the compress direction.
-    fn apply_compress(
+    fn apply_compress<'d>(
         &self,
         codec: &Codec,
-        data: &[u8],
+        data: Cow<'d, [u8]>,
         registry: &dyn CompressionRegistryTrait,
-    ) -> Result<Vec<u8>> {
-        if !matches!(codec.name.as_str(), "bytes" | "crc32") {
+    ) -> Result<Cow<'d, [u8]>> {
+        // Applies endian byte-swapping when the configured endianness differs from
+        // the host byte order.
+        if codec.name == "bytes" {
+            return self.apply_bytes_codec(codec, data);
+        }
+        let data = data.as_ref();
+        if codec.name != "crc32" {
             // Zarr v2 can declare `level` inline and nested; the codecs read
             // the first, so differing declarations are rejected up front.
             codec.declared_level()?;
         }
-        match codec.name.as_str() {
-            // Bytes codec: applies endian byte-swapping when the configured
-            // endianness differs from the host byte order.
-            "bytes" => self.apply_bytes_codec(codec, data),
+        let encoded = match codec.name.as_str() {
             "shuffle" => apply_shuffle(codec, FilterDirection::Forward, data),
 
             // CRC32 checksum: not yet implemented as a full codec.
@@ -463,20 +479,24 @@ impl CodecPipeline {
                     .get_by_name(name)
                     .and_then(|c| c.compress(data, CompressionLevel(level)))
             }
-        }
+        };
+        encoded.map(Cow::Owned)
     }
 
     /// Apply a single codec in the decompress direction.
-    fn apply_decompress(
+    fn apply_decompress<'d>(
         &self,
         codec: &Codec,
-        data: &[u8],
+        data: Cow<'d, [u8]>,
         limit: Option<usize>,
         registry: &dyn CompressionRegistryTrait,
-    ) -> Result<Vec<u8>> {
-        match codec.name.as_str() {
-            // Bytes codec: reverse the byte-swap applied on compress (symmetric).
-            "bytes" => self.apply_bytes_codec(codec, data),
+    ) -> Result<Cow<'d, [u8]>> {
+        // Reverse the byte-swap applied on compress (symmetric).
+        if codec.name == "bytes" {
+            return self.apply_bytes_codec(codec, data);
+        }
+        let data = data.as_ref();
+        let decoded = match codec.name.as_str() {
             "shuffle" => apply_shuffle(codec, FilterDirection::Reverse, data),
 
             // CRC32 checksum: not yet implemented.
@@ -493,7 +513,8 @@ impl CodecPipeline {
                     None => codec.decompress(data, 0),
                 }
             }
-        }
+        };
+        decoded.map(Cow::Owned)
     }
 }
 
