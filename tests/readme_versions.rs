@@ -36,3 +36,21 @@ fn readmes_name_the_version_of_their_crate() {
     }
     assert!(checked >= 13, "only {checked} READMEs name a version");
 }
+
+/// The book and the README of the repository tell users to install `consus`.
+#[test]
+fn guides_name_the_version_of_consus() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifest = fs::read_to_string(root.join("crates/consus/Cargo.toml")).expect("manifest");
+    let version = field(&manifest, "version").expect("version");
+    let (line, _patch) = version.rsplit_once('.').expect("three numbers");
+    let mut checked = 0;
+    for page in ["README.md", "docs/book/formats.md"] {
+        let text = fs::read_to_string(root.join(page)).expect(page);
+        for stated in text.lines().filter_map(|text| required(text, "consus")) {
+            assert_eq!(stated, line, "{page}, version {version}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 1, "no page names a version");
+}

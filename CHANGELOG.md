@@ -236,6 +236,11 @@ another crate comes with the next version of that crate.
 
 ### Added
 
+- [minor] `consus-hdf5`: `deflate` is a default feature, so a dataset that h5py
+  writes with `compression="gzip"` is readable without it being named
+  ([#366](https://github.com/ryancinsight/consus/issues/366)). With
+  `default-features = false` it has to be. It could be on by accident before, if
+  another crate enabled it for the `consus-compression` that both used.
 - [minor] `consus-hdf5` follows shared header messages: committed datatypes of
   datasets and attributes, and the shared message heaps that
   `H5Pset_shared_mesg_nindexes` creates, for dataspaces, datatypes, fill values,
@@ -366,8 +371,8 @@ another crate comes with the next version of that crate.
   of earlier versions stay readable
   ([#271](https://github.com/ryancinsight/consus/issues/271)).
 - [patch] `consus-hdf5` stops a filtered chunk that expands past its declared
-  size, with `ResourceLimit`. A deflate stream for a chunk of 100 bytes could take
-  64 MiB of memory before it was rejected. `read_chunk_raw` had returned such
+  size, with `ResourceLimit`. A deflate stream for a chunk of 100 bytes expanded to
+  64 MiB before it was rejected. `read_chunk_raw` had returned such
   a chunk, and has the same limit now. With `parallel-io` the decoded chunks that
   wait for the copy stay within the byte budget, or are one chunk.
 - [patch] `consus-hdf5`: `read_fill_value` and `fill_value_at` find the value in
@@ -475,6 +480,11 @@ stay on it.
   implement it. `flate2_decompress::<ZlibFraming>` under a caller budget now
   admits a declaration above it, as the gzip and raw framings already did.
 
+### Fixed
+
+- [patch] `consus-compression` compiles without `alloc` if another crate enables
+  that feature of `consus-core`.
+
 ## [consus-core / consus-io 0.5.1]
 
 ### Added
@@ -488,6 +498,12 @@ stay on it.
   rounds a large one, and both stay as they are. `NumericElement::DATATYPE` is the
   datatype that stores a type, `encode_elements` gives its bytes, and
   `decode_in_place` reads them into a slice without a second buffer.
+- [minor] `consus-core`: `ParseBudget::read_with_hint` reads a stream as
+  `read_bounded` does, but takes the initial capacity as a hint. One above the
+  budget is clamped to it, and one the allocator cannot supply is dropped and the
+  buffer grows from the data. `read_bounded` still refuses both.
+- [minor] `consus-core`: `Error::shape` builds a `ShapeError` in a crate that does
+  not know whether `consus-core` has the `alloc` feature.
 
 ### Fixed
 
@@ -496,10 +512,6 @@ stay on it.
   share, so threads that read one file got the bytes of each other, or an end of
   file. `consus-hdf5` with `parallel-io` could return wrong values for that reason
   ([#320](https://github.com/ryancinsight/consus/issues/320)).
-- [patch] `ParseBudget::read_bounded` treats its initial-capacity argument as
-  a hint: one above the budget is clamped to it, and one the allocator cannot
-  supply is dropped and the buffer grows from the data. A stream above the
-  budget, or a growth the allocator refuses, is `ResourceLimit`.
 
 ## [consus-raster 0.6.1]
 
