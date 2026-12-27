@@ -82,7 +82,7 @@ attribute may have 64 MiB of data. An attribute with more is in the list without
 its value, which `omitted` says, and the others are not affected.
 `Hdf5File::open_with_budget` changes these limits.
 
-Chunked reads cover data layout versions 3, 4 and 5 with every chunk index:
+Chunked reads cover data layout versions 1 to 5 with every chunk index:
 version 1 B-tree, single chunk, implicit, fixed array, extensible array, and
 version 2 B-tree. Elements without storage have the fill value. Index checksums
 and Fletcher-32 chunk checksums are verified. The filters are deflate, shuffle

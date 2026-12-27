@@ -56,6 +56,11 @@
   refused, as the chunk shape of an array without shards is. The limit is in the new
   `CodecPipeline::decompress_within` and `CodecTrait::decompress_within`
   ([#402](https://github.com/ryancinsight/consus/issues/402)).
+- [minor] `consus-hdf5` reads datasets with a data layout message of version 1 or 2,
+  which HDF5 wrote before 1.6.3, and so did MATLAB up to 7.4 for v7.3 files. They
+  were `InvalidFormat`. `DataLayout::data_size` is `None` for contiguous data in
+  them, since the message does not state it
+  ([#404](https://github.com/ryancinsight/consus/issues/404)).
 
 ## [consus-mat 0.6.0] - Unreleased
 
