@@ -59,3 +59,8 @@ pub use namespace::NwbNamespaceSpec;
 pub use namespace::NwbTypeSpec;
 #[cfg(feature = "alloc")]
 pub use validation::{ConformanceViolation, NwbConformanceReport};
+
+/// Compiles and runs the examples in the README.
+#[cfg(all(doctest, feature = "std"))]
+#[doc = include_str!("../README.md")]
+struct Readme;

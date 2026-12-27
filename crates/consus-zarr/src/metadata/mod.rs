@@ -50,7 +50,7 @@ pub use consolidated::{
 };
 #[cfg(feature = "alloc")]
 pub use dtype::dtype_to_element_size;
-#[cfg(feature = "std")]
+#[cfg(feature = "alloc")]
 pub(crate) use dtype::dtype_to_order_width;
 #[cfg(feature = "alloc")]
 pub use group::{AttributeValue, GroupMetadata};

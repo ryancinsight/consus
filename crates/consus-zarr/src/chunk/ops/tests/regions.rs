@@ -507,13 +507,15 @@ fn an_array_with_a_dimension_of_zero_has_no_chunk() {
     }
     // An element of 1 TiB, of which there is none.
     for dtype in ["|u1", "|V1099511627776"] {
-        let meta = meta(&[0, 5], &[1, 1], dtype, 'C');
+        let plain = meta(&[0, 5], &[1, 1], dtype, 'C');
         let mut store = InMemoryStore::new();
-        write_array(&mut store, "a", &meta, &[]).unwrap();
-        write_array_selection(&mut store, "a", &Selection::full(2), &meta, &[]).unwrap();
+        write_array_selection(&mut store, "a", &Selection::full(2), &plain, &[]).unwrap();
+        for meta in [plain, sharded(&[0, 5], &[1, 1], &[1, 1], dtype)] {
+            write_array(&mut store, "a", &meta, &[]).unwrap();
+            let read = read_array(&store, "a", &Selection::full(2), &meta).unwrap();
+            assert!(read.is_empty());
+        }
         assert!(store.list("").unwrap().is_empty());
-        let read = read_array(&store, "a", &Selection::full(2), &meta).unwrap();
-        assert!(read.is_empty());
     }
 }
 

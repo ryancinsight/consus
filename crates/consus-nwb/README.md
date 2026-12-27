@@ -28,87 +28,99 @@ library dependency is required.
 |---------|---------|-------------|
 | `std`   | yes     | Enables standard library (file I/O paths, `std::error::Error`). |
 | `alloc` | yes     | Enables heap allocation (required for all `String`/`Vec` types). |
+| `deflate` | yes   | Reads datasets that are compressed with gzip. |
 
 ## Quick Start — Reading
 
 ```rust
 use consus_nwb::file::NwbFile;
+use std::error::Error;
 
-let bytes: &[u8] = /* NWB file bytes */;
-let nwb = NwbFile::open(bytes)?;
+fn describe(bytes: &[u8]) -> Result<(), Box<dyn Error>> {
+    let nwb = NwbFile::open(bytes)?;
 
-// NWB format version
-let version = nwb.nwb_version()?;          // -> NwbVersion
+    // NWB format version
+    println!("{:?}", nwb.nwb_version()?);           // NwbVersion
 
-// Session metadata
-let meta = nwb.session_metadata()?;         // -> NwbSessionMetadata
-println!("{}", meta.identifier());
-println!("{}", meta.session_description());
-println!("{}", meta.session_start_time());
+    // Session metadata
+    let meta = nwb.session_metadata()?;             // NwbSessionMetadata
+    println!("{}", meta.identifier());
+    println!("{}", meta.session_description());
+    println!("{}", meta.session_start_time());
 
-// TimeSeries by path
-let ts = nwb.time_series("acquisition/my_ts")?;  // -> TimeSeries
-println!("{} samples", ts.len());
+    // TimeSeries by path
+    let ts = nwb.time_series("acquisition/my_ts")?; // TimeSeries
+    println!("{} samples", ts.len());
 
-// Enumerate TimeSeries in container groups
-let acq_paths  = nwb.list_acquisition()?;             // -> Vec<String>
-let proc_paths = nwb.list_processing("behavior")?;    // -> Vec<String>
+    // Enumerate TimeSeries in container groups
+    println!("{:?}", nwb.list_acquisition()?);          // Vec<String>
+    println!("{:?}", nwb.list_processing("behavior")?); // Vec<String>
 
-// Units spike times (flat)
-let spike_times = nwb.units_spike_times()?;           // -> Vec<f64>
+    // Units spike times (flat)
+    println!("{:?}", nwb.units_spike_times()?);     // Vec<f64>
 
-// Subject metadata
-let subject = nwb.subject()?;                         // -> NwbSubjectMetadata
-println!("{:?}", subject.subject_id());
+    // Subject metadata
+    let subject = nwb.subject()?;                   // NwbSubjectMetadata
+    println!("{:?}", subject.subject_id());
+    Ok(())
+}
 ```
 
 ## Quick Start — Writing
 
 ```rust
-use consus_nwb::file::NwbFileBuilder;
-use consus_nwb::model::TimeSeries;
+use aequitas::systems::si::quantities::{Frequency, Time};
+use aequitas::systems::si::units::{Hertz, Second};
+use consus_nwb::file::{NwbFile, NwbFileBuilder};
 use consus_nwb::metadata::NwbSubjectMetadata;
+use consus_nwb::model::TimeSeries;
 
-let mut builder = NwbFileBuilder::new(
-    "2.7.0",
-    "session-001",
-    "Tetrode recording from CA1",
-    "2024-01-15T10:00:00",
-)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut builder = NwbFileBuilder::new(
+        "2.7.0",
+        "session-001",
+        "Tetrode recording from CA1",
+        "2024-01-15T10:00:00",
+    )?;
 
-// TimeSeries with explicit timestamps
-builder.write_time_series(&TimeSeries::with_timestamps(
-    "lick_times",
-    vec![0.5, 1.2, 2.3],   // data
-    vec![0.5, 1.2, 2.3],   // timestamps (seconds)
-))?;
+    // TimeSeries with explicit timestamps
+    builder.write_time_series(&TimeSeries::with_timestamps_seconds(
+        "lick_times",
+        vec![0.5, 1.2, 2.3], // data
+        vec![0.5, 1.2, 2.3], // timestamps
+    ))?;
 
-// TimeSeries with uniform sample rate
-builder.write_time_series(&TimeSeries::with_rate(
-    "lfp",
-    vec![0.1, -0.1, 0.2],  // data
-    0.0,                    // starting_time (seconds)
-    30_000.0,               // rate (Hz)
-))?;
+    // TimeSeries with uniform sample rate
+    builder.write_time_series(&TimeSeries::with_rate(
+        "lfp",
+        vec![0.1, -0.1, 0.2],                       // data
+        Time::from_unit::<Second>(0.0),             // starting_time
+        Frequency::from_unit::<Hertz>(30_000.0_f32), // rate
+    ))?;
 
-// Units — flat spike times
-builder.write_units(&[0.1, 0.2, 0.5, 1.0, 1.1])?;
+    // Units — flat spike times
+    builder.write_units(&[0.1, 0.2, 0.5, 1.0, 1.1])?;
 
-// Subject metadata (all fields optional)
-builder.write_subject(&NwbSubjectMetadata::from_parts(
-    Some("sub-001".to_owned()),
-    Some("Mus musculus".to_owned()),
-    Some("M".to_owned()),
-    Some("P30".to_owned()),
-    Some("C57BL/6 mouse".to_owned()),
-))?;
+    // Subject metadata (all fields optional)
+    builder.write_subject(&NwbSubjectMetadata::from_parts(
+        Some("sub-001".to_owned()),
+        Some("Mus musculus".to_owned()),
+        Some("M".to_owned()),
+        Some("P30".to_owned()),
+        Some("C57BL/6 mouse".to_owned()),
+    ))?;
 
-let bytes: Vec<u8> = builder.finish()?;
+    let bytes: Vec<u8> = builder.finish()?;
+    assert_eq!(NwbFile::open(&bytes)?.time_series("lfp")?.len(), 3);
+    Ok(())
+}
 ```
+
+The times and rates are quantities of the `aequitas` crate, version 0.14.
 
 ## Architecture
 
-```
+```text
 consus-nwb
 ├── conventions  — NWB namespace and neurodata type resolution
 ├── file         — NwbFile (read) + NwbFileBuilder (write)

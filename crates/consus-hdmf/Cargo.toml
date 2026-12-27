@@ -13,12 +13,14 @@ description = "Hierarchical Data Modeling Framework (HDMF) DynamicTable read/wri
 readme = "README.md"
 
 [features]
-default = ["std"]
+default = ["std", "deflate"]
 std    = ["alloc", "consus-core/std", "consus-hdf5/std", "consus-io/std", "aequitas/std"]
 alloc  = ["consus-core/alloc", "consus-io/alloc", "consus-hdf5/alloc"]
+# Data that is compressed with gzip, as most of the files of other libraries are.
+deflate = ["std", "consus-hdf5/deflate"]
 
 [dependencies]
-aequitas = { version = "0.11.0", default-features = false }
+aequitas = { version = "0.14.2", default-features = false }
 consus-core = { workspace = true }
 consus-hdf5 = { workspace = true }
 consus-io   = { workspace = true }

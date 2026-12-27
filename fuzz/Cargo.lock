@@ -10,9 +10,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aequitas"
-version = "0.11.0"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6e3faed630fb2e7b938e5aea5164ac71cfb2a562ee6935e810d930ac2e18c7a"
+checksum = "8b1f905f1296a52f2b896dfaa7ad84fdc0149812f6f8e598cc61b743d03cf7f4"
 dependencies = [
  "eunomia",
  "typenum",
@@ -20,9 +20,9 @@ dependencies = [
 
 [[package]]
 name = "aequitas-runtime"
-version = "0.4.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f410725889203b53f7dff6ef21433e73c394f7fec452253158d0fd83054887d"
+checksum = "7ee3956b7fb38bffbe0e42b8ba8ef26e0a92eb2a6ad334521b92e860fc96a2a9"
 dependencies = [
  "aequitas",
  "eunomia",
@@ -75,7 +75,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "consus-compression"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "byteorder",
  "consus-core",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "consus-hdf5"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "byteorder",
  "consus-compression",

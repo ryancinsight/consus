@@ -8,8 +8,10 @@ top of `consus-hdf5`, so no `netcdf-sys` or C library is required.
 
 ```toml
 [dependencies]
-consus-netcdf = { version = "0.6", default-features = false }
+consus-netcdf = "0.6"
 ```
+
+The default feature `deflate` reads data that is compressed with gzip.
 
 ## Coverage
 
