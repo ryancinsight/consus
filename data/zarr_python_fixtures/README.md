@@ -27,7 +27,11 @@ data/zarr_python_fixtures/
     ├── v2_uncompressed_i4/
     ├── v2_gzip_f8/
     ├── v3_uncompressed_i4/
-    └── v3_gzip_f8/
+    ├── v3_gzip_f8/
+    ├── v3_sharded_f8/
+    ├── v3_sharded_index_start_i2/
+    ├── v3_sharded_bool/
+    └── v3_i1/
 ```
 
 ## Fixture Set
@@ -94,6 +98,22 @@ Coverage:
 - floating-point full-array reconstruction
 - contiguous and strided partial reads
 
+### Shards and types of one byte
+
+These have the codecs that `zarr.create_array` selects, except where the table names
+others. Their shape is `[5, 7]`, `[4, 5]` or `[3, 5]`, so the chunks at the edge are
+partly outside the array.
+
+| Fixture | Covers |
+|---------|--------|
+| `v3_sharded_f8` | Default shards: zstd inner chunks, and an index with a `crc32c` checksum at the end. One inner chunk is not stored |
+| `v3_sharded_index_start_i2` | A big-endian index with a checksum at the start, and big-endian gzip inner chunks |
+| `v3_sharded_bool` | Default shards of a type without a byte order, so the inner `bytes` codec has no `endian` |
+| `v3_i1` | Default chunks of a type without a byte order |
+
+`crates/consus-zarr/tests/zarr_python_shards.rs` reads them and compares every value
+with the manifest.
+
 ## Manifest
 
 `generated/manifest.json` is the authoritative summary of generated fixtures. It records:
@@ -131,7 +151,8 @@ From the repository root:
 py -3.13 data/zarr_python_fixtures/generate_fixtures.py
 ```
 
-This script:
+The names of fixtures as arguments generate only those, and keep the others. Without
+arguments, the script:
 
 1. deletes `data/zarr_python_fixtures/generated/`
 2. recreates all fixture stores from scratch
