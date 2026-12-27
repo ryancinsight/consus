@@ -4,11 +4,6 @@
 
 ### Fixed
 
-- [patch] The HDF5 writer rejects compression and explicit filters on contiguous
-  datasets before writing anything for them. Chunked writes now use the
-  configured DEFLATE or Zstandard level instead of always passing 6. In Python, pass
-  `layout="chunked"` and `chunk_dims` with `compression="gzip"`
-  ([#407](https://github.com/ryancinsight/consus/issues/407)).
 - [patch] Python binding: `attributes_at` returns the text of a variable-length
   string attribute, where it returned the reference to the global heap. An array
   of strings has a null byte between two of them. The bytes are those of the file,
@@ -17,6 +12,18 @@
 - [patch] The Parquet GZIP reader reserves the smaller of the declared page
   size and 1032 times the stored bytes, where it reserved the declared size.
   Its errors are unchanged.
+- [patch] Python binding: `max_chunk_bytes` of `ZarrArray.from_store` is the most that
+  a chunk may decode to, 64 MiB if it is not given
+  ([#406](https://github.com/ryancinsight/consus/issues/406)).
+
+## [consus-zarr 0.6.1]
+
+It needs `consus-compression` 0.6.1, whose codecs stop at a limit. No item is removed or
+changed in the API. What an entry says about another crate comes with the next version
+of that crate.
+
+### Fixed
+
 - [patch] `consus_zarr::chunk::write_array` stores every chunk of an unsharded
   array at the full `chunks` shape and sets the cells of an edge chunk past the
   array shape to the fill value, the layout `zarr-python` reads (it refuses a
@@ -28,33 +35,6 @@
   `write_array` returns them for a chunk shape that overflows `usize` and for a
   chunk buffer the allocator refuses; a zero chunk extent is
   `ChunkError::ChunkOutOfBounds`.
-- [patch] `consus-netcdf`, `consus-python`, and the embedded Parquet reader of
-  `consus` read contiguous data through `read_dataset_raw`. They allocated what the
-  shape stated, so a file of a few hundred bytes could end the process.
-- [patch] `consus-hdmf`, `consus-nwb`, and `consus-netcdf` declare text as UTF-8 if
-  it is not ASCII, where they declared ASCII always. The namespace text of
-  `consus-nwb` and the attributes of embedded Parquet data in `consus` are ASCII if
-  they can be, where they were UTF-8 always. Text with a null character is
-  `InvalidFormat`, since readers would cut it there. HDMF text columns and booleans
-  still have other datatypes than those of hdmf
-  ([#325](https://github.com/ryancinsight/consus/issues/325)).
-- [patch] `consus-compression` compiles with each codec alone. `blosc` and `szip`
-  failed without `std`, and so did `gzip` together with `alloc`. `gzip` now enables
-  `std`, as `deflate` does, and `zstd` and `lz4` enable `alloc`, without which they
-  had a codec that could not decompress
-  ([#403](https://github.com/ryancinsight/consus/issues/403)).
-- [minor] `Codec::decompress_into` stops at its limit in every codec of
-  `consus-compression`. Only `deflate` did. `gzip`, `zlib`, raw DEFLATE, `zstd` and
-  `lz4` decoded the whole stream and then compared its length, and `szip` refused a
-  result shorter than the limit. `zstd` and `lz4` keep the allocation of the buffer,
-  as `deflate` does. `zstd` and `lz4` have no other limit there, so a
-  chunk over 64 MiB decodes if the caller has room for it. `lz4` refuses a stated
-  size above what the block can produce
-  ([#402](https://github.com/ryancinsight/consus/issues/402)).
-- [patch] `consus_raster::png::decode_rgba` stops inflating at the size of the
-  image. A PNG of 4 by 4 pixels with 700 MiB of zeros took 754 MB to refuse, for
-  any `max_working_bytes`
-  ([#402](https://github.com/ryancinsight/consus/issues/402)).
 - [minor] `consus-zarr` decodes a chunk to at most the size that the array gives it,
   and that has to be within 64 MiB. A gzip chunk of 713 kB took 754 MB. A longer
   chunk is `ChunkError::UnexpectedLength`, also from `read_chunk` and for the inner
@@ -75,30 +55,6 @@
 - [patch] The `bytes` codec of `consus-zarr` swaps the two parts of a complex number,
   and each character of a `U` string, as zarr-python does. It reversed the whole
   element, which exchanged the real and the imaginary part.
-- [minor] `consus-hdf5` reads datasets with a data layout message of version 1 or 2,
-  which HDF5 wrote before 1.6.3, and so did MATLAB up to 7.4 for v7.3 files. They
-  were `InvalidFormat`. `DataLayout::data_size` is `None` for contiguous data in
-  them, since the message does not state it
-  ([#404](https://github.com/ryancinsight/consus/issues/404)).
-- [minor] `consus-hdf5` reads and writes compact datasets, which have their data in
-  the object header, up to 65,531 bytes. The writer put them elsewhere and stated a
-  size of 0, so the data was lost, and reads were `UnsupportedFeature`. `consus-mat`
-  reads them too, where it had an error of its own
-  ([#346](https://github.com/ryancinsight/consus/issues/346)).
-- [patch] The writer of `consus-hdf5` refuses a dataset that libhdf5 cannot open,
-  before anything is written: a virtual layout is `UnsupportedFeature`, where it
-  wrote a layout message without the sources, and data that is not as long as the
-  shape needs is `ShapeError` for a contiguous dataset, as it was for a chunked one.
-  `encode_layout` and `add_virtual_dataset` refuse a virtual and a compact layout
-  ([#405](https://github.com/ryancinsight/consus/issues/405)).
-- [patch] `consus-hdf5` reads a chunk that `szip` made longer by more than an eighth
-  before another filter. An unlimited dataset of more than 65,535 chunks is refused
-  before its chunks are written.
-- [patch] `consus-netcdf` writes a dimension without records as an empty scale. It was
-  a scalar without data, whose value h5py could not read, and it came back with the
-  size 1 (part of [#297](https://github.com/ryancinsight/consus/issues/297)).
-- [minor] `read_string_dataset` of `consus-nwb` reads variable-length text from chunked
-  and compact datasets, where it was `UnsupportedFeature`.
 - [patch] `read_array` and `write_array_selection` of `consus-zarr` go through the
   elements that each chunk has of the selection, where every chunk went through the
   whole selection. The time grew with the square of the array: 64 MiB of bytes in
@@ -135,7 +91,72 @@
   shard that there is no memory for, where the process ended.
   `ShardingConfig::total_inner_chunks` is `usize::MAX` where it overflowed.
 
-## [consus-mat 0.6.0] - Unreleased
+## [consus-hdf5 0.7.1]
+
+It needs `consus-compression` 0.6.1. No item is removed or changed in the API. What an
+entry says about another crate comes with the next version of that crate.
+
+### Fixed
+
+- [patch] The HDF5 writer rejects compression and explicit filters on contiguous
+  datasets before writing anything for them. Chunked writes now use the
+  configured DEFLATE or Zstandard level instead of always passing 6. In Python, pass
+  `layout="chunked"` and `chunk_dims` with `compression="gzip"`
+  ([#407](https://github.com/ryancinsight/consus/issues/407)).
+- [minor] `consus-hdf5` reads datasets with a data layout message of version 1 or 2,
+  which HDF5 wrote before 1.6.3, and so did MATLAB up to 7.4 for v7.3 files. They
+  were `InvalidFormat`. `DataLayout::data_size` is `None` for contiguous data in
+  them, since the message does not state it
+  ([#404](https://github.com/ryancinsight/consus/issues/404)).
+- [minor] `consus-hdf5` reads and writes compact datasets, which have their data in
+  the object header, up to 65,531 bytes. The writer put them elsewhere and stated a
+  size of 0, so the data was lost, and reads were `UnsupportedFeature`. `consus-mat`
+  reads them too, where it had an error of its own
+  ([#346](https://github.com/ryancinsight/consus/issues/346)).
+- [patch] The writer of `consus-hdf5` refuses a dataset that libhdf5 cannot open,
+  before anything is written: a virtual layout is `UnsupportedFeature`, where it
+  wrote a layout message without the sources, and data that is not as long as the
+  shape needs is `ShapeError` for a contiguous dataset, as it was for a chunked one.
+  `encode_layout` and `add_virtual_dataset` refuse a virtual and a compact layout
+  ([#405](https://github.com/ryancinsight/consus/issues/405)).
+- [patch] `consus-hdf5` reads a chunk that `szip` made longer by more than an eighth
+  before another filter. An unlimited dataset of more than 65,535 chunks is refused
+  before its chunks are written.
+
+## [consus-raster 0.6.2]
+
+It needs `consus-compression` 0.6.1 and `aequitas` 0.14.2.
+
+### Fixed
+
+- [patch] `consus_raster::png::decode_rgba` stops inflating at the size of the
+  image. A PNG of 4 by 4 pixels with 700 MiB of zeros took 754 MB to refuse, for
+  any `max_working_bytes`
+  ([#402](https://github.com/ryancinsight/consus/issues/402)).
+
+## [consus-compression 0.6.1]
+
+No item is removed or changed in the API.
+
+### Fixed
+
+- [patch] `consus-compression` compiles with each codec alone. `blosc` and `szip`
+  failed without `std`, and so did `gzip` together with `alloc`. `gzip` now enables
+  `std`, as `deflate` does, and `zstd` and `lz4` enable `alloc`, without which they
+  had a codec that could not decompress
+  ([#403](https://github.com/ryancinsight/consus/issues/403)).
+- [minor] `Codec::decompress_into` stops at its limit in every codec of
+  `consus-compression`. Only `deflate` did. `gzip`, `zlib`, raw DEFLATE, `zstd` and
+  `lz4` decoded the whole stream and then compared its length, and `szip` refused a
+  result shorter than the limit. `zstd` and `lz4` keep the allocation of the buffer,
+  as `deflate` does. `zstd` and `lz4` have no other limit there, so a
+  chunk over 64 MiB decodes if the caller has room for it. `lz4` refuses a stated
+  size above what the block can produce
+  ([#402](https://github.com/ryancinsight/consus/issues/402)).
+
+## [consus-mat 0.6.0]
+
+It needs `consus-hdf5` 0.7.1.
 
 ### Breaking
 
@@ -187,6 +208,8 @@
 - [patch] `consus-mat` bounds the walk through the groups of a MAT v7.3 file. A
   group that links to itself overflowed the stack, and a chain of groups that
   link twice to the next had no practical end. Both are now errors.
+- [minor] `consus-mat` reads compact datasets of a MAT v7.3 file, where it returned
+  `UnsupportedFeature` ([#346](https://github.com/ryancinsight/consus/issues/346)).
 - [patch] `consus-mat` copies each MAT v5 matrix once less, and decodes text,
   sparse indices, and big-endian values in loops compiled for the stored type. A
   dense array of 2 million doubles loads in half the time and memory, a sparse
@@ -265,7 +288,10 @@
   FITS 4.0 section 7.2.3 requires
   ([#288](https://github.com/ryancinsight/consus/issues/288)).
 
-## [consus-hdmf / consus-netcdf / consus-nwb 0.6.0] - Unreleased
+## [consus-hdmf / consus-netcdf / consus-nwb 0.6.0]
+
+They need `consus-hdf5` 0.7.1 and `aequitas` 0.14.2, whose types are in their API. What
+an entry says about another crate comes with the next version of that crate.
 
 ### Breaking
 
@@ -296,6 +322,24 @@
   calendar. TODO(aequitas#248): no epoch instant, and `scale_factor` is
   still the CF formula rather than a counts-to-quantity map. `NetcdfVariable::new`
   still takes a `String` name.
+
+### Fixed
+
+- [patch] `consus-netcdf`, `consus-python`, and the embedded Parquet reader of
+  `consus` read contiguous data through `read_dataset_raw`. They allocated what the
+  shape stated, so a file of a few hundred bytes could end the process.
+- [patch] `consus-hdmf`, `consus-nwb`, and `consus-netcdf` declare text as UTF-8 if
+  it is not ASCII, where they declared ASCII always. The namespace text of
+  `consus-nwb` and the attributes of embedded Parquet data in `consus` are ASCII if
+  they can be, where they were UTF-8 always. Text with a null character is
+  `InvalidFormat`, since readers would cut it there. HDMF text columns and booleans
+  still have other datatypes than those of hdmf
+  ([#325](https://github.com/ryancinsight/consus/issues/325)).
+- [patch] `consus-netcdf` writes a dimension without records as an empty scale. It was
+  a scalar without data, whose value h5py could not read, and it came back with the
+  size 1 (part of [#297](https://github.com/ryancinsight/consus/issues/297)).
+- [minor] `read_string_dataset` of `consus-nwb` reads variable-length text from chunked
+  and compact datasets, where it was `UnsupportedFeature`.
 
 ## [consus-hdf5 0.7.0]
 

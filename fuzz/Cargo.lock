@@ -75,7 +75,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "consus-compression"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "byteorder",
  "consus-core",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "consus-hdf5"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "byteorder",
  "consus-compression",

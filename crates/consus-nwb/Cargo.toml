@@ -16,7 +16,7 @@ std    = ["alloc", "consus-core/std", "consus-hdf5/std", "consus-io/std", "aequi
 alloc  = ["consus-core/alloc", "consus-io/alloc", "consus-hdf5/alloc"]
 
 [dependencies]
-aequitas = { version = "0.11.0", default-features = false }
+aequitas = { version = "0.14.2", default-features = false }
 consus-core = { workspace = true }
 consus-hdf5 = { workspace = true }
 consus-io   = { workspace = true }

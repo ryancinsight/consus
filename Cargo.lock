@@ -52,19 +52,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aequitas"
-version = "0.11.0"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6e3faed630fb2e7b938e5aea5164ac71cfb2a562ee6935e810d930ac2e18c7a"
-dependencies = [
- "eunomia",
- "typenum",
-]
-
-[[package]]
-name = "aequitas"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe41f8003444281beb1724a105e7e98b991978a581474588614d9fb23fa4fff8"
+checksum = "8b1f905f1296a52f2b896dfaa7ad84fdc0149812f6f8e598cc61b743d03cf7f4"
 dependencies = [
  "eunomia",
  "typenum",
@@ -72,11 +62,11 @@ dependencies = [
 
 [[package]]
 name = "aequitas-runtime"
-version = "0.4.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f410725889203b53f7dff6ef21433e73c394f7fec452253158d0fd83054887d"
+checksum = "7ee3956b7fb38bffbe0e42b8ba8ef26e0a92eb2a6ad334521b92e860fc96a2a9"
 dependencies = [
- "aequitas 0.11.0",
+ "aequitas",
  "eunomia",
  "num-bigint",
  "num-rational",
@@ -327,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "consus-compression"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "byteorder",
  "consus-core",
@@ -351,7 +341,7 @@ dependencies = [
 name = "consus-fits"
 version = "0.7.0"
 dependencies = [
- "aequitas 0.11.0",
+ "aequitas",
  "aequitas-runtime",
  "consus-compression",
  "consus-core",
@@ -361,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "consus-hdf5"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "byteorder",
  "consus-compression",
@@ -381,7 +371,7 @@ dependencies = [
 name = "consus-hdmf"
 version = "0.6.0"
 dependencies = [
- "aequitas 0.11.0",
+ "aequitas",
  "consus-core",
  "consus-hdf5",
  "consus-io",
@@ -431,7 +421,7 @@ dependencies = [
 name = "consus-netcdf"
 version = "0.6.0"
 dependencies = [
- "aequitas 0.11.0",
+ "aequitas",
  "aequitas-runtime",
  "consus-core",
  "consus-hdf5",
@@ -456,7 +446,7 @@ dependencies = [
 name = "consus-nwb"
 version = "0.6.0"
 dependencies = [
- "aequitas 0.11.0",
+ "aequitas",
  "consus-core",
  "consus-hdf5",
  "consus-io",
@@ -500,9 +490,9 @@ dependencies = [
 
 [[package]]
 name = "consus-raster"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
- "aequitas 0.12.0",
+ "aequitas",
  "apollo-dctdst-core",
  "consus-compression",
  "jpeg-encoder",
@@ -513,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "consus-zarr"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "consus-compression",
  "consus-core",
@@ -650,9 +640,9 @@ dependencies = [
 
 [[package]]
 name = "eunomia"
-version = "0.13.5"
+version = "0.13.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72709d9d054992f0348a97588bcf3e0f9ca0e9f6113a1217dc07e9826651551a"
+checksum = "007182c12437180916156935d46aaa1dbc67aa6335a4e5f7545ccf62495108b4"
 dependencies = [
  "bytemuck",
  "libm",
