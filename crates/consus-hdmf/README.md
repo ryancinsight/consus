@@ -17,8 +17,10 @@ Python 4.x and NWB 2.x files:
 
 ```toml
 [dependencies]
-consus-hdmf = { version = "0.6", default-features = false }
+consus-hdmf = "0.6"
 ```
+
+The default feature `deflate` reads data that is compressed with gzip.
 
 It is used by `consus-nwb`, and is available directly for other HDMF-based
 specifications.
