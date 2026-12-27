@@ -110,6 +110,13 @@ jobs:
         run: cargo check --locked -p consus-core --no-default-features
       - name: cargo check (consus-hdf5, alloc without std)
         run: cargo check --locked -p consus-hdf5 --no-default-features --features alloc
+      # Another crate in a build can enable `alloc` of consus-core alone.
+      - name: cargo check (no_std crates, consus-core with alloc)
+        run: |
+          for package in consus-io consus-compression consus-hdf5; do
+            cargo check --locked -p "$package" -p consus-core \
+              --no-default-features --features consus-core/alloc
+          done
 
   test:
     # Pull requests run one OS; the 3-OS matrix runs on schedule,

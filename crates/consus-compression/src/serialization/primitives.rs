@@ -9,24 +9,6 @@
 //! All decoding functions operate on `&[u8]` and require no allocator.
 //! Encoding functions that produce variable-length output require `alloc`
 //! (for `Vec<u8>` growth).
-//!
-//! ## Note on error construction
-//!
-//! `consus-core` supports both diagnostic-rich `alloc` errors and compact
-//! no-alloc errors. This module preserves the diagnostic message when `alloc`
-//! is enabled and constructs the corresponding compact variant otherwise.
-
-#[cfg(feature = "alloc")]
-fn invalid_format(message: &str) -> consus_core::Error {
-    consus_core::Error::InvalidFormat {
-        message: alloc::string::String::from(message),
-    }
-}
-
-#[cfg(not(feature = "alloc"))]
-fn invalid_format(_message: &str) -> consus_core::Error {
-    consus_core::Error::InvalidFormat {}
-}
 
 /// Maximum number of bytes in a ULEB128-encoded `u64`.
 ///
@@ -84,7 +66,9 @@ pub fn decode_uleb128(input: &[u8]) -> consus_core::Result<(u64, usize)> {
 
     for (i, &byte) in input.iter().enumerate() {
         if i >= ULEB128_MAX_BYTES {
-            return Err(invalid_format("ULEB128 encoding exceeds 10 bytes"));
+            return Err(consus_core::Error::invalid_format(
+                "ULEB128 encoding exceeds 10 bytes",
+            ));
         }
 
         let low7 = (byte & 0x7F) as u64;
@@ -97,7 +81,9 @@ pub fn decode_uleb128(input: &[u8]) -> consus_core::Result<(u64, usize)> {
     }
 
     // Reached end of slice with continuation bit still set.
-    Err(invalid_format("truncated ULEB128 encoding"))
+    Err(consus_core::Error::invalid_format(
+        "truncated ULEB128 encoding",
+    ))
 }
 
 /// Encode an `i64` as a signed LEB128 variable-length integer.
@@ -144,7 +130,9 @@ pub fn decode_sleb128(input: &[u8]) -> consus_core::Result<(i64, usize)> {
 
     for (i, &b) in input.iter().enumerate() {
         if i >= SLEB128_MAX_BYTES {
-            return Err(invalid_format("SLEB128 encoding exceeds 10 bytes"));
+            return Err(consus_core::Error::invalid_format(
+                "SLEB128 encoding exceeds 10 bytes",
+            ));
         }
 
         last_byte = b;
@@ -164,7 +152,9 @@ pub fn decode_sleb128(input: &[u8]) -> consus_core::Result<(i64, usize)> {
 
     // Reached end of slice with continuation bit still set.
     let _ = last_byte;
-    Err(invalid_format("truncated SLEB128 encoding"))
+    Err(consus_core::Error::invalid_format(
+        "truncated SLEB128 encoding",
+    ))
 }
 
 /// Read a NUL-terminated byte string from a slice.
@@ -178,7 +168,9 @@ pub fn decode_sleb128(input: &[u8]) -> consus_core::Result<(i64, usize)> {
 pub fn read_null_terminated(input: &[u8]) -> consus_core::Result<(&[u8], usize)> {
     match input.iter().position(|&b| b == 0) {
         Some(pos) => Ok((&input[..pos], pos + 1)),
-        None => Err(invalid_format("no NUL terminator found in input")),
+        None => Err(consus_core::Error::invalid_format(
+            "no NUL terminator found in input",
+        )),
     }
 }
 

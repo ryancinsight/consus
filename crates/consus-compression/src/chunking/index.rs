@@ -95,33 +95,27 @@ pub fn chunk_grid_shape_fixed(
     let ndim = dataset_shape.len();
 
     if chunk_shape.len() != ndim {
-        return Err(consus_core::Error::ShapeError {
-            #[cfg(feature = "alloc")]
-            message: alloc::format!(
-                "rank mismatch: dataset_shape has {} dimensions, chunk_shape has {}",
-                ndim,
-                chunk_shape.len()
-            ),
-        });
+        return Err(consus_core::Error::shape(format_args!(
+            "rank mismatch: dataset_shape has {} dimensions, chunk_shape has {}",
+            ndim,
+            chunk_shape.len()
+        )));
     }
 
     if output.len() < ndim {
-        return Err(consus_core::Error::ShapeError {
-            #[cfg(feature = "alloc")]
-            message: alloc::format!(
-                "output buffer too small: need {} slots, got {}",
-                ndim,
-                output.len()
-            ),
-        });
+        return Err(consus_core::Error::shape(format_args!(
+            "output buffer too small: need {} slots, got {}",
+            ndim,
+            output.len()
+        )));
     }
 
     for i in 0..ndim {
         if chunk_shape[i] == 0 {
-            return Err(consus_core::Error::ShapeError {
-                #[cfg(feature = "alloc")]
-                message: alloc::format!("chunk_shape[{}] is zero", i),
-            });
+            return Err(consus_core::Error::shape(format_args!(
+                "chunk_shape[{}] is zero",
+                i
+            )));
         }
         output[i] = dataset_shape[i].div_ceil(chunk_shape[i]);
     }
