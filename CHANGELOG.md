@@ -18,6 +18,27 @@
 - [patch] Python binding: `max_chunk_bytes` of `ZarrArray.from_store` is the most that
   a chunk may decode to, 64 MiB if it is not given
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
+
+## [consus 0.7.0]
+
+### Breaking
+
+- [minor] `consus` 0.7.0 has `consus-hdf5` 0.7.2, `consus-netcdf` 0.6.0, `consus-zarr`
+  0.7.1, `consus-fits` 0.7.0 and `consus-compression` 0.6.1, whose types are in its API.
+  Their sections have what changes with them. Zarr shards that earlier versions wrote
+  for an array that declares `index_codecs` or `index_location` can need to be written
+  again, as the section of `consus-zarr` 0.7.1 says.
+
+### Fixed
+
+- [patch] `consus::hybrid` reads embedded Parquet data within the limits of
+  `consus-hdf5`. It allocated the size that the file states, so a small file could end
+  the process.
+
+## [consus-zarr 0.7.1]
+
+### Fixed
+
 - [patch] `consus_zarr::chunk::read_array` and `write_array` store the index of a shard
   with its `index_codecs` (`bytes` of either byte order, then `crc32c`) and at its
   `index_location`, which they ignored. They read the shards that `zarr-python` writes
@@ -258,7 +279,7 @@ It needs `consus-hdf5` 0.7.1.
   matrix of 2 million elements in a quarter of the time and half the memory, and
   UTF-16 text in a ninth of the time.
 
-## [consus-fits 0.7.0] - Unreleased
+## [consus-fits 0.7.0]
 
 ### Breaking
 
