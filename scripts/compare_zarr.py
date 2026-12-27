@@ -170,6 +170,16 @@ def test_1d_int32() -> None:
     print("[PASS] test_1d_int32")
 
 
+def test_chunk_over_64_mib() -> None:
+    """A gzip chunk above the default budget of the Rust readers round-trips."""
+    size = (64 << 20) + 8
+    data = bytes(size)
+    arr = consus.PyZarrArray([size // 8], [size // 8], "<f8", "gzip")
+    arr.write_chunk([0], data)
+    assert arr.read_chunk([0]) == data
+    print("[PASS] test_chunk_over_64_mib")
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -180,7 +190,13 @@ def main() -> None:
     print("consus module:", consus)
 
     failures: list[str] = []
-    for fn in (test_consus_to_zarr, test_zarr_to_consus, test_1d_int32):
+    tests = (
+        test_consus_to_zarr,
+        test_zarr_to_consus,
+        test_1d_int32,
+        test_chunk_over_64_mib,
+    )
+    for fn in tests:
         try:
             fn()
         except Exception as exc:
@@ -191,7 +207,7 @@ def main() -> None:
         print(f"\n{len(failures)} test(s) FAILED: {failures}", file=sys.stderr)
         sys.exit(1)
     else:
-        print(f"\nAll {3} zarr compatibility tests PASSED.")
+        print(f"\nAll {len(tests)} zarr compatibility tests PASSED.")
 
 
 if __name__ == "__main__":

@@ -2,9 +2,10 @@
 //!
 //! Exposes `ZarrArray` which wraps an `InMemoryStore` + `ArrayMetadata`.
 
+use consus_core::ParseBudget;
 use consus_zarr::{
-    read_chunk, write_chunk, ArrayMetadata, ArrayMetadataV2, ChunkError, ChunkKeySeparator,
-    InMemoryStore, Store,
+    read_chunk_with_budget, write_chunk, ArrayMetadata, ArrayMetadataV2, ChunkError,
+    ChunkKeySeparator, InMemoryStore, Store,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -136,7 +137,13 @@ impl PyZarrArray {
         let data = {
             let guard = locking::read(&self.store, py, "ZarrArray")?;
             let store = &*guard;
-            py.detach(|| read_chunk(store, "", &coords, &self.meta))
+            // The caller stated the chunk shape and wrote the chunk, so that is
+            // the only limit.
+            let budget = ParseBudget {
+                max_alloc_bytes: usize::MAX,
+                ..ParseBudget::DEFAULT
+            };
+            py.detach(|| read_chunk_with_budget(store, "", &coords, &self.meta, &budget))
                 .map_err(|e: ChunkError| PyRuntimeError::new_err(format!("{e}")))?
         };
         Ok(PyBytes::new(py, &data).unbind())
