@@ -21,7 +21,7 @@
 //! | Name | Description |
 //! |------|-------------|
 //! | `"bytes"` | Raw byte transport with endianness |
-//! | `"crc32"` | CRC-32 checksum filter |
+//! | `"crc32c"` | CRC-32C checksum |
 //! | `"gzip"` | Gzip compression |
 //! | `"zstd"` | Zstandard compression |
 //! | `"lz4"` | LZ4 compression |
@@ -371,7 +371,8 @@ impl ZarrJson {
     /// Inverse of to_array_canonical: round-tripping through
     /// from_array_metadata -> serialize -> parse -> to_array_canonical
     /// preserves shape, chunks, dtype, order, codecs, and
-    /// chunk_key_encoding.
+    /// chunk_key_encoding. Nothing is translated, so the result for the metadata of a
+    /// v2 array is not valid Zarr v3. write_zarr_json translates it.
     pub fn from_array_metadata(meta: &ArrayMetadata) -> Self {
         ZarrJson::Array {
             zarr_format: 3,
@@ -524,32 +525,35 @@ fn fill_value_to_json_v3(fv: &FillValue) -> FillValueJsonV3 {
 
 /// Map a canonical Codec to its Zarr v3 JSON CodecSpec.
 #[cfg(feature = "alloc")]
-fn codec_to_spec(codec: &Codec) -> CodecSpec {
-    let configuration = if codec.configuration.is_empty() {
-        None
-    } else {
-        let mut map = serde_json::Map::new();
-        for (k, v) in &codec.configuration {
-            let json_val = if let Ok(n) = v.parse::<i64>() {
-                serde_json::Value::Number(serde_json::Number::from(n))
-            } else if let Ok(f) = v.parse::<f64>() {
-                serde_json::Value::Number(
-                    serde_json::Number::from_f64(f).unwrap_or_else(|| serde_json::Number::from(0)),
-                )
-            } else if v == "true" {
-                serde_json::Value::Bool(true)
-            } else if v == "false" {
-                serde_json::Value::Bool(false)
-            } else {
-                serde_json::Value::String(v.clone())
-            };
-            map.insert(k.clone(), json_val);
-        }
-        Some(map)
-    };
+pub(super) fn codec_to_spec(codec: &Codec) -> CodecSpec {
+    let configuration = codec
+        .configuration
+        .iter()
+        .map(|(key, text)| (key.clone(), config_json(text)))
+        .collect();
     CodecSpec {
         name: codec.name.clone(),
-        configuration,
+        // `zarr-python` refuses a `null`, and for some codecs an absent one.
+        configuration: Some(configuration),
+    }
+}
+
+/// The JSON value that [`config_text`] has made `text` from.
+#[cfg(feature = "alloc")]
+fn config_json(text: &str) -> serde_json::Value {
+    if let Ok(n) = text.parse::<i64>() {
+        return n.into();
+    }
+    if let Ok(f) = text.parse::<f64>() {
+        return serde_json::Number::from_f64(f)
+            .unwrap_or_else(|| serde_json::Number::from(0))
+            .into();
+    }
+    let is_structure = text.starts_with(['[', '{']);
+    match serde_json::from_str(text) {
+        Ok(value) if is_structure => value,
+        Ok(value @ serde_json::Value::Bool(_)) => value,
+        _ => text.into(),
     }
 }
 
@@ -562,17 +566,25 @@ fn codec_to_spec(codec: &Codec) -> CodecSpec {
 /// ## Contract
 ///
 /// - array_key is the store-relative prefix (no trailing slash).
-/// - The written JSON is spec-compliant Zarr v3 zarr.json for an array node.
-/// - Returns WriteZarrJsonError::Serialize if serialization fails or
-///   WriteZarrJsonError::Store if the store write fails.
+/// - The written JSON is spec-compliant Zarr v3 zarr.json for an array node, and
+///   describes the chunks that write_array stores for `meta`. Metadata of a v2 array is
+///   translated: `"<f8"` is `"float64"`, and its byte order is in a `bytes` codec. So is
+///   what earlier versions of this crate accepted, such as the byte order `"native"`,
+///   the name `"crc32"` for `crc32c`, and no `index_codecs` for a shard.
+/// - Returns WriteZarrJsonError::Serialize if serialization fails, or if a v2 array has
+///   no such translation: with its elements in Fortran order, a dtype that v3 does not
+///   name, or a codec other than gzip and zstd.
+/// - Returns WriteZarrJsonError::Store if the store write fails.
 #[cfg(feature = "std")]
 pub fn write_zarr_json<S: crate::store::Store>(
     store: &mut S,
     array_key: &str,
     meta: &ArrayMetadata,
 ) -> Result<(), WriteZarrJsonError> {
-    let doc = ZarrJson::from_array_metadata(meta);
-    let json = doc.to_json().map_err(WriteZarrJsonError::Serialize)?;
+    let json = super::v3_translation::to_v3(meta)
+        .map_err(|message| SerializeError::Json(serde::ser::Error::custom(message)))
+        .and_then(|meta| ZarrJson::from_array_metadata(&meta).to_json())
+        .map_err(WriteZarrJsonError::Serialize)?;
     let meta_key = alloc::format!("{array_key}/zarr.json");
     store
         .set(&meta_key, json.as_bytes())

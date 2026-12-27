@@ -10,9 +10,9 @@ use crate::chunk::error::ChunkError;
 #[cfg(feature = "alloc")]
 use crate::chunk::selection::Selection;
 #[cfg(feature = "alloc")]
-use crate::metadata::ArrayMetadata;
+use crate::metadata::{ArrayMetadata, Codec};
 #[cfg(feature = "alloc")]
-use crate::shard::{INDEX_ENTRY, ShardingConfig, stored_inner_chunk, try_write_shard};
+use crate::shard::{ShardIndex, ShardingConfig};
 #[cfg(feature = "alloc")]
 use crate::store::Store;
 #[cfg(feature = "alloc")]
@@ -20,11 +20,10 @@ use alloc::{borrow::Cow, collections::BTreeMap, string::ToString, vec::Vec};
 #[cfg(feature = "alloc")]
 use consus_core::ParseBudget;
 
-/// Where the inner chunks of a shard are in its index.
+/// The index of a shard, and where the inner chunks are in it.
 #[cfg(feature = "alloc")]
 struct InnerGrid {
-    /// The number of inner chunks in a shard.
-    total: usize,
+    index: ShardIndex,
     strides: Vec<usize>,
 }
 
@@ -34,24 +33,36 @@ impl InnerGrid {
     ///
     /// [`ChunkError::ChunkOutOfBounds`] if the inner chunks have another number of
     /// dimensions than the shards, or a zero, and [`ChunkError::ChunkSizeOverflow`]
-    /// if the index is larger than a buffer can be.
-    fn new(shards: &[usize], config: &ShardingConfig) -> Result<Self, ChunkError> {
+    /// if the index is larger than a buffer can be, and
+    /// [`ChunkError::InvalidCodecConfiguration`] if `codecs` declare an index that is
+    /// not supported.
+    fn new(
+        shards: &[usize],
+        config: &ShardingConfig,
+        codecs: &[Codec],
+    ) -> Result<Self, ChunkError> {
         check_extents(&config.inner_chunk_shape, shards.len())?;
         let per_dim = config.inner_chunks_per_dim(shards);
         let total = per_dim
             .iter()
             .try_fold(1usize, |total, &count| total.checked_mul(count))
-            // A buffer has at most `isize::MAX` bytes.
-            .filter(|&total| total <= isize::MAX as usize / INDEX_ENTRY)
+            .ok_or(ChunkError::ChunkSizeOverflow)?;
+        let index = ShardIndex::declared(codecs, total)
+            .map_err(|error| match error {
+                consus_core::Error::InvalidFormat { message } => {
+                    ChunkError::InvalidCodecConfiguration(message)
+                }
+                error => ChunkError::InvalidCodecConfiguration(error.to_string()),
+            })?
             .ok_or(ChunkError::ChunkSizeOverflow)?;
         Ok(Self {
-            total,
+            index,
             strides: strides(per_dim.into_iter(), 'C'),
         })
     }
 
     /// The number of an inner chunk in the index of the shard.
-    fn index(&self, spans: &[Span]) -> usize {
+    fn number(&self, spans: &[Span]) -> usize {
         spans
             .iter()
             .zip(&self.strides)
@@ -73,7 +84,7 @@ pub(crate) fn read_array_sharded<S: Store>(
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
     let mut layout = ChunkLayout::new(&shard_cfg.inner_chunk_shape, 'C', element_size)?;
     let mut shards = ChunkWalk::new(&steps, &meta.shape, &meta.chunks)?;
-    let grid = InnerGrid::new(&meta.chunks, shard_cfg)?;
+    let grid = InnerGrid::new(&meta.chunks, shard_cfg, &meta.codecs)?;
     let mut output = try_expand_fill_value(
         &meta.fill_value,
         &meta.dtype,
@@ -98,9 +109,14 @@ pub(crate) fn read_array_sharded<S: Store>(
             Err(error) => return Err(ChunkError::StoreError(error.to_string())),
         };
 
+        let shard = grid
+            .index
+            .open(&shard)
+            .map_err(|_| ChunkError::DecompressFailed)?;
         let mut inner = shards.inside(&shard_cfg.inner_chunk_shape)?;
         while let Some(spans) = inner.next() {
-            let Some(stored) = stored_inner_chunk(&shard, grid.index(spans), grid.total)
+            let Some(stored) = shard
+                .chunk(grid.number(spans))
                 .map_err(|_| ChunkError::DecompressFailed)?
             else {
                 continue;
@@ -135,7 +151,7 @@ pub(crate) fn write_array_sharded<S: Store>(
     }
     let mut layout = ChunkLayout::new(&shard_cfg.inner_chunk_shape, 'C', element_size)?;
     let mut shards = ChunkWalk::new(&steps, &meta.shape, &meta.chunks)?;
-    let grid = InnerGrid::new(&meta.chunks, shard_cfg)?;
+    let grid = InnerGrid::new(&meta.chunks, shard_cfg, &meta.codecs)?;
     if selected_elements(&steps) == 0 {
         return Ok(());
     }
@@ -157,10 +173,12 @@ pub(crate) fn write_array_sharded<S: Store>(
             let chunk = padded.for_region(spans)?;
             let chunk_strides = layout.strides_in(chunk.len(), spans)?;
             region.scatter(spans, (data, &data_strides), (chunk, chunk_strides))?;
-            inner_chunks.insert(grid.index(spans), codecs.encode(chunk)?.into_owned());
+            inner_chunks.insert(grid.number(spans), codecs.encode(chunk)?.into_owned());
         }
-        let shard =
-            try_write_shard(&inner_chunks, grid.total).ok_or(ChunkError::AllocationFailed)?;
+        let shard = grid
+            .index
+            .write(&inner_chunks)
+            .ok_or(ChunkError::AllocationFailed)?;
         let key = chunk_key_for_array(array_key, &coords, &meta.chunk_key_encoding);
         store
             .set(&key, &shard)

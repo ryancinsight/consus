@@ -13,8 +13,13 @@
 //! - Chunk key encoding
 //! - Dimension names
 //! - Fill value handling
+//! - What write_zarr_json makes of the metadata of v2 arrays and of shards
 
-use consus_zarr::metadata::ZarrJson;
+use consus_zarr::chunk::{Selection, read_array, write_array};
+use consus_zarr::metadata::{ArrayMetadata, ArrayMetadataV2, ZarrJson};
+use consus_zarr::store::{InMemoryStore, Store};
+use consus_zarr::write_zarr_json;
+use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
 // zarr.json array parsing tests
@@ -921,5 +926,256 @@ fn array_with_attributes() {
             // V3 array metadata may not have attributes field in our current representation
         }
         ZarrJson::Group { .. } => panic!("expected array"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// write_zarr_json
+// ---------------------------------------------------------------------------
+
+/// The metadata of a v2 array, with `more` in place of the defaults.
+fn v2(more: Value) -> ArrayMetadata {
+    let mut json = json!({
+        "zarr_format": 2, "shape": [3, 4], "chunks": [2, 2], "dtype": "<f8",
+        "compressor": null, "filters": null, "fill_value": 0, "order": "C",
+    });
+    let object = json.as_object_mut().unwrap();
+    object.extend(more.as_object().unwrap().clone());
+    ArrayMetadataV2::parse(&json.to_string())
+        .expect("the metadata parses")
+        .to_canonical()
+}
+
+/// The metadata of a v3 array of two dimensions.
+fn v3(data_type: &str, codecs: Value) -> ArrayMetadata {
+    let json = json!({
+        "zarr_format": 3, "node_type": "array", "shape": [3, 4], "data_type": data_type,
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2, 2]}},
+        "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+        "codecs": codecs, "fill_value": 0,
+    });
+    ZarrJson::parse(&json.to_string())
+        .ok()
+        .and_then(|document| document.to_array_canonical())
+        .expect("the metadata is that of an array")
+}
+
+fn written(meta: &ArrayMetadata) -> Result<Value, String> {
+    let mut store = InMemoryStore::new();
+    match write_zarr_json(&mut store, "a", meta) {
+        Ok(()) => Ok(serde_json::from_slice(&store.get("a/zarr.json").unwrap()).unwrap()),
+        Err(error) => {
+            assert!(store.list("").unwrap().is_empty());
+            Err(error.to_string())
+        }
+    }
+}
+
+fn bytes(endian: &str) -> Value {
+    json!({"name": "bytes", "configuration": {"endian": endian}})
+}
+
+const HOST: &str = if cfg!(target_endian = "big") {
+    "big"
+} else {
+    "little"
+};
+
+/// Zarr v3 states the byte order in a codec, and not in the name of the data type.
+#[test]
+fn the_data_type_of_a_v2_array_gets_its_v3_name() {
+    for (dtype, name, order) in [
+        ("|b1", "bool", HOST),
+        ("|i1", "int8", HOST),
+        ("|u1", "uint8", HOST),
+        ("<i2", "int16", "little"),
+        (">i4", "int32", "big"),
+        ("<i8", "int64", "little"),
+        (">u2", "uint16", "big"),
+        ("<u4", "uint32", "little"),
+        (">u8", "uint64", "big"),
+        ("<f2", "float16", "little"),
+        ("<f4", "float32", "little"),
+        (">f8", "float64", "big"),
+        ("<c8", "complex64", "little"),
+        (">c16", "complex128", "big"),
+    ] {
+        let json = written(&v2(json!({ "dtype": dtype }))).unwrap();
+        assert_eq!(json["data_type"], name, "{dtype}");
+        assert_eq!(json["codecs"], json!([bytes(order)]), "{dtype}");
+        assert_eq!(json["shape"], json!([3, 4]));
+    }
+}
+
+#[test]
+fn the_compressor_of_a_v2_array_comes_after_the_bytes() {
+    for (id, level) in [("gzip", 5), ("zstd", 3)] {
+        let meta = v2(json!({"dtype": ">f4", "compressor": {"id": id, "level": level}}));
+        let codec = json!({"name": id, "configuration": {"level": level}});
+        assert_eq!(
+            written(&meta).unwrap()["codecs"],
+            json!([bytes("big"), codec])
+        );
+    }
+}
+
+/// Zarr v3 has no `null` for the fill value of a number.
+#[test]
+fn a_missing_fill_value_is_zero() {
+    for (dtype, zero) in [("<f8", json!(0)), ("|u1", json!(0)), ("|b1", json!(false))] {
+        let meta = v2(json!({"dtype": dtype, "fill_value": null}));
+        assert_eq!(written(&meta).unwrap()["fill_value"], zero, "{dtype}");
+    }
+    // A complex number is a pair in Zarr v3, which this crate does not write yet.
+    let meta = v2(json!({"dtype": "<c8", "fill_value": null}));
+    assert_eq!(written(&meta).unwrap()["fill_value"], Value::Null);
+    let meta = v2(json!({"fill_value": 7}));
+    assert_eq!(written(&meta).unwrap()["fill_value"], 7);
+}
+
+#[test]
+fn what_v3_does_not_have_is_an_error() {
+    for (more, words) in [
+        (json!({"order": "F"}), "Fortran order"),
+        (json!({"dtype": "<U4"}), "\"<U4\""),
+        (json!({"dtype": "<M8[ns]"}), "\"<M8[ns]\""),
+        (
+            json!({"compressor": {"id": "zlib", "level": 1}}),
+            "\"zlib\"",
+        ),
+        (
+            json!({"filters": [{"id": "shuffle", "elementsize": 8}]}),
+            "\"shuffle\"",
+        ),
+        // The `crc32` of numcodecs is not the CRC-32C of Zarr v3.
+        (json!({"filters": [{"id": "crc32"}]}), "\"crc32\""),
+    ] {
+        let error = written(&v2(more.clone())).expect_err("no translation");
+        assert!(error.contains(words), "{more}: {error}");
+    }
+    let sharding = json!({"name": "sharding_indexed", "configuration": {
+        "chunk_shape": [1, 1], "codecs": [7],
+    }});
+    let error = written(&v3("uint8", json!([sharding]))).expect_err("no codecs");
+    assert!(
+        error.contains("the codecs of `sharding_indexed`"),
+        "{error}"
+    );
+}
+
+/// The order of the elements of one dimension is the same in both.
+#[test]
+fn a_v2_array_of_one_dimension_can_be_in_fortran_order() {
+    let meta = v2(json!({"shape": [3], "chunks": [2], "order": "F"}));
+    assert_eq!(written(&meta).unwrap()["codecs"], json!([bytes("little")]));
+}
+
+#[test]
+fn the_codecs_of_shards_are_written_as_json() {
+    let checksum = json!({"name": "crc32c", "configuration": {}});
+    let gzip = json!({"name": "gzip", "configuration": {"level": 1}});
+    let sharding = |codecs: &Value, index: Option<Value>| {
+        let mut configuration = json!({"chunk_shape": [1, 2], "codecs": codecs});
+        if let Some(index) = index {
+            configuration["index_codecs"] = index;
+            configuration["index_location"] = json!("start");
+        }
+        json!([{"name": "sharding_indexed", "configuration": configuration}])
+    };
+
+    let complete = sharding(
+        &json!([bytes("big"), gzip]),
+        Some(json!([bytes("little"), checksum])),
+    );
+    let meta = v3("int16", complete.clone());
+    assert_eq!(written(&meta).unwrap()["codecs"], complete);
+
+    // What a reader takes for granted is stated: the raw index is little-endian.
+    let mut stated = sharding(&json!([bytes(HOST), gzip]), Some(json!([bytes("little")])));
+    let configuration = stated[0]["configuration"].as_object_mut().unwrap();
+    configuration.remove("index_location");
+    let meta = v3("int16", sharding(&json!([gzip]), None));
+    assert_eq!(written(&meta).unwrap()["codecs"], stated);
+}
+
+/// The byte order of a data type is that of the elements, not that of an index.
+#[test]
+fn a_byte_order_in_the_data_type_is_in_the_inner_codecs() {
+    let sharding = json!({"name": "sharding_indexed", "configuration": {
+        "chunk_shape": [1, 2], "codecs": [],
+    }});
+    let json = written(&v3(">i2", json!([sharding]))).unwrap();
+    assert_eq!(json["data_type"], "int16");
+    let configuration = &json["codecs"][0]["configuration"];
+    assert_eq!(configuration["codecs"], json!([bytes("big")]));
+    assert_eq!(configuration["index_codecs"], json!([bytes("little")]));
+}
+
+/// The chunks of a v3 array are in row-major order, whatever `order` says.
+#[test]
+fn a_v3_array_has_no_order() {
+    let mut meta = v3("int16", json!([bytes("little")]));
+    let expected = written(&meta).unwrap();
+    meta.order = 'F';
+    assert_eq!(written(&meta).unwrap(), expected);
+}
+
+/// These make bytes themselves, so no `bytes` codec goes before them.
+#[test]
+fn codecs_for_text_are_as_they_were() {
+    let codecs = json!([{"name": "vlen-utf8", "configuration": {}}]);
+    let json = written(&v3("string", codecs.clone())).unwrap();
+    assert_eq!(json["codecs"], codecs);
+}
+
+/// Names and values that this crate reads, and Zarr v3 does not have.
+#[test]
+fn earlier_names_are_written_as_those_of_v3() {
+    let meta = v3("int32", json!([bytes("native"), {"name": "crc32"}]));
+    let checksum = json!({"name": "crc32c", "configuration": {}});
+    assert_eq!(
+        written(&meta).unwrap()["codecs"],
+        json!([bytes(HOST), checksum])
+    );
+
+    let meta = v3(
+        "int32",
+        json!([{"name": "zstd", "configuration": {"level": 3}}]),
+    );
+    let zstd = json!({"name": "zstd", "configuration": {"level": 3}});
+    assert_eq!(
+        written(&meta).unwrap()["codecs"],
+        json!([bytes(HOST), zstd])
+    );
+}
+
+/// The bytes that `write_array` stores by the metadata of the v2 array are those that
+/// the written document describes. The elements of a v2 array are in its byte order for
+/// `write_array`, and those of a v3 array in that of the host.
+#[test]
+fn a_v2_array_is_read_by_the_document() {
+    let values = |bytes: fn(f64) -> [u8; 8]| -> Vec<u8> {
+        (0..12).flat_map(|n| bytes(f64::from(n))).collect()
+    };
+    let expected = values(f64::to_ne_bytes);
+    for (dtype, data) in [
+        ("<f8", values(f64::to_le_bytes)),
+        (">f8", values(f64::to_be_bytes)),
+    ] {
+        let meta = v2(json!({"dtype": dtype, "compressor": {"id": "gzip", "level": 1}}));
+        let mut store = InMemoryStore::new();
+        write_zarr_json(&mut store, "a", &meta).unwrap();
+        write_array(&mut store, "a", &meta, &data).unwrap();
+        let json = String::from_utf8(store.get("a/zarr.json").unwrap()).unwrap();
+        let read = ZarrJson::parse(&json)
+            .ok()
+            .and_then(|document| document.to_array_canonical())
+            .unwrap();
+        let all = Selection::full(2);
+        assert_eq!(
+            read_array(&store, "a", &all, &read).unwrap(),
+            expected,
+            "{dtype}"
+        );
     }
 }

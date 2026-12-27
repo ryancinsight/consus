@@ -17,7 +17,7 @@
 //! | Name | Direction | Description |
 //! |------|-----------|-------------|
 //! | "bytes" | Both | Raw byte transport; swaps byte order when the stored endianness differs from the host |
-//! | "crc32" | Both | CRC-32C (Castagnoli) checksum: appended on write, verified and stripped on read |
+//! | "crc32c" | Both | CRC-32C (Castagnoli) checksum: appended on write, verified and stripped on read; earlier versions had it as "crc32", which still works |
 //! | "gzip" | Both | Gzip compression (RFC 1952) |
 //! | "zlib" | Both | Zlib compression (RFC 1950), the Zarr v2 `zlib` compressor; a chunk that begins with the gzip magic `1f 8b` decodes as gzip |
 //! | "shuffle" | Both | Byte shuffle using the configured element width |
@@ -152,35 +152,55 @@ fn over_the_limit(length: usize, limit: usize) -> consus_core::Error {
     }
 }
 
-/// Width of the trailing checksum the `crc32` codec appends.
+/// Whether a codec name is that of the checksum: `crc32c` in Zarr v3, and `crc32` in
+/// earlier versions of this crate.
 #[cfg(feature = "alloc")]
-const CRC32C_LEN: usize = 4;
+pub(crate) fn is_crc32c(name: &str) -> bool {
+    matches!(name, "crc32c" | "crc32")
+}
 
-/// Append the Zarr v3 checksum: CRC-32C of `data`, little-endian.
+/// Width of the trailing checksum the `crc32c` codec appends.
+#[cfg(feature = "alloc")]
+pub(crate) const CRC32C_LEN: usize = 4;
+
+/// The Zarr v3 checksum: CRC-32C of `data`, little-endian.
 ///
 /// The algorithm is **crc32c** (Castagnoli), not CRC-32/IEEE. They share an
 /// output width and agree on nothing else, so using the wrong one produces a
 /// checksum a conformant reader rejects — or worse, that this crate's own
 /// reader accepts while other implementations do not.
 #[cfg(feature = "alloc")]
-fn append_crc32c(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + CRC32C_LEN);
-    out.extend_from_slice(data);
-    out.extend_from_slice(&Crc32c::compute_slice(data).to_le_bytes());
+pub(crate) fn crc32c(data: &[u8]) -> [u8; CRC32C_LEN] {
+    Crc32c::compute_slice(data).to_le_bytes()
+}
+
+/// Append the checksum to `data`.
+#[cfg(feature = "alloc")]
+fn append_crc32c(data: Cow<'_, [u8]>) -> Vec<u8> {
+    let checksum = crc32c(&data);
+    let mut out = match data {
+        Cow::Owned(data) => data,
+        Cow::Borrowed(data) => {
+            let mut out = Vec::with_capacity(data.len() + CRC32C_LEN);
+            out.extend_from_slice(data);
+            out
+        }
+    };
+    out.extend_from_slice(&checksum);
     out
 }
 
-/// Verify and strip the trailing CRC-32C, returning the payload.
+/// Verify the trailing CRC-32C, returning the payload before it.
 ///
 /// A mismatch is [`consus_core::Error::Corrupted`] — the entire purpose of
 /// the codec is to convert silent corruption into a loud failure, so this is
 /// the one arm that must never fall back to returning the bytes.
 #[cfg(feature = "alloc")]
-fn verify_and_strip_crc32c(data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn strip_crc32c(data: &[u8]) -> Result<&[u8]> {
     let Some(split) = data.len().checked_sub(CRC32C_LEN) else {
         return Err(consus_core::Error::Corrupted {
             message: alloc::format!(
-                "zarr `crc32` codec: chunk is {} bytes, too short to carry a \
+                "zarr `crc32c` codec: chunk is {} bytes, too short to carry a \
                  {CRC32C_LEN}-byte checksum",
                 data.len()
             ),
@@ -193,13 +213,13 @@ fn verify_and_strip_crc32c(data: &[u8]) -> Result<Vec<u8>> {
     if actual != expected {
         return Err(consus_core::Error::Corrupted {
             message: alloc::format!(
-                "zarr `crc32` codec: checksum mismatch over {} bytes \
+                "zarr `crc32c` codec: checksum mismatch over {} bytes \
                  (stored {expected:#010x}, computed {actual:#010x})",
                 payload.len()
             ),
         });
     }
-    Ok(payload.to_vec())
+    Ok(payload)
 }
 
 // ---------------------------------------------------------------------------
@@ -288,13 +308,17 @@ impl CodecPipeline {
     /// Byte-order conversion is its own inverse, so read and write are the
     /// same operation and must not be two copies that can drift apart.
     ///
-    /// The endian key is required rather than defaulted. Zarr v3 mandates it
-    /// on this codec, so an absent key means the metadata is incomplete;
+    /// The endian key is required rather than defaulted for what has a byte order.
+    /// Zarr v3 lets it be absent for data types of one byte, and `zarr-python` leaves
+    /// it out there. Otherwise an absent key means the metadata is incomplete;
     /// assuming `"little"` silently produces host-order output on a
     /// little-endian machine and wrong output everywhere else, which is the
     /// class of defect this codec was just fixed for.
     fn apply_bytes_codec<'d>(&self, codec: &Codec, data: Cow<'d, [u8]>) -> Result<Cow<'d, [u8]>> {
         let Some(configured) = codec.bytes_endian() else {
+            if self.element_size == 1 {
+                return Ok(data);
+            }
             return Err(consus_core::Error::InvalidFormat {
                 message: alloc::string::String::from(
                     "zarr `bytes` codec has no `endian` configuration; \
@@ -410,7 +434,7 @@ impl CodecPipeline {
             .iter()
             .fold(chunk_bytes, |size, codec| match codec.name.as_str() {
                 "bytes" | "shuffle" => size,
-                "crc32" => size.saturating_add(CRC32C_LEN),
+                name if is_crc32c(name) => size.saturating_add(CRC32C_LEN),
                 // A compressor makes data that it cannot compress longer: szip
                 // by a byte for each block, which is at most the size of the
                 // data, and the others by less than a hundredth. A header is
@@ -431,19 +455,15 @@ impl CodecPipeline {
         if codec.name == "bytes" {
             return self.apply_bytes_codec(codec, data);
         }
-        let data = data.as_ref();
-        if codec.name != "crc32" {
-            // Zarr v2 can declare `level` inline and nested; the codecs read
-            // the first, so differing declarations are rejected up front.
-            codec.declared_level()?;
+        if is_crc32c(&codec.name) {
+            return Ok(Cow::Owned(append_crc32c(data)));
         }
+        let data = data.as_ref();
+        // Zarr v2 can declare `level` inline and nested; the codecs read
+        // the first, so differing declarations are rejected up front.
+        codec.declared_level()?;
         let encoded = match codec.name.as_str() {
             "shuffle" => apply_shuffle(codec, FilterDirection::Forward, data),
-
-            // CRC32 checksum: not yet implemented as a full codec.
-            // Returning pass-through is incorrect (silent corruption), so we
-            // reject it at pipeline-application time instead.
-            "crc32" => Ok(append_crc32c(data)),
 
             // Compression codecs. `zlib` resolves to the RFC 1950 codec, `gzip`
             // to the RFC 1952 codec; the registry owns the framing.
@@ -495,15 +515,19 @@ impl CodecPipeline {
         if codec.name == "bytes" {
             return self.apply_bytes_codec(codec, data);
         }
+        if is_crc32c(&codec.name) {
+            return match data {
+                Cow::Borrowed(data) => strip_crc32c(data).map(Cow::Borrowed),
+                Cow::Owned(mut data) => {
+                    let payload = strip_crc32c(&data)?.len();
+                    data.truncate(payload);
+                    Ok(Cow::Owned(data))
+                }
+            };
+        }
         let data = data.as_ref();
         let decoded = match codec.name.as_str() {
             "shuffle" => apply_shuffle(codec, FilterDirection::Reverse, data),
-
-            // CRC32 checksum: not yet implemented.
-            // Pass-through in either direction is incorrect (strips 4 bytes of
-            // real payload on read or silently accepts corrupted data), so we
-            // reject it.
-            "crc32" => verify_and_strip_crc32c(data),
 
             // All compression codecs use the same decompress interface
             name => {
@@ -932,16 +956,47 @@ mod tests {
         assert!(pipeline.decompress(&[1, 2, 3, 4], registry).is_err());
     }
 
-    /// A missing endian key is an error: Zarr v3 requires it on this codec.
+    /// Zarr v3 requires an endian key for elements of more than one byte, and lets it
+    /// be absent for those without a byte order.
     #[test]
-    fn bytes_codec_requires_an_endian_key() {
+    fn bytes_codec_requires_an_endian_key_for_a_byte_order() {
         let registry = default_registry();
         let pipeline = CodecPipeline::single(Codec {
             name: String::from("bytes"),
             configuration: vec![],
-        })
-        .with_element_size(4);
-        assert!(pipeline.decompress(&[1, 2, 3, 4], registry).is_err());
+        });
+        let data = [1, 2, 3, 4];
+        for size in [2, 4, 8] {
+            let pipeline = pipeline.clone().with_element_size(size);
+            assert!(pipeline.decompress(&data, registry).is_err());
+            assert!(pipeline.compress(&data, registry).is_err());
+        }
+        let pipeline = pipeline.with_element_size(1);
+        assert_eq!(pipeline.decompress(&data, registry).unwrap(), data);
+        assert_eq!(pipeline.compress(&data, registry).unwrap(), data);
+    }
+
+    /// `crc32c` is the name in Zarr v3, and `crc32` that of earlier versions, for the
+    /// same checksum. The values are those of the check of CRC-32C in RFC 3720.
+    #[test]
+    fn crc32c_codec_has_two_names() {
+        let registry = default_registry();
+        for name in ["crc32c", "crc32"] {
+            let checksum = Codec {
+                name: String::from(name),
+                configuration: vec![],
+            };
+            let once = CodecPipeline::single(checksum.clone());
+            let stored = once.compress(b"123456789", registry).unwrap();
+            assert_eq!(stored, b"123456789\x83\x92\x06\xe3", "{name}");
+            assert_eq!(once.decompress(&stored, registry).unwrap(), b"123456789");
+
+            // The second checksum has that of the first in it, on a buffer of its own.
+            let twice = CodecPipeline::new(vec![checksum.clone(), checksum]);
+            let stored = twice.compress(b"123456789", registry).unwrap();
+            assert_eq!(stored.len(), 9 + 4 + 4);
+            assert_eq!(twice.decompress(&stored, registry).unwrap(), b"123456789");
+        }
     }
 
     /// A length that is not a whole number of elements is an error.

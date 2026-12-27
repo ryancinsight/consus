@@ -14,6 +14,7 @@
 //! ├── dtype.rs        # dtype_to_element_size utility
 //! ├── v2.rs           # .zarray, .zgroup, .zattrs parse + serialize
 //! ├── v3.rs           # zarr.json parse + serialize
+//! ├── v3_translation.rs # What v3 calls that which a v2 array has
 //! └── consolidated.rs # .zmetadata consolidated format
 //! ```
 
@@ -36,6 +37,8 @@ mod group;
 mod v2;
 #[cfg(feature = "alloc")]
 mod v3;
+#[cfg(feature = "std")]
+mod v3_translation;
 
 #[cfg(feature = "alloc")]
 pub use array::{ArrayMetadata, ChunkKeyEncoding, FillValue, ZarrVersion};

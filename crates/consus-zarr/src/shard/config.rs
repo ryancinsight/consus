@@ -17,7 +17,7 @@ pub struct ShardingConfig {
     pub inner_chunk_shape: Vec<usize>,
     /// Codec chain applied to each inner chunk for compress/decompress.
     pub inner_codecs: Vec<Codec>,
-    /// Codec chain applied to the shard index.
+    /// Codec chain applied to the shard index. `bytes` and `crc32c` are supported.
     pub index_codecs: Vec<Codec>,
 }
 
@@ -49,7 +49,8 @@ impl ShardingConfig {
             .fold(1, usize::saturating_mul)
     }
 
-    /// Size of the shard index in bytes.
+    /// Size of the entries of the shard index in bytes, without what `index_codecs`
+    /// add to them, as a `crc32c` codec does with its checksum of 4 bytes.
     ///
     /// `index_size = total_inner_chunks * 16`  (8-byte offset + 8-byte length per entry)
     #[must_use]
@@ -61,14 +62,19 @@ impl ShardingConfig {
 /// Extract `ShardingConfig` from a codec chain.
 ///
 /// Returns `Some(ShardingConfig)` when the chain contains a `sharding_indexed` codec,
-/// `None` otherwise.
+/// `None` otherwise. It is `None`, too, if the configuration has no `chunk_shape`, or a
+/// list of codecs that is not one.
 #[cfg(feature = "alloc")]
 pub fn extract_sharding_config(codecs: &[Codec]) -> Option<ShardingConfig> {
     for codec in codecs {
         if codec.name == "sharding_indexed" {
+            let nested = |key| match codec.config_value(key) {
+                Some(_) => codec.codec_array(key),
+                None => Some(Vec::new()),
+            };
             let inner_chunk_shape = codec.usize_vec("chunk_shape")?;
-            let inner_codecs = codec.codec_array("codecs").unwrap_or_default();
-            let index_codecs = codec.codec_array("index_codecs").unwrap_or_default();
+            let inner_codecs = nested("codecs")?;
+            let index_codecs = nested("index_codecs")?;
             return Some(ShardingConfig {
                 inner_chunk_shape,
                 inner_codecs,

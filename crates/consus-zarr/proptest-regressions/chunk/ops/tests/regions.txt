@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 94aea2d1886eff4f66ef16763714fa5eb8764f1a67dc07d48358295e8c752686 # shrinks to case = Case { shape: [], chunks: [], steps: [], dtype: "|u1", size: 1, order: 'C', missing: 0, clipped: 0 }, inner = [1, 1, 1]
