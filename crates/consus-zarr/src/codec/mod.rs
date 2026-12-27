@@ -241,11 +241,11 @@ impl CodecPipeline {
         }
     }
 
-    /// Set the element size (bytes per scalar element) for byte-order conversion.
+    /// Set the size in bytes of what the byte order applies to.
     ///
     /// This is used when the `"bytes"` codec specifies an endianness different
-    /// from the host. Call with the result of `dtype_to_element_size(&meta.dtype)`.
-    /// A value of `1` (the default) disables byte-swapping.
+    /// from the host. It is the size of a number: that of an element, or of one part
+    /// of a complex element. A value of `1` (the default) disables byte-swapping.
     pub fn with_element_size(mut self, element_size: usize) -> Self {
         self.element_size = element_size.max(1);
         self

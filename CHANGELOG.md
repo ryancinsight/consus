@@ -41,7 +41,8 @@
 - [minor] `Codec::decompress_into` stops at its limit in every codec of
   `consus-compression`. Only `deflate` did. `gzip`, `zlib`, raw DEFLATE, `zstd` and
   `lz4` decoded the whole stream and then compared its length, and `szip` refused a
-  result shorter than the limit. `zstd` and `lz4` have no other limit there, so a
+  result shorter than the limit. `zstd` and `lz4` keep the allocation of the buffer,
+  as `deflate` does. `zstd` and `lz4` have no other limit there, so a
   chunk over 64 MiB decodes if the caller has room for it. `lz4` refuses a stated
   size above what the block can produce
   ([#402](https://github.com/ryancinsight/consus/issues/402)).
@@ -49,13 +50,24 @@
   image. A PNG of 4 by 4 pixels with 700 MiB of zeros took 754 MB to refuse, for
   any `max_working_bytes`
   ([#402](https://github.com/ryancinsight/consus/issues/402)).
-- [minor] `consus-zarr` decodes a chunk to at most the size that the array gives it.
-  A gzip chunk of 713 kB took 754 MB. A longer chunk is
-  `ChunkError::UnexpectedLength`, also from `read_chunk` and for the inner chunks of
-  a shard, which had no check of their length. An inner chunk shape over 64 MiB is
-  refused, as the chunk shape of an array without shards is. The limit is in the new
-  `CodecPipeline::decompress_within` and `CodecTrait::decompress_within`
+- [minor] `consus-zarr` decodes a chunk to at most the size that the array gives it,
+  and that has to be within 64 MiB. A gzip chunk of 713 kB took 754 MB. A longer
+  chunk is `ChunkError::UnexpectedLength`, also from `read_chunk` and for the inner
+  chunks of a shard, which had no check of their length. `read_chunk` refuses a
+  compressed chunk of more than 64 MiB, where it did so for `zstd` and `lz4` only.
+  `CodecPipeline::decompress_within` and `CodecTrait::decompress_within` are new
   ([#402](https://github.com/ryancinsight/consus/issues/402)).
+- [minor] `read_array_with_budget`, `read_chunk_with_budget` and
+  `write_array_selection_with_budget` of `consus-zarr` have another limit than
+  64 MiB. Arrays and chunks above it could be written, and not read
+  ([#406](https://github.com/ryancinsight/consus/issues/406)).
+- [patch] `dtype_to_element_size` of `consus-zarr` has 4 bytes for each character of
+  `<U5`, where it had one, and 2 bytes for `bfloat16`. `read_array` can read both
+  now. It has no size for a type that it does not know, where it had 1 for any name
+  that starts with a `b`.
+- [patch] The `bytes` codec of `consus-zarr` swaps the two parts of a complex number,
+  and each character of a `U` string, as zarr-python does. It reversed the whole
+  element, which exchanged the real and the imaginary part.
 - [minor] `consus-hdf5` reads datasets with a data layout message of version 1 or 2,
   which HDF5 wrote before 1.6.3, and so did MATLAB up to 7.4 for v7.3 files. They
   were `InvalidFormat`. `DataLayout::data_size` is `None` for contiguous data in
@@ -63,9 +75,8 @@
   ([#404](https://github.com/ryancinsight/consus/issues/404)).
 - [minor] `consus-hdf5` reads and writes compact datasets, which have their data in
   the object header, up to 65,531 bytes. The writer put them elsewhere and stated a
-  size of 0, so the data was lost, and reads were `UnsupportedFeature`. That is so
-  for every reader over it: `consus-mat`, `consus-netcdf`, `consus-hdmf`,
-  `consus-nwb`, and the Python binding
+  size of 0, so the data was lost, and reads were `UnsupportedFeature`. `consus-mat`
+  reads them too, where it had an error of its own
   ([#346](https://github.com/ryancinsight/consus/issues/346)).
 - [patch] The writer of `consus-hdf5` refuses a dataset that libhdf5 cannot open,
   before anything is written: a virtual layout is `UnsupportedFeature`, where it
@@ -73,6 +84,14 @@
   shape needs is `ShapeError` for a contiguous dataset, as it was for a chunked one.
   `encode_layout` and `add_virtual_dataset` refuse a virtual and a compact layout
   ([#405](https://github.com/ryancinsight/consus/issues/405)).
+- [patch] `consus-hdf5` reads a chunk that `szip` made longer by more than an eighth
+  before another filter. An unlimited dataset of more than 65,535 chunks is refused
+  before its chunks are written.
+- [patch] `consus-netcdf` writes a dimension without records as an empty scale. It was
+  a scalar without data, whose value h5py could not read, and it came back with the
+  size 1 (part of [#297](https://github.com/ryancinsight/consus/issues/297)).
+- [minor] `read_string_dataset` of `consus-nwb` reads variable-length text from chunked
+  and compact datasets, where it was `UnsupportedFeature`.
 
 ## [consus-mat 0.6.0] - Unreleased
 

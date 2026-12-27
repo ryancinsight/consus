@@ -95,3 +95,36 @@ impl From<ChunkError> for consus_core::Error {
         }
     }
 }
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::ChunkError;
+    use consus_core::Error;
+
+    /// A chunk that is too long, one that is not and has no memory, and one that a
+    /// codec cannot decode.
+    #[test]
+    fn failures_to_decode_have_their_own_errors() {
+        let limited = |requested, limit| Error::ResourceLimit {
+            what: "chunk",
+            requested,
+            limit,
+        };
+        assert!(matches!(
+            ChunkError::from_decompression(limited(11, 10)),
+            ChunkError::UnexpectedLength
+        ));
+        for requested in [10, 9] {
+            assert!(matches!(
+                ChunkError::from_decompression(limited(requested, 10)),
+                ChunkError::AllocationFailed
+            ));
+        }
+        assert!(matches!(
+            ChunkError::from_decompression(Error::CompressionError {
+                message: "checksum".into()
+            }),
+            ChunkError::DecompressFailed
+        ));
+    }
+}

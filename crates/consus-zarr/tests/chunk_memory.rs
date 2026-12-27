@@ -3,7 +3,11 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use consus_zarr::chunk::{ChunkError, Selection, read_array, read_chunk};
+use consus_core::ParseBudget;
+use consus_zarr::chunk::{
+    ChunkError, Selection, SelectionStep, read_array, read_array_with_budget, read_chunk,
+    read_chunk_with_budget, write_array, write_array_selection_with_budget,
+};
 use consus_zarr::codec::{CodecPipeline, default_registry};
 use consus_zarr::metadata::{ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, ZarrVersion};
 use consus_zarr::shard::write_shard;
@@ -62,7 +66,7 @@ fn codec(name: &str, configuration: &[(&str, &str)]) -> Codec {
     }
 }
 
-/// Chains of codecs that expand. The last three have more than one stage.
+/// Chains of codecs that expand. The last four have more than one stage.
 fn chains() -> Vec<Vec<Codec>> {
     let bytes = || codec("bytes", &[("endian", "little")]);
     let level = |name| codec(name, &[("level", "3")]);
@@ -72,6 +76,7 @@ fn chains() -> Vec<Vec<Codec>> {
         vec![level("zstd")],
         vec![level("lz4")],
         vec![bytes(), level("gzip"), codec("crc32", &[])],
+        vec![codec("crc32", &[]), level("gzip")],
         vec![bytes(), level("lz4"), level("zstd")],
         vec![level("zstd"), codec("crc32", &[]), level("gzip")],
     ]
@@ -224,9 +229,18 @@ fn incompressible_chunks_decode_through_any_two_compressors() {
     }
 }
 
-/// Elements of a variable length have no size to check a chunk against.
+/// A budget for buffers of `bytes` bytes.
+fn budget(bytes: usize) -> ParseBudget {
+    ParseBudget {
+        max_alloc_bytes: bytes,
+        ..ParseBudget::DEFAULT
+    }
+}
+
+/// Elements of a variable length have no size to check a chunk against, so it may
+/// have what the budget allows.
 #[test]
-fn a_chunk_of_elements_without_a_fixed_size_decodes_to_any_length() {
+fn a_chunk_of_elements_without_a_fixed_size_has_the_budget_as_its_limit() {
     let chain = vec![codec("gzip", &[("level", "3")])];
     let mut meta = array(chain.clone());
     meta.dtype = "string".into();
@@ -236,31 +250,194 @@ fn a_chunk_of_elements_without_a_fixed_size_decodes_to_any_length() {
         read_chunk(&store, "a", &[0, 0], &meta).expect("chunk"),
         text
     );
+    let read = |bytes| read_chunk_with_budget(&store, "a", &[0, 0], &meta, &budget(bytes));
+    assert_eq!(read(text.len()).expect("chunk"), text);
+    let error = read(text.len() - 1).expect_err("over the budget");
+    assert!(matches!(error, ChunkError::StoreError(_)), "{error}");
+}
+
+/// The size of a chunk is that of its elements in numpy: five characters take 20
+/// bytes, and `bfloat16` two.
+#[test]
+fn chunks_of_text_and_of_bfloat16_have_their_size() {
+    let chain = vec![codec("zstd", &[("level", "3")])];
+    for (dtype, size) in [
+        ("<U5", 20),
+        (">U3", 12),
+        ("bfloat16", 2),
+        ("|S7", 7),
+        ("|V3", 3),
+    ] {
+        let mut meta = array(chain.clone());
+        meta.dtype = dtype.into();
+        let data: Vec<u8> = (0..CHUNK_BYTES * size).map(|byte| byte as u8).collect();
+        let store = store_with(&encode(&chain, &data));
+        assert_eq!(
+            read_chunk(&store, "a", &[0, 0], &meta).expect(dtype),
+            data,
+            "{dtype}"
+        );
+        let read = read_array(&store, "a", &Selection::full(2), &meta).expect(dtype);
+        assert_eq!(read, data, "{dtype}");
+    }
+}
+
+/// The byte order is that of a number, and a complex one has two. The stored bytes
+/// are those of zarr-python 3.5 for `[1+2j, -3+0.5j]` with a big-endian serializer.
+#[test]
+fn the_parts_of_a_complex_number_are_swapped_each() {
+    let mut meta = array(vec![codec("bytes", &[("endian", "big")])]);
+    (meta.shape, meta.chunks) = (vec![2], vec![2]);
+    meta.dtype = "complex64".into();
+    let stored = [
+        0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 0xc0, 0x40, 0, 0, 0x3f, 0, 0, 0,
+    ];
+    let mut store = InMemoryStore::new();
+    store.set("a/c/0", &stored).expect("store");
+    let numbers: Vec<u8> = [1.0_f32, 2.0, -3.0, 0.5]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let full = Selection::full(1);
+    assert_eq!(
+        read_chunk(&store, "a", &[0], &meta).expect("chunk"),
+        numbers
+    );
+    assert_eq!(
+        read_array(&store, "a", &full, &meta).expect("array"),
+        numbers
+    );
+
+    let mut written = InMemoryStore::new();
+    write_array(&mut written, "a", &meta, &numbers).expect("write");
+    assert_eq!(written.get("a/c/0").expect("chunk"), stored);
+
+    let inner = r#"[{"name":"bytes","configuration":{"endian":"big"}}]"#;
+    let sharding = [("chunk_shape", "[2]"), ("codecs", inner)];
+    meta.codecs = vec![codec("sharding_indexed", &sharding)];
+    write_array(&mut written, "a", &meta, &numbers).expect("write shard");
+    assert_eq!(written.get("a/c/0").expect("shard")[..16], stored);
+    assert_eq!(
+        read_array(&written, "a", &full, &meta).expect("shard"),
+        numbers
+    );
+}
+
+/// Check that a read is refused for its budget, before anything is expanded.
+fn assert_refused(read: impl FnOnce() -> Result<Vec<u8>, ChunkError>) {
+    let (read, peak) = peak_of(read);
+    let size = read.as_ref().map(Vec::len);
+    assert!(matches!(read, Err(ChunkError::StoreError(_))), "{size:?}");
+    assert!(peak <= STATE, "took {peak}");
 }
 
 /// The metadata is as untrusted as the chunks: a chunk shape above the budget does
 /// not raise the limit.
 #[test]
 fn a_chunk_shape_over_the_budget_is_refused_before_a_chunk_is_expanded() {
-    let chain = vec![codec("gzip", &[("level", "3")])];
-    let bomb = encode(&chain, &vec![0; 32 << 20]);
     let huge = usize::MAX / 2;
+    let zeros = vec![0; 32 << 20];
+    for name in ["gzip", "zlib", "zstd", "lz4"] {
+        let chain = vec![codec(name, &[("level", "3")])];
+        let bomb = encode(&chain, &zeros);
 
-    let mut plain = array(chain);
-    plain.shape = vec![1, 1];
-    plain.chunks = vec![huge, huge];
+        let mut plain = array(chain);
+        plain.shape = vec![1, 1];
+        plain.chunks = vec![huge, huge];
+        let store = store_with(&bomb);
+        let full = Selection::full(2);
+        assert_refused(|| read_array(&store, "a", &full, &plain));
+        assert_refused(|| read_chunk(&store, "a", &[0, 0], &plain));
 
-    let inner_shape = format!("[{huge},{huge}]");
-    let inner = r#"[{"name":"gzip","configuration":{"level":3}}]"#;
-    let sharding = [("chunk_shape", inner_shape.as_str()), ("codecs", inner)];
-    let mut sharded = array(vec![codec("sharding_indexed", &sharding)]);
-    sharded.shape = vec![1, 1];
-
-    let shard = write_shard(&[(0, bomb.clone())].into(), 1);
-    for (meta, chunk) in [(plain, bomb), (sharded, shard)] {
-        let store = store_with(&chunk);
-        let (read, peak) = peak_of(|| read_array(&store, "a", &Selection::full(2), &meta));
-        assert!(matches!(read, Err(ChunkError::StoreError(_))), "{read:?}");
-        assert!(peak <= STATE, "took {peak}");
+        let inner_shape = format!("[{huge},{huge}]");
+        let inner = format!(r#"[{{"name":"{name}","configuration":{{"level":3}}}}]"#);
+        let sharding = [
+            ("chunk_shape", inner_shape.as_str()),
+            ("codecs", inner.as_str()),
+        ];
+        let mut sharded = array(vec![codec("sharding_indexed", &sharding)]);
+        sharded.shape = vec![1, 1];
+        let store = store_with(&write_shard(&[(0, bomb)].into(), 1));
+        assert_refused(|| read_array(&store, "a", &full, &sharded));
     }
+}
+
+/// A caller sets the budget. The size of the array, and of its one chunk, is just
+/// within the first one and just over the second.
+#[test]
+fn a_caller_can_raise_and_lower_the_budget() {
+    let data: Vec<u8> = (0..CHUNK_BYTES as u8).collect();
+    let gzip = codec("gzip", &[("level", "3")]);
+    let inner = r#"[{"name":"gzip","configuration":{"level":3}}]"#;
+    let sharding = [("chunk_shape", "[8,16]"), ("codecs", inner)];
+    for codecs in [
+        vec![],
+        vec![gzip],
+        vec![codec("sharding_indexed", &sharding)],
+    ] {
+        let name = names(&codecs);
+        let is_sharded = name == "sharding_indexed";
+        let meta = array(codecs);
+        let mut store = InMemoryStore::new();
+        write_array(&mut store, "a", &meta, &data).expect("write");
+        let (room, tight) = (budget(CHUNK_BYTES), budget(CHUNK_BYTES - 1));
+
+        let full = Selection::full(2);
+        let read = |budget| read_array_with_budget(&store, "a", &full, &meta, budget);
+        assert_eq!(read(&room).expect("array"), data, "{name}");
+        assert!(
+            matches!(read(&tight), Err(ChunkError::StoreError(_))),
+            "{name}"
+        );
+
+        // One element is within any budget, but not the chunk that has it.
+        let step = |start| SelectionStep {
+            start,
+            count: 1,
+            stride: 1,
+        };
+        let one = Selection {
+            steps: vec![step(1), step(2)],
+        };
+        let read = |budget| read_array_with_budget(&store, "a", &one, &meta, budget);
+        assert_eq!(read(&room).expect("element"), [18], "{name}");
+        assert!(
+            matches!(read(&tight), Err(ChunkError::StoreError(_))),
+            "{name}"
+        );
+        if is_sharded {
+            continue;
+        }
+
+        let read = |budget| read_chunk_with_budget(&store, "a", &[0, 0], &meta, budget);
+        assert_eq!(read(&room).expect("chunk"), data, "{name}");
+        // A chunk without codecs is what the store has, and nothing expands.
+        assert_eq!(read(&tight).is_ok(), name.is_empty(), "{name}");
+
+        let mut write =
+            |budget| write_array_selection_with_budget(&mut store, "a", &one, &meta, &[99], budget);
+        assert!(
+            matches!(write(&tight), Err(ChunkError::StoreError(_))),
+            "{name}"
+        );
+        write(&room).expect("write an element");
+        let mut changed = data.clone();
+        changed[18] = 99;
+        let read = read_array(&store, "a", &full, &meta).expect("array");
+        assert_eq!(read, changed, "{name}");
+    }
+}
+
+/// A compressed chunk over the 64 MiB of the default budget.
+#[test]
+fn a_chunk_over_the_default_budget_needs_a_larger_one() {
+    const ROWS: usize = (64 << 20) / 16 + 1;
+    let chain = vec![codec("zstd", &[("level", "1")])];
+    let mut meta = array(chain.clone());
+    (meta.shape, meta.chunks) = (vec![ROWS, 16], vec![ROWS, 16]);
+    let store = store_with(&encode(&chain, &vec![7; ROWS * 16]));
+    let error = read_chunk(&store, "a", &[0, 0], &meta).expect_err("over 64 MiB");
+    assert!(matches!(error, ChunkError::StoreError(_)), "{error}");
+    let chunk = read_chunk_with_budget(&store, "a", &[0, 0], &meta, &budget(ROWS * 16));
+    assert!(chunk.is_ok_and(|chunk| chunk == vec![7; ROWS * 16]));
 }

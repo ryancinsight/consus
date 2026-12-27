@@ -2,8 +2,8 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    SelectionIndices, checked_chunk_bytes, chunk_intersects_selection, chunk_key_for_array,
-    compute_strides, copy_chunk_selection_to_output, full_chunk_bytes, stored_shape_for_chunk,
+    SelectionIndices, chunk_intersects_selection, chunk_key_for_array, compute_strides,
+    copy_chunk_selection_to_output, full_chunk_bytes, stored_shape_for_chunk,
     try_expand_fill_value,
 };
 #[cfg(feature = "alloc")]
@@ -16,6 +16,8 @@ use crate::metadata::ArrayMetadata;
 use crate::store::Store;
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
+#[cfg(feature = "alloc")]
+use consus_core::ParseBudget;
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -28,6 +30,7 @@ pub(crate) fn read_array_sharded<S: Store>(
     selection: &Selection,
     meta: &ArrayMetadata,
     shard_cfg: &crate::shard::ShardingConfig,
+    budget: &ParseBudget,
 ) -> Result<Vec<u8>, ChunkError> {
     use crate::shard::{inner_linear_index, stored_inner_chunk};
 
@@ -38,7 +41,8 @@ pub(crate) fn read_array_sharded<S: Store>(
         selection_steps.iter().map(|s| s.count as usize).product()
     };
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
-    let mut output = try_expand_fill_value(&meta.fill_value, &meta.dtype, num_elements as u64)?;
+    let mut output =
+        try_expand_fill_value(&meta.fill_value, &meta.dtype, num_elements as u64, budget)?;
 
     let shard_grid: Vec<u64> = meta
         .shape
@@ -52,13 +56,10 @@ pub(crate) fn read_array_sharded<S: Store>(
 
     // The most that an inner chunk may decode to. As in an array without shards, a
     // size over the budget is an error if there is a chunk.
-    let inner_bytes = checked_chunk_bytes(
-        full_chunk_bytes(&shard_cfg.inner_chunk_shape, element_size),
-        1,
-    );
+    let inner_bytes = full_chunk_bytes(&shard_cfg.inner_chunk_shape, element_size, budget);
     #[cfg(feature = "std")]
     let pipeline = crate::codec::CodecPipeline::new(shard_cfg.inner_codecs.clone())
-        .with_element_size(element_size);
+        .with_element_size(crate::metadata::dtype_to_order_width(&meta.dtype));
     let decode = |stored: &[u8]| -> Result<Vec<u8>, ChunkError> {
         let inner_bytes = inner_bytes.clone()?;
         #[cfg(feature = "std")]
@@ -303,7 +304,7 @@ pub(crate) fn write_array_sharded<S: Store>(
                 return Err(ChunkError::CompressFailed);
                 #[cfg(feature = "std")]
                 crate::codec::CodecPipeline::new(shard_cfg.inner_codecs.clone())
-                    .with_element_size(element_size)
+                    .with_element_size(crate::metadata::dtype_to_order_width(&meta.dtype))
                     .compress(&chunk_data, crate::codec::default_registry())
                     .map_err(ChunkError::from_compression)?
             };

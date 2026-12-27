@@ -10,6 +10,8 @@ use alloc::{
     vec,
     vec::Vec,
 };
+#[cfg(feature = "alloc")]
+use consus_core::ParseBudget;
 
 /// Expands a fill value to a byte vector of the specified length.
 ///
@@ -18,7 +20,7 @@ use alloc::{
 /// bounds the resulting byte size before allocating.
 #[cfg(feature = "alloc")]
 pub fn expand_fill_value(fill_value: &FillValue, dtype: &str, num_elements: u64) -> Vec<u8> {
-    try_expand_fill_value(fill_value, dtype, num_elements)
+    try_expand_fill_value(fill_value, dtype, num_elements, &ParseBudget::DEFAULT)
         .expect("fill-value expansion must fit the parser byte ceiling")
 }
 
@@ -112,18 +114,19 @@ pub(crate) fn try_filled_buffer(element: &[u8], bytes: usize) -> Result<Vec<u8>,
 /// Bounded variant of [`expand_fill_value`].
 ///
 /// `num_elements` comes from an attacker-chosen `.zarray`/`zarr.json` chunk
-/// shape, so `num_elements × element_size` is checked against the
-/// [`consus_core::ParseBudget`] byte ceiling before the allocation, and the allocation
-/// itself is fallible — a hostile shape is a typed error, not an
-/// allocation abort or a multiply overflow panic.
+/// shape, so `num_elements × element_size` is checked against the byte ceiling of
+/// `budget` before the allocation, and the allocation itself is fallible — a
+/// hostile shape is a typed error, not an allocation abort or a multiply overflow
+/// panic.
 #[cfg(feature = "alloc")]
-pub fn try_expand_fill_value(
+pub(crate) fn try_expand_fill_value(
     fill_value: &FillValue,
     dtype: &str,
     num_elements: u64,
+    budget: &ParseBudget,
 ) -> Result<Vec<u8>, ChunkError> {
     let element_size = crate::metadata::dtype_to_element_size(dtype).unwrap_or(8);
-    let total_size = consus_core::ParseBudget::DEFAULT
+    let total_size = budget
         .checked_bytes(
             num_elements.saturating_mul(u64::try_from(element_size).unwrap_or(u64::MAX)),
             "zarr fill-value expansion",
@@ -131,22 +134,22 @@ pub fn try_expand_fill_value(
         .map_err(|e| ChunkError::StoreError(e.to_string()))?;
     let fill_bytes = fill_element_bytes(fill_value, element_size);
 
-    let mut result = consus_core::ParseBudget::DEFAULT
+    let mut result = budget
         .zeroed(total_size as u64, "zarr fill-value buffer")
         .map_err(|e| ChunkError::StoreError(e.to_string()))?;
-    for i in (0..total_size).step_by(element_size) {
-        result[i..i + element_size].copy_from_slice(&fill_bytes);
-    }
+    fill_in_place(&mut result, &fill_bytes);
     Ok(result)
 }
 
-/// The size of a chunk with all its elements, or `usize::MAX` if that is less.
+/// The size of a chunk with all its elements, which has to be within the budget.
 #[cfg(feature = "alloc")]
-pub(crate) fn full_chunk_bytes(chunks: &[usize], element_size: usize) -> usize {
-    chunks
-        .iter()
-        .copied()
-        .fold(element_size, usize::saturating_mul)
+pub(crate) fn full_chunk_bytes(
+    chunks: &[usize],
+    element_size: usize,
+    budget: &ParseBudget,
+) -> Result<usize, ChunkError> {
+    let elements = chunks.iter().copied().fold(1, usize::saturating_mul);
+    checked_chunk_bytes(elements, element_size, budget)
 }
 
 /// Compute `chunk_elements × element_size` under the parser byte ceiling.
@@ -159,8 +162,9 @@ pub(crate) fn full_chunk_bytes(chunks: &[usize], element_size: usize) -> usize {
 pub(crate) fn checked_chunk_bytes(
     chunk_elements: usize,
     element_size: usize,
+    budget: &ParseBudget,
 ) -> Result<usize, ChunkError> {
-    consus_core::ParseBudget::DEFAULT
+    budget
         .checked_bytes(
             u64::try_from(chunk_elements)
                 .map_err(|_| {
