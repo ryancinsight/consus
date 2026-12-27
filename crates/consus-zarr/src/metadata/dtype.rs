@@ -1,85 +1,78 @@
-#[cfg(feature = "alloc")]
-use alloc::string::String;
-
 /// Compute the element size in bytes for a given dtype string.
 ///
-/// Returns `None` for variable-length types (vlen, unicode, bytes).
+/// Returns `None` for variable-length types (vlen, unicode, bytes) and for a
+/// type that is not known.
 ///
 /// ## Supported dtypes
 ///
 /// - Boolean: 1 byte
 /// - Integer: 1, 2, 4, 8 bytes (signed and unsigned)
-/// - Float: 2, 4, 8, 16 bytes
+/// - Float: 2, 4, 8, 16 bytes, and `bfloat16`
 /// - Complex: 8, 16 bytes (real+imag)
-/// - String: fixed (size encoded in dtype) or variable (None)
-/// - Bitfield: size encoded in dtype
+/// - String: fixed (size encoded in dtype) or variable (None). `S10` has 10 bytes,
+///   and `U10` 10 characters of 4 bytes.
 /// - Time: 8 bytes
 /// - Reference: 8 bytes
-/// - Enum: base type size
-/// - Array: product of dims × base size
-/// - Compound: sum of field sizes
 /// - Opaque: size encoded in dtype
 #[cfg(feature = "alloc")]
+#[must_use]
 pub fn dtype_to_element_size(dtype: &str) -> Option<usize> {
-    let dtype = dtype.trim().to_lowercase();
+    widths(dtype).map(|widths| widths.element)
+}
 
-    match dtype.as_str() {
-        "bool" | "bool_" => return Some(1),
-        "int8" => return Some(1),
-        "uint8" | "i1" | "u1" => return Some(1),
-        "int16" | "i2" => return Some(2),
-        "uint16" | "u2" => return Some(2),
-        "int32" | "i4" => return Some(4),
-        "uint32" | "u4" => return Some(4),
-        "int64" | "i8" => return Some(8),
-        "uint64" | "u8" => return Some(8),
-        "float16" | "f2" => return Some(2),
-        "float32" | "f4" => return Some(4),
-        "float64" | "f8" => return Some(8),
-        "complex64" | "c8" => return Some(8),
-        "complex128" | "c16" => return Some(16),
-        "reference" | "object" => return Some(8),
-        "string" | "utf8" | "unicode" => return None,
-        "bytes" | "binary" => return None,
-        value if value.starts_with("vlen<") => return None,
-        _ => {}
-    }
+/// The size in bytes of what has a byte order in an element of this dtype: each
+/// part of a complex number, and each character of a `U` string. It is 1 for bytes
+/// and for a type that is not known.
+#[cfg(feature = "alloc")]
+pub(crate) fn dtype_to_order_width(dtype: &str) -> usize {
+    widths(dtype).map_or(1, |widths| widths.ordered)
+}
 
-    let bytes = dtype.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-
-    let (rest, _) = match bytes[0] {
-        b'<' | b'>' | b'=' | b'|' => (&bytes[1..], bytes[0]),
-        _ => (bytes, b'|'),
-    };
-
-    if rest.is_empty() {
-        return None;
-    }
-
-    match rest[0] {
-        b'b' => Some(1),
-        b'i' | b'u' | b'f' | b'c' | b's' | b'v' | b'B' | b'e' => parse_size_suffix(rest),
-        b'o' => Some(8),
-        b'm' | b't' => Some(8),
-        _ => None,
-    }
+/// The size of an element, and of the parts of it that have a byte order.
+#[cfg(feature = "alloc")]
+struct Widths {
+    element: usize,
+    ordered: usize,
 }
 
 #[cfg(feature = "alloc")]
-fn parse_size_suffix(rest: &[u8]) -> Option<usize> {
-    if rest.len() < 2 {
-        return if rest[0] == b'v' { Some(1) } else { None };
+fn widths(dtype: &str) -> Option<Widths> {
+    let of = |element, ordered| Some(Widths { element, ordered });
+    let dtype = dtype.trim();
+    let unprefixed = dtype.strip_prefix(['<', '>', '=', '|']).unwrap_or(dtype);
+    // `U` and `u` differ in case alone: characters and unsigned integers.
+    if let Some(count) = unprefixed.strip_prefix('U')
+        && let Ok(count) = count.parse::<usize>()
+    {
+        return of(count.checked_mul(4)?, 4);
     }
 
-    let size_str: String = rest[1..]
-        .iter()
-        .take_while(|&&byte| byte.is_ascii_digit())
-        .map(|&byte| byte as char)
-        .collect();
-    size_str.parse().ok()
+    let dtype = dtype.to_lowercase();
+    match dtype.as_str() {
+        "bool" | "bool_" | "int8" | "uint8" => return of(1, 1),
+        "int16" | "uint16" | "float16" | "bfloat16" => return of(2, 2),
+        "int32" | "uint32" | "float32" => return of(4, 4),
+        "int64" | "uint64" | "float64" | "reference" | "object" => return of(8, 8),
+        "complex64" => return of(8, 4),
+        "complex128" => return of(16, 8),
+        _ => {}
+    }
+
+    let unprefixed = dtype.strip_prefix(['<', '>', '=', '|']).unwrap_or(&dtype);
+    let kind = unprefixed.chars().next()?;
+    let digits = unprefixed[kind.len_utf8()..]
+        .split(|character: char| !character.is_ascii_digit())
+        .next()
+        .and_then(|digits| digits.parse::<usize>().ok());
+    match (kind, digits) {
+        ('b', None | Some(1)) if matches!(unprefixed, "b" | "b1" | "bool8") => of(1, 1),
+        ('i' | 'u' | 'f' | 'e', Some(size)) => of(size, size),
+        ('c', Some(size)) => of(size, size / 2),
+        ('s' | 'v', Some(size)) => of(size, 1),
+        ('v', None) if unprefixed == "v" => of(1, 1),
+        ('o' | 'm' | 't', _) => of(8, 8),
+        _ => None,
+    }
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -108,6 +101,51 @@ mod tests {
         assert_eq!(dtype_to_element_size("<c8"), Some(8));
         assert_eq!(dtype_to_element_size("|S10"), Some(10));
         assert_eq!(dtype_to_element_size("<V16"), Some(16));
+    }
+
+    /// `numpy.dtype(name).itemsize` of numpy 2.5, and the size of one number or
+    /// character. `U` counts characters, and `u` bytes.
+    #[test]
+    fn widths_are_those_of_numpy() {
+        for (dtype, element, ordered) in [
+            ("|b1", 1, 1),
+            ("bool8", 1, 1),
+            ("|i1", 1, 1),
+            ("<u4", 4, 4),
+            (">f2", 2, 2),
+            ("<f16", 16, 16),
+            ("<c8", 8, 4),
+            (">c16", 16, 8),
+            ("complex64", 8, 4),
+            ("complex128", 16, 8),
+            ("bfloat16", 2, 2),
+            ("<U5", 20, 4),
+            (">U3", 12, 4),
+            ("U4", 16, 4),
+            ("u4", 4, 4),
+            ("|S10", 10, 1),
+            ("|V16", 16, 1),
+            ("<M8[ns]", 8, 8),
+            (">m8[s]", 8, 8),
+        ] {
+            assert_eq!(dtype_to_element_size(dtype), Some(element), "{dtype}");
+            assert_eq!(dtype_to_order_width(dtype), ordered, "{dtype}");
+        }
+        // A size that is not known is not guessed.
+        for dtype in [
+            "",
+            "<",
+            "<U",
+            "int4",
+            "float8_e4m3",
+            "binary",
+            "\u{e9}8",
+            "[[\"a\",\"<i4\"]]",
+        ] {
+            assert_eq!(dtype_to_element_size(dtype), None, "{dtype}");
+            assert_eq!(dtype_to_order_width(dtype), 1, "{dtype}");
+        }
+        assert_eq!(dtype_to_element_size(&format!("<U{}", usize::MAX)), None);
     }
 
     #[test]

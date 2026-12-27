@@ -2,9 +2,10 @@
 //!
 //! Exposes `ZarrArray` which wraps an `InMemoryStore` + `ArrayMetadata`.
 
+use consus_core::ParseBudget;
 use consus_zarr::{
-    read_chunk, write_chunk, ArrayMetadata, ArrayMetadataV2, ChunkError, ChunkKeySeparator,
-    InMemoryStore, Store,
+    read_chunk_with_budget, write_chunk, ArrayMetadata, ArrayMetadataV2, ChunkError,
+    ChunkKeySeparator, InMemoryStore, Store,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -58,6 +59,16 @@ fn make_zarray_json(shape: &[u64], chunks: &[u64], dtype: &str, compressor: &str
 pub struct PyZarrArray {
     store: RwLock<InMemoryStore>,
     meta: ArrayMetadata,
+    /// The most that a compressed chunk may decode to.
+    budget: ParseBudget,
+}
+
+/// A budget for buffers of `bytes` bytes.
+fn budget(bytes: usize) -> ParseBudget {
+    ParseBudget {
+        max_alloc_bytes: bytes,
+        ..ParseBudget::DEFAULT
+    }
 }
 
 #[pymethods]
@@ -86,6 +97,9 @@ impl PyZarrArray {
         Ok(Self {
             store: RwLock::new(store),
             meta,
+            // The caller states the chunk shape and writes the chunks, so that
+            // shape is the only limit.
+            budget: budget(usize::MAX),
         })
     }
 
@@ -136,7 +150,7 @@ impl PyZarrArray {
         let data = {
             let guard = locking::read(&self.store, py, "ZarrArray")?;
             let store = &*guard;
-            py.detach(|| read_chunk(store, "", &coords, &self.meta))
+            py.detach(|| read_chunk_with_budget(store, "", &coords, &self.meta, &self.budget))
                 .map_err(|e: ChunkError| PyRuntimeError::new_err(format!("{e}")))?
         };
         Ok(PyBytes::new(py, &data).unbind())
@@ -171,9 +185,17 @@ impl PyZarrArray {
     ///     Raw store entries. The dict must contain a ``.zarray`` key.
     /// prefix : str, optional
     ///     Key prefix (default ``""``).
+    /// max_chunk_bytes : int, optional
+    ///     The most that a compressed chunk may decode to, 64 MiB by default. A
+    ///     store of a few kilobytes can state any chunk shape and have a chunk that
+    ///     expands to it. Raise this for larger chunks from a source you trust.
     #[staticmethod]
-    #[pyo3(signature = (entries, prefix = ""))]
-    fn from_store(entries: &Bound<'_, PyDict>, prefix: &str) -> PyResult<Self> {
+    #[pyo3(signature = (entries, prefix = "", max_chunk_bytes = None))]
+    fn from_store(
+        entries: &Bound<'_, PyDict>,
+        prefix: &str,
+        max_chunk_bytes: Option<usize>,
+    ) -> PyResult<Self> {
         let mut store = InMemoryStore::new();
         for (k, v) in entries.iter() {
             let key: String = k.extract()?;
@@ -196,6 +218,7 @@ impl PyZarrArray {
         Ok(Self {
             store: RwLock::new(store),
             meta,
+            budget: max_chunk_bytes.map_or(ParseBudget::DEFAULT, budget),
         })
     }
 }

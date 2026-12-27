@@ -74,8 +74,8 @@ changed:
   and refuse text with a null character.
 - Files state the size of their contiguous data.
 
-Not covered: compact and virtual layouts, 16-bit floats, numbers with fewer bits
-than their element, partial reads, and the asynchronous reader.
+Not covered: virtual layouts, 16-bit floats, numbers with fewer bits than their
+element, partial reads, and the asynchronous reader.
 
 ## Verification
 

@@ -7,7 +7,7 @@
 //! ├── fixed_array       # fixed dimensions (layout versions 4 and 5)
 //! ├── extensible_array  # one unlimited dimension
 //! ├── tree_v2           # two or more unlimited dimensions
-//! └── tree_v1           # layout version 3
+//! └── tree_v1           # layout versions 1 to 3
 //! ```
 //!
 //! A single chunk and an implicit index have no structure to read.

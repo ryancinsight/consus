@@ -33,8 +33,8 @@ use consus_core::Compression;
 pub enum DatasetLayout {
     /// Data stored directly in the object header (small datasets only).
     ///
-    /// Maximum size is limited by the object header chunk size,
-    /// typically 64 KiB. No external storage allocation occurs.
+    /// At most 65,531 bytes, which is what fits in a header message with a 16-bit
+    /// size. No other storage is allocated. Filters are not supported.
     Compact,
     /// Single contiguous block in the file.
     ///
@@ -49,8 +49,8 @@ pub enum DatasetLayout {
     Chunked,
     /// Virtual dataset (regions sourced from other datasets).
     ///
-    /// Emits a version 3 class 3 layout message for fixture authoring.
-    /// The HDF5 read path surfaces this as StorageLayout::Virtual.
+    /// Reads and writes are not supported. A writer refuses it, and a reader
+    /// reports it as [`StorageLayout::Virtual`](crate::dataset::StorageLayout).
     Virtual,
 }
 

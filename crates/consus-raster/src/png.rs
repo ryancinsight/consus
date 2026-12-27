@@ -333,8 +333,10 @@ pub fn decode_rgba(bytes: &[u8], limits: DecodeLimits) -> Result<PngRgba, Decode
         return Err(DecodeError::new(DecodeErrorKind::TooLarge));
     }
 
-    let raw = DeflateCodec
-        .decompress(&idat, raw_len)
+    // No more than `raw_len`: a small stream can expand to 1032 times its size.
+    let mut raw = Vec::new();
+    DeflateCodec
+        .decompress_into(&idat, raw_len, &mut raw)
         .map_err(|_| DecodeError::new(DecodeErrorKind::Malformed))?;
     drop(idat);
     if raw.len() != raw_len {

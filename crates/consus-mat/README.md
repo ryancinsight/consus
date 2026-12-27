@@ -96,11 +96,11 @@ The following format features are intentionally unsupported and return
 - MAT v7.3 empty arrays (`MATLAB_empty`)
 - MAT v7.3 object references, which hold cell elements and the fields of struct
   arrays
+- MAT v7.3 virtual HDF5 datasets
 
 Resource limits are errors too. Groups and cells nest up to 64 levels, and a
 v7.3 walk lists no more links than the file has bytes, because HDF5 links may
 form cycles. Text that must be widened may take 64 MiB.
-- MAT v7.3 compact and virtual HDF5 dataset layouts
 
 ## Version-specific notes
 

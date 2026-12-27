@@ -2,7 +2,6 @@
 use alloc::{format, string::String, vec::Vec};
 
 use consus_core::{Datatype, Error, Result};
-use consus_hdf5::dataset::StorageLayout;
 use consus_hdf5::file::Hdf5File;
 use consus_io::ReadAt;
 
@@ -19,19 +18,19 @@ use consus_io::ReadAt;
 /// | `u32` / `i32`      | byte-order decode then `as f64`             |
 /// | `u64` / `i64`      | byte-order decode then `as f64`             |
 ///
-/// Both contiguous and chunked storage layouts are supported. Compact and
-/// virtual layouts return [`Error::UnsupportedFeature`].
+/// Contiguous, compact and chunked storage layouts are supported. A virtual one
+/// returns [`Error::UnsupportedFeature`].
 ///
 /// ## Algorithm
 ///
 /// 1. Read dataset metadata from the object header at `addr`.
-/// 2. Read the raw byte payload (contiguous or chunked path).
+/// 2. Read the raw byte payload.
 /// 3. Dispatch on the element datatype to interpret the raw bytes as `f64`.
 ///
 /// ## Errors
 ///
 /// - [`Error::InvalidFormat`] — contiguous dataset has no data address.
-/// - [`Error::UnsupportedFeature`] — compact or virtual layout, or an
+/// - [`Error::UnsupportedFeature`] — virtual layout, or an
 ///   integer bit-width other than 8, 16, 32, or 64.
 /// - Propagates HDF5 I/O errors from `Hdf5File::dataset_at`,
 ///   `read_contiguous_dataset_bytes`, and `read_chunked_dataset_all_bytes`.
@@ -76,12 +75,12 @@ pub fn read_scalar_f64_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) 
 /// | `i64` (any order)  | bit-pattern cast (`as u64`)                    |
 ///
 /// Float datatypes and string datatypes return [`Error::UnsupportedFeature`].
-/// Both contiguous and chunked storage layouts are supported.
+/// Contiguous, compact and chunked storage layouts are supported.
 ///
 /// ## Errors
 ///
 /// - [`Error::InvalidFormat`] — contiguous dataset has no data address.
-/// - [`Error::UnsupportedFeature`] — compact or virtual layout, non-integer
+/// - [`Error::UnsupportedFeature`] — virtual layout, non-integer
 ///   datatype, or an integer bit-width other than 8, 16, 32, or 64.
 /// - Propagates HDF5 I/O errors.
 #[cfg(feature = "alloc")]
@@ -105,8 +104,7 @@ pub fn read_u64_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> Resu
 /// ## Errors
 ///
 /// - [`Error::UnsupportedFeature`] — datatype is not `FixedString` or
-///   `VariableString`, or the layout is compact or virtual (for `VariableString`
-///   chunked is also unsupported).
+///   `VariableString`, or the layout is virtual.
 /// - [`Error::InvalidFormat`] — contiguous dataset has no data address, a
 ///   VL reference is malformed, or an element contains invalid UTF-8.
 /// - Propagates HDF5 I/O errors.
@@ -142,18 +140,10 @@ pub fn read_string_dataset<R: ReadAt + Sync>(file: &Hdf5File<R>, addr: u64) -> R
             // Each element is an HDF5 VL reference:
             // { sequence_length(4 LE) | heap_address(offset_size) | object_index(4 LE) }
             // resolve_vl_references resolves all references against the global heap
-            // and returns one Vec<u8> per element. Chunked VL strings are rejected.
+            // and returns one Vec<u8> per element.
             let n_elements = ds.shape.num_elements();
             if n_elements == 0 {
                 return Ok(alloc::vec![]);
-            }
-            if ds.layout != StorageLayout::Contiguous {
-                return Err(Error::UnsupportedFeature {
-                    feature: format!(
-                        "NWB: variable-length string dataset requires contiguous layout, got {:?}",
-                        ds.layout
-                    ),
-                });
             }
             let ctx = file.context();
             let ref_size = 4 + ctx.offset_bytes() + 4;

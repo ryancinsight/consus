@@ -338,7 +338,8 @@ impl PyFileBuilder {
     /// data : bytes
     ///     Raw dataset payload bytes (must match dtype × product(shape)).
     /// layout : str, optional
-    ///     Storage layout: ``"contiguous"`` (default) or ``"chunked"``.
+    ///     Storage layout: ``"contiguous"`` (default), ``"chunked"``, or
+    ///     ``"compact"``, which has at most 65,531 bytes in the object header.
     /// chunk_dims : list[int] | None, optional
     ///     Chunk dimensions (required when ``layout="chunked"``).
     /// compression : str, optional

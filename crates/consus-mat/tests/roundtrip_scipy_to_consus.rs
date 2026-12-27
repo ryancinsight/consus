@@ -32,12 +32,14 @@
 //! | `scipy_v5_double_matrix`                | MAT v5  | mat      | Double  | [3, 4] |
 //! | `h5py_mat_v73_routes_through_consus_hdf5` | HDF5  | arr      | Double  | [8]   |
 //! | `h5py_mat_v73_int32_routes_through_consus_hdf5` | HDF5 | iarr | Int32  | [6]   |
+//! | `h5py_virtual_dataset_is_unsupported`   | HDF5    | virt     | Double  | [2]    |
+//! | `matlab_7_4_file_of_scipy`              | HDF5    | testdouble | Double | [1, 9] |
 
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
-use consus_mat::{MatArray, MatNumericClass, MatVersion, loadmat_bytes};
+use consus_mat::{MatArray, MatError, MatNumericClass, MatVersion, loadmat_bytes};
 
 /// Serializes Python subprocess spawns to prevent concurrent HDF5/zlib DLL
 /// initialization races on Windows when many processes start simultaneously.
@@ -514,4 +516,71 @@ fn h5py_mat_v73_int32_routes_through_consus_hdf5() {
         .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
         .collect();
     assert_eq!(vals, vec![10, 20, 30, 40, 50, 60], "values mismatch");
+}
+
+/// A virtual dataset has its elements in other datasets, which are not followed.
+#[test]
+fn h5py_virtual_dataset_is_unsupported() {
+    let Some(python) = find_python_with_h5py() else {
+        skip("no Python interpreter with h5py");
+        return;
+    };
+    let Some(bytes) = generate_fixture("mat_v73_virtual", &python) else {
+        return;
+    };
+    match loadmat_bytes(&bytes) {
+        Err(MatError::UnsupportedFeature(message)) => assert_eq!(message, "v7.3 virtual layout"),
+        other => panic!("expected UnsupportedFeature, got {other:?}"),
+    }
+}
+
+/// A v7.3 file that MATLAB 7.4 wrote in 2008, with data layout messages of
+/// version 2, is among the test data of scipy.
+///
+/// The content is that of `testdouble` in the tests of scipy: `0:pi/4:2*pi`. An
+/// installation of scipy without its tests does not have the file, and the test
+/// passes without it. `consus-hdf5/tests/old_layouts.rs` has the same layout.
+#[test]
+fn matlab_7_4_file_of_scipy() {
+    let Some(python) = find_python_with_scipy() else {
+        skip("no Python interpreter with scipy");
+        return;
+    };
+    let script = "import pathlib, scipy.io.matlab as m; \
+                  print(pathlib.Path(m.__file__).parent / 'tests/data/testhdf5_7.4_GLNX86.mat')";
+    let output = {
+        let _guard = PYTHON_SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new(python)
+            .args(["-c", script])
+            .output()
+            .expect("the interpreter that was found")
+    };
+    assert!(output.status.success(), "{output:?}");
+    let path = String::from_utf8(output.stdout).expect("path");
+    let Ok(bytes) = std::fs::read(path.trim_end()) else {
+        eprintln!("Skipping: this scipy has no {}", path.trim_end());
+        return;
+    };
+
+    let mat = loadmat_bytes(&bytes).expect("file from MATLAB 7.4");
+    assert_eq!(mat.version, MatVersion::V73);
+    let [(name, MatArray::Numeric(array))] = &mat.variables[..] else {
+        panic!("one numeric variable, not {:?}", mat.variables);
+    };
+    assert_eq!(name, "testdouble");
+    assert_eq!(array.class, MatNumericClass::Double);
+    assert_eq!(array.shape, [1, 9]);
+    let values: Vec<f64> = array
+        .real_data
+        .chunks_exact(8)
+        .map(|bytes| f64::from_le_bytes(bytes.try_into().expect("8 bytes")))
+        .collect();
+    for (index, value) in values.iter().enumerate() {
+        let expected = index as f64 * core::f64::consts::FRAC_PI_4;
+        assert!(
+            (value - expected).abs() <= f64::EPSILON * expected,
+            "{index}: {value} is not {expected}"
+        );
+    }
+    assert_eq!(values.len(), 9);
 }

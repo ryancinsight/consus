@@ -38,11 +38,14 @@ pub fn inner_linear_index(coords: &[usize], inner_per_dim: &[usize]) -> usize {
 /// ## Returns
 ///
 /// The decompressed inner chunk bytes, or an empty `Vec` for uninitialized chunks.
+/// They can be far longer than the shard, since the size of an inner chunk is not
+/// known here.
 ///
-/// `element_size` is required rather than defaulted because the inner codec
-/// chain runs the `bytes` codec, which needs it to swap byte order. Building
-/// the pipeline without it left every sharded read at the `1`-byte default,
-/// so a big-endian sharded array decoded unswapped with no error.
+/// `element_size` is the size of what the byte order applies to, as for
+/// [`CodecPipeline::with_element_size`](crate::codec::CodecPipeline::with_element_size):
+/// that of a number, so 4 for `complex64`, and 4 for the characters of `<U5`. It is
+/// required rather than defaulted because the inner codec chain runs the `bytes`
+/// codec, which needs it to swap byte order.
 #[cfg(feature = "alloc")]
 pub fn read_inner_chunk_from_shard(
     shard_data: &[u8],
@@ -51,6 +54,31 @@ pub fn read_inner_chunk_from_shard(
     inner_codecs: &[Codec],
     element_size: usize,
 ) -> Result<Vec<u8>> {
+    let Some(stored) = stored_inner_chunk(shard_data, inner_linear_idx, total_inner_chunks)? else {
+        return Ok(Vec::new());
+    };
+    if inner_codecs.is_empty() {
+        return Ok(stored.to_vec());
+    }
+    #[cfg(not(feature = "std"))]
+    return Err(consus_core::Error::UnsupportedFeature {
+        feature: alloc::string::String::from("shard_codec_requires_std"),
+    });
+    #[cfg(feature = "std")]
+    return CodecPipeline::new(inner_codecs.to_vec())
+        .with_element_size(element_size)
+        .decompress(stored, default_registry());
+}
+
+/// The bytes of an inner chunk in a shard, or `None` for an uninitialized one.
+///
+/// [`read_inner_chunk_from_shard`] has the layout.
+#[cfg(feature = "alloc")]
+pub(crate) fn stored_inner_chunk(
+    shard_data: &[u8],
+    inner_linear_idx: usize,
+    total_inner_chunks: usize,
+) -> Result<Option<&[u8]>> {
     let index_size = total_inner_chunks.saturating_mul(16);
     if shard_data.len() < index_size {
         return Err(ShardError::ShardTooSmall {
@@ -79,7 +107,7 @@ pub fn read_inner_chunk_from_shard(
             .expect("8-byte slice for u64 deserialization"),
     );
     if offset == u64::MAX && length == u64::MAX {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let start = offset as usize;
     let end = start.saturating_add(length as usize);
@@ -92,18 +120,7 @@ pub fn read_inner_chunk_from_shard(
         }
         .into());
     }
-    let compressed = &shard_data[start..end];
-    if inner_codecs.is_empty() {
-        return Ok(compressed.to_vec());
-    }
-    #[cfg(not(feature = "std"))]
-    return Err(consus_core::Error::UnsupportedFeature {
-        feature: alloc::string::String::from("shard_codec_requires_std"),
-    });
-    #[cfg(feature = "std")]
-    return CodecPipeline::new(inner_codecs.to_vec())
-        .with_element_size(element_size)
-        .decompress(compressed, default_registry());
+    Ok(Some(&shard_data[start..end]))
 }
 
 /// Assemble a shard file from a map of compressed inner chunks.

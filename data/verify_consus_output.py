@@ -271,6 +271,24 @@ def _verify_typed_writes(f: h5py.File) -> None:
     assert f["empty"].shape == (0, 3), f"empty: {f['empty'].shape}"
 
 
+def _verify_compact(f: h5py.File) -> None:
+    """Verify datasets with their data in the object header."""
+    values = np.arange(65531) % 251
+    for name, expected in {
+        "numbers": np.array([[1.0, -2.0, 3.5], [4.0, 5.0, 6.0]], "<f8"),
+        "group/largest": values.astype("u1"),
+        "scalar": np.array(7, "<i4"),
+        "empty": np.empty((0, 3), "<f8"),
+    }.items():
+        dataset = f[name]
+        assert dataset.id.get_create_plist().get_layout() == h5py.h5d.COMPACT, name
+        assert dataset.dtype == expected.dtype, f"{name}: {dataset.dtype}"
+        assert np.array_equal(dataset[()], expected), f"{name}: {dataset[()]}"
+        size = dataset.id.get_storage_size()
+        assert size == expected.nbytes, f"{name}: {size} bytes"
+    assert f["numbers"].attrs["unit"] == b"Pa"
+
+
 # ---------------------------------------------------------------------------
 # Case registry
 # ---------------------------------------------------------------------------
@@ -299,6 +317,7 @@ CASES = {
     "fixed_string_charsets":   _verify_fixed_string_charsets,
     "chunked_in_groups":       _verify_chunked_in_groups,
     "typed_writes":            _verify_typed_writes,
+    "compact":                 _verify_compact,
 }
 
 

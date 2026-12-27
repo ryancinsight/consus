@@ -126,11 +126,6 @@ pub(super) fn write_dimension_scale<W: DatasetTarget>(
     dim: &NetcdfDimension,
     dim_id: u32,
 ) -> Result<u64> {
-    let data_shape = if dim.size > 0 {
-        Shape::fixed(&[dim.size])
-    } else {
-        Shape::scalar()
-    };
     let indices: Vec<u32> = (0..dim.size as u32).collect();
     let attributes = [
         AttributeSpec::text(DIMENSION_SCALE_CLASS, DIMENSION_SCALE_VALUE)?,
@@ -140,7 +135,7 @@ pub(super) fn write_dimension_scale<W: DatasetTarget>(
     writer.add_dataset_with_attributes(
         &dim.name,
         &u32::DATATYPE,
-        &data_shape,
+        &Shape::fixed(&[dim.size]),
         &encode_elements(&indices),
         &DatasetCreationProps::default(),
         &attributes.each_ref().map(AttributeSpec::parts),

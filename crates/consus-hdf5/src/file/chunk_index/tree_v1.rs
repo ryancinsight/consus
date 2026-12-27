@@ -1,4 +1,4 @@
-//! Version 1 B-tree of raw data chunks, the index of layout version 3.
+//! Version 1 B-tree of raw data chunks, the index of layout versions 1 to 3.
 //!
 //! ```text
 //! TREE  type(1) level(1) entries(2) left(S) right(S)

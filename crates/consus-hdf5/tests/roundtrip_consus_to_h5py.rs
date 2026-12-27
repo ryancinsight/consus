@@ -905,3 +905,42 @@ fn consus_typed_writes_readable_by_h5py() {
     fields.finish_with_attributes(&[]).unwrap();
     verify_with_h5py(builder.finish().unwrap(), "typed_writes");
 }
+
+/// Compact datasets of every size that fits in a header message.
+#[test]
+fn consus_compact_datasets_readable_by_h5py() {
+    let dcpl = DatasetCreationProps {
+        layout: consus_hdf5::property_list::DatasetLayout::Compact,
+        ..DatasetCreationProps::default()
+    };
+    let largest: Vec<u8> = (0..65_531_u32).map(|index| (index % 251) as u8).collect();
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    builder
+        .add_array(&ArraySpec {
+            dcpl: dcpl.clone(),
+            attributes: &[AttributeSpec::text("unit", "Pa").unwrap()],
+            ..ArraySpec::new("numbers", &[2, 3], &[1.0_f64, -2.0, 3.5, 4.0, 5.0, 6.0])
+        })
+        .unwrap();
+    builder
+        .add_array(&ArraySpec {
+            dcpl: dcpl.clone(),
+            ..ArraySpec::new("scalar", &[], &[7_i32])
+        })
+        .unwrap();
+    builder
+        .add_array(&ArraySpec {
+            dcpl: dcpl.clone(),
+            ..ArraySpec::new("empty", &[0, 3], &[] as &[f64])
+        })
+        .unwrap();
+    let mut group = builder.begin_group("group");
+    group
+        .add_array(&ArraySpec {
+            dcpl,
+            ..ArraySpec::new("largest", &[65_531], &largest)
+        })
+        .unwrap();
+    group.finish_with_attributes(&[]).unwrap();
+    verify_with_h5py(builder.finish().unwrap(), "compact");
+}

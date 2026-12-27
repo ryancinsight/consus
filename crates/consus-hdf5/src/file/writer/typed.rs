@@ -1,7 +1,6 @@
 //! Attributes and datasets from Rust values.
 
 use super::{DatasetCreationProps, Hdf5FileBuilder, SubGroupBuilder};
-use crate::property_list::DatasetLayout;
 use alloc::{format, vec, vec::Vec};
 use consus_core::{
     Datatype, Error, Layout, NumericElement, Result, Shape, StringEncoding, encode_elements,
@@ -202,14 +201,6 @@ impl<'a, T: NumericElement> ArraySpec<'a, T> {
                 ),
             });
         }
-        if !matches!(
-            self.dcpl.layout,
-            DatasetLayout::Contiguous | DatasetLayout::Chunked
-        ) {
-            return Err(Error::UnsupportedFeature {
-                feature: format!("write of a dataset with {:?} layout", self.dcpl.layout),
-            });
-        }
         let mut dims = Vec::from(self.dims);
         if self.layout == Layout::ColumnMajor {
             dims.reverse();
@@ -240,8 +231,6 @@ impl Hdf5FileBuilder {
     ///
     /// - [`Error::ShapeError`] if the dimensions do not have as many elements as
     ///   there are values.
-    /// - [`Error::UnsupportedFeature`] for a layout that is neither contiguous nor
-    ///   chunked.
     /// - The errors of [`Self::add_dataset`].
     pub fn add_array<T: NumericElement>(&mut self, array: &ArraySpec<'_, T>) -> Result<u64> {
         array.write(|raw| {

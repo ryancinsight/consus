@@ -69,8 +69,16 @@ impl Hdf5FileBuilder {
     ///
     /// ## Errors
     ///
+    /// Nothing is written for a dataset that is refused for one of these.
+    ///
     /// - [`Error::InvalidFormat`](consus_core::Error::InvalidFormat) or [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) if the
-    ///   datatype is not encodable.
+    ///   datatype is not encodable, or the properties do not go with the layout.
+    ///   A virtual layout is not supported, and a compact one has no filters.
+    /// - [`Error::ShapeError`](consus_core::Error::ShapeError) if `raw_data` does
+    ///   not have the bytes of the elements of `shape`.
+    /// - [`Error::CapacityExceeded`](consus_core::Error::CapacityExceeded) for a
+    ///   compact dataset of more than 65,531 bytes, or an attribute of more than
+    ///   65,535, which an object header does not hold.
     pub fn add_dataset(
         &mut self,
         name: &str,
@@ -87,6 +95,12 @@ impl Hdf5FileBuilder {
     /// This writes the dataset object header (datatype, dataspace, layout) but
     /// does **not** write the raw data bytes. Useful for generating layout messages
     /// pointing to external or virtual regions.
+    ///
+    /// ## Errors
+    ///
+    /// Those of [`Self::add_dataset`] for the datatype and the properties.
+    /// [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) for a
+    /// compact layout, since it has the data in the object header.
     pub fn add_virtual_dataset(
         &mut self,
         name: &str,
@@ -105,6 +119,10 @@ impl Hdf5FileBuilder {
     ///
     /// `attributes` is a slice of `(name, datatype, shape, raw_data)`.
     /// Attributes are encoded into the dataset's object header.
+    ///
+    /// ## Errors
+    ///
+    /// Those of [`Self::add_dataset`].
     pub fn add_dataset_with_attributes(
         &mut self,
         name: &str,

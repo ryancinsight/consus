@@ -5,9 +5,11 @@
 //! `roundtrip_consus_to_h5py.rs` reads the same file with h5py.
 
 use consus_core::{
-    AttributeValue, Datatype, Error, Layout, StringEncoding, test_support::assert_rejects,
+    AttributeValue, Compression, Datatype, Error, Extent, Layout, NumericElement, Shape,
+    StringEncoding, test_support::assert_rejects,
 };
 use consus_hdf5::attribute::Hdf5Attribute;
+use consus_hdf5::dataset::StorageLayout;
 use consus_hdf5::file::writer::{
     ArraySpec, AttributeSpec, DatasetCreationProps, FileCreationProps,
 };
@@ -130,12 +132,21 @@ fn an_array_that_does_not_fit_its_dimensions_or_layout_is_refused() {
         builder.add_array(&ArraySpec::new("a", &overflow, &[1_u8])),
         Err(Error::ShapeError { .. })
     ));
-    for layout in [DatasetLayout::Compact, DatasetLayout::Virtual] {
+    let compact = DatasetCreationProps {
+        layout: DatasetLayout::Compact,
+        ..DatasetCreationProps::default()
+    };
+    let filtered = DatasetCreationProps {
+        compression: Compression::Deflate { level: 4 },
+        ..compact.clone()
+    };
+    let virtual_layout = DatasetCreationProps {
+        layout: DatasetLayout::Virtual,
+        ..DatasetCreationProps::default()
+    };
+    for dcpl in [filtered, virtual_layout.clone()] {
         let array = ArraySpec {
-            dcpl: DatasetCreationProps {
-                layout,
-                ..DatasetCreationProps::default()
-            },
+            dcpl,
             ..ArraySpec::new("a", &[1], &[1_u8])
         };
         assert!(matches!(
@@ -143,10 +154,113 @@ fn an_array_that_does_not_fit_its_dimensions_or_layout_is_refused() {
             Err(Error::UnsupportedFeature { .. })
         ));
     }
+    let shape = Shape::fixed(&[1]);
+    for dcpl in [&compact, &virtual_layout] {
+        // The data of a compact dataset is not at an address.
+        assert!(matches!(
+            builder.add_virtual_dataset("a", &u8::DATATYPE, &shape, 512, dcpl),
+            Err(Error::UnsupportedFeature { .. })
+        ));
+    }
+    let too_many = vec![1_u8; 65_532];
+    let large = ArraySpec {
+        dcpl: compact.clone(),
+        ..ArraySpec::new("a", &[65_532], &too_many)
+    };
+    assert_rejects(
+        &builder.add_array(&large),
+        "capacity exceeded: compact dataset has 65532 bytes, and at most 65531 fit in its \
+         object header",
+    );
+    // The size of raw data is not that of the shape, for any layout.
+    let chunked = DatasetCreationProps {
+        layout: DatasetLayout::Chunked,
+        chunk_dims: Some(vec![1]),
+        ..DatasetCreationProps::default()
+    };
+    for dcpl in [DatasetCreationProps::default(), compact, chunked] {
+        for length in [0, 3, 5, 8] {
+            assert_rejects(
+                &builder.add_dataset("a", &i32::DATATYPE, &shape, &vec![0; length], &dcpl),
+                &format!(
+                    "shape error: dataset payload byte length mismatch: expected 4, found {length}"
+                ),
+            );
+        }
+    }
+    // The index of extendible chunks has one node here, for 65,535 of them.
+    let extendible = Shape::new(&[Extent::Unlimited { current: 65_536 }]);
+    let chunks = DatasetCreationProps {
+        layout: DatasetLayout::Chunked,
+        chunk_dims: Some(vec![1]),
+        layout_version: Some(4),
+        ..DatasetCreationProps::default()
+    };
+    assert_rejects(
+        &builder.add_dataset("a", &u8::DATATYPE, &extendible, &vec![0; 65_536], &chunks),
+        "unsupported feature: multi-level v2 chunk B-tree writes",
+    );
     // Nothing of the refused datasets is in the file.
     let image = builder.finish().expect("image");
+    let empty = Hdf5FileBuilder::new(FileCreationProps::default())
+        .finish()
+        .expect("empty file");
+    assert_eq!(image, empty);
+}
+
+/// The data is in the object header, so nothing else is in the file.
+#[test]
+fn compact_datasets_read_back() {
+    let dcpl = DatasetCreationProps {
+        layout: DatasetLayout::Compact,
+        ..DatasetCreationProps::default()
+    };
+    let largest: Vec<u8> = (0..65_531_u32).map(|index| (index % 251) as u8).collect();
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    let numbers = ArraySpec {
+        dcpl: dcpl.clone(),
+        attributes: &[AttributeSpec::text("unit", "Pa").expect("text")],
+        ..ArraySpec::new("numbers", &[2, 3], &[1.0_f64, -2.0, 3.5, 4.0, 5.0, 6.0])
+    };
+    builder.add_array(&numbers).expect("numbers");
+    let largest_array = ArraySpec {
+        dcpl: dcpl.clone(),
+        ..ArraySpec::new("largest", &[65_531], &largest)
+    };
+    builder.add_array(&largest_array).expect("largest");
+    let scalar = ArraySpec {
+        dcpl: dcpl.clone(),
+        ..ArraySpec::new("scalar", &[], &[7_i32])
+    };
+    builder.add_array(&scalar).expect("scalar");
+    let empty = ArraySpec {
+        dcpl,
+        ..ArraySpec::new("empty", &[0, 3], &[] as &[f64])
+    };
+    builder.add_array(&empty).expect("empty");
+
+    let image = builder.finish().expect("image");
     let file = Hdf5File::open(MemCursor::from_bytes(image)).expect("open");
-    assert_eq!(file.list_root_group().expect("root"), []);
+    for name in ["numbers", "largest", "scalar", "empty"] {
+        let address = file.open_path(name).expect(name);
+        let dataset = file.dataset_at(address).expect(name);
+        assert_eq!(dataset.layout, StorageLayout::Compact, "{name}");
+        assert_eq!(dataset.data_address, None, "{name}");
+    }
+    let array = file.read_array::<f64>("numbers").expect("numbers");
+    assert_eq!(array.values(), [1.0, -2.0, 3.5, 4.0, 5.0, 6.0]);
+    assert_eq!(
+        file.read_array::<u8>("largest").expect("largest").values(),
+        largest
+    );
+    assert_eq!(
+        file.read_array::<i64>("scalar").expect("scalar").values(),
+        [7]
+    );
+    assert_eq!(
+        file.read_array::<f64>("empty").expect("empty").values(),
+        [] as [f64; 0]
+    );
 }
 
 /// The size of a header message has 16 bits. A dataset with a larger attribute is
@@ -171,4 +285,23 @@ fn a_dataset_with_too_large_an_attribute_leaves_the_file_as_it_was() {
         builder.finish().expect("image")
     };
     assert_eq!(image(true), image(false));
+}
+
+/// The most chunks that the index of an extendible dataset has room for. One more
+/// is refused above.
+#[test]
+fn an_extendible_dataset_of_65_535_chunks_reads_back() {
+    let values: Vec<u8> = (0..65_535_u32).map(|index| (index % 251) as u8).collect();
+    let file = build(|builder| {
+        let shape = Shape::new(&[Extent::Unlimited { current: 65_535 }]);
+        let chunks = DatasetCreationProps {
+            layout: DatasetLayout::Chunked,
+            chunk_dims: Some(vec![1]),
+            layout_version: Some(4),
+            ..DatasetCreationProps::default()
+        };
+        builder.add_dataset("a", &u8::DATATYPE, &shape, &values, &chunks)?;
+        Ok(())
+    });
+    assert_eq!(file.read_array::<u8>("a").expect("array").values(), values);
 }

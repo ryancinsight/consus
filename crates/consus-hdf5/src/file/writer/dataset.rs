@@ -3,8 +3,9 @@
 #[cfg(feature = "alloc")]
 use super::{
     DatasetCreationProps, WriteState, check_message_sizes, dataset_filter_ids, encode_attribute_in,
-    encode_contiguous, encode_dataset_layout, encode_dataspace_in, encode_datatype,
-    encode_filter_pipeline, encode_layout, write_chunked_data, write_object_header_v2,
+    encode_compact, encode_contiguous, encode_dataset_layout, encode_dataspace_in, encode_datatype,
+    encode_filter_pipeline, encode_layout, virtual_layout, write_chunked_data,
+    write_object_header_v2,
 };
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
@@ -13,7 +14,7 @@ use crate::object_header::message_types;
 #[cfg(feature = "alloc")]
 use crate::property_list::DatasetLayout;
 #[cfg(feature = "alloc")]
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 #[cfg(feature = "alloc")]
 use consus_core::{Datatype, Error, Result, Shape};
 #[cfg(feature = "alloc")]
@@ -131,20 +132,29 @@ pub(crate) fn write_dataset<W: WriteAt>(
 
     // Nothing is written for a dataset that no object header can describe.
     check_message_sizes(messages.iter().map(|(kind, data)| (*kind, data.as_slice())))?;
+    if let Some(element_size) = element_size {
+        check_data_length(shape, element_size, raw_data)?;
+    }
 
-    let layout_bytes = if props.layout == DatasetLayout::Chunked {
-        let element_size = element_size.ok_or_else(|| Error::UnsupportedFeature {
-            feature: String::from("chunked write requires fixed-size element datatype"),
-        })?;
-        let index_addr = write_chunked_data(sink, state, element_size, shape, raw_data, props)?;
-        encode_dataset_layout(index_addr, props, &ctx, shape, element_size)?
-    } else {
-        let data_addr = write_contiguous_data(sink, state, raw_data)?;
-        if props.layout == DatasetLayout::Contiguous {
+    let layout_bytes = match props.layout {
+        DatasetLayout::Contiguous => {
+            let data_addr = write_contiguous_data(sink, state, raw_data)?;
             encode_contiguous(data_addr, raw_data.len() as u64, &ctx)
-        } else {
-            encode_layout(data_addr, props, &ctx)?
         }
+        DatasetLayout::Compact if filter_ids.is_empty() => encode_compact(raw_data)?,
+        DatasetLayout::Compact => {
+            return Err(Error::UnsupportedFeature {
+                feature: String::from("filters on a compact dataset, which has no chunks"),
+            });
+        }
+        DatasetLayout::Chunked => {
+            let element_size = element_size.ok_or_else(|| Error::UnsupportedFeature {
+                feature: String::from("chunked write requires fixed-size element datatype"),
+            })?;
+            let index_addr = write_chunked_data(sink, state, element_size, shape, raw_data, props)?;
+            encode_dataset_layout(index_addr, props, &ctx, shape, element_size)?
+        }
+        DatasetLayout::Virtual => return Err(virtual_layout()),
     };
     messages.insert(2, (message_types::DATA_LAYOUT, layout_bytes));
 
@@ -153,6 +163,30 @@ pub(crate) fn write_dataset<W: WriteAt>(
         .map(|(kind, data)| (*kind, data.as_slice()))
         .collect();
     write_object_header_v2(sink, state, &messages)
+}
+
+/// Check that `raw_data` has the elements of `shape`. libhdf5 does not open a
+/// dataset with less data.
+#[cfg(feature = "alloc")]
+pub(crate) fn check_data_length(shape: &Shape, element_size: usize, raw_data: &[u8]) -> Result<()> {
+    let expected = if shape.is_null() {
+        0
+    } else {
+        shape
+            .current_dims()
+            .iter()
+            .try_fold(element_size, |bytes, &extent| bytes.checked_mul(extent))
+            .ok_or(Error::Overflow)?
+    };
+    if raw_data.len() != expected {
+        return Err(Error::ShapeError {
+            message: format!(
+                "dataset payload byte length mismatch: expected {expected}, found {}",
+                raw_data.len()
+            ),
+        });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

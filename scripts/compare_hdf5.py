@@ -17,6 +17,7 @@ Tests
 13. h5py writes text that is not UTF-8 → consus reads its bytes
 14. h5py writes an attribute over the limit → consus reads the others
 15. text that is not UTF-8 takes no more time than other text
+16. consus and h5py read the compact datasets of each other
 """
 
 import io
@@ -448,6 +449,30 @@ def test_h5py_latin1_text_takes_linear_time() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Test 16: compact datasets, with their data in the object header
+# ---------------------------------------------------------------------------
+def test_compact_datasets_both_ways() -> None:
+    values = np.array([1, -2, 3], "<i4")
+    fb = consus.FileBuilder()
+    fb.add_dataset("ds", "<i4", [3], values.tobytes(), layout="compact")
+    with h5py.File(io.BytesIO(bytes(fb.finish())), "r") as f:
+        assert f["ds"].id.get_create_plist().get_layout() == h5py.h5d.COMPACT
+        assert f["ds"][:].tolist() == values.tolist()
+
+    buf = io.BytesIO()
+    with h5py.File(buf, "w") as f:
+        plist = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+        plist.set_layout(h5py.h5d.COMPACT)
+        space = h5py.h5s.create_simple((3,))
+        h5py.h5d.create(f.id, b"ds", h5py.h5t.STD_I32LE, space, plist)
+        f["ds"][:] = values
+    hf = consus.Hdf5File.open_path(buf.getvalue())
+    assert hf.dataset_at("ds").layout == "compact"
+    assert hf.read_dataset("ds") == values.tobytes()
+    check("compact datasets are read and written", True)
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -468,6 +493,7 @@ def main() -> None:
     test_h5py_latin1_text_to_consus()
     test_h5py_large_attribute_to_consus()
     test_h5py_latin1_text_takes_linear_time()
+    test_compact_datasets_both_ways()
 
     total = len(_results)
     passed = sum(1 for _, ok, _ in _results if ok)

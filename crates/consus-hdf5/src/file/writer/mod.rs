@@ -68,7 +68,7 @@ pub(crate) use chunk_index::{
     write_chunk_farray,
 };
 #[cfg(feature = "alloc")]
-pub(crate) use dataset::write_dataset;
+pub(crate) use dataset::{check_data_length, write_dataset};
 #[cfg(feature = "alloc")]
 pub use dataset::{write_contiguous_data, write_dataset_header};
 #[cfg(feature = "alloc")]
@@ -82,7 +82,7 @@ pub(crate) use group::{encode_group_info, encode_link_info};
 #[cfg(feature = "alloc")]
 pub use group::{write_group_header, write_local_heap, write_v1_group_header};
 #[cfg(feature = "alloc")]
-pub(crate) use layout::{encode_contiguous, encode_dataset_layout};
+pub(crate) use layout::{encode_compact, encode_contiguous, encode_dataset_layout, virtual_layout};
 #[cfg(feature = "alloc")]
 pub use layout::{encode_layout, encode_layout_with_chunk_index};
 #[cfg(feature = "alloc")]

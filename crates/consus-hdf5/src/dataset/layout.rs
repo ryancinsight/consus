@@ -7,7 +7,28 @@
 //! (compact, contiguous, or chunked) and the associated addresses
 //! and dimensions.
 //!
-//! ### Version 3 Layout (current standard)
+//! ### Version 1 and 2 Layout
+//!
+//! Version 1 is that of HDF5 up to 1.4, where the storage is always allocated, and
+//! version 2 that of HDF5 1.6.0 to 1.6.2. MATLAB 7.3 wrote both.
+//!
+//! | Offset | Size | Field |
+//! |--------|------|-------|
+//! | 0      | 1    | Version (1 or 2) |
+//! | 1      | 1    | Dimensionality N, 1 to 33 |
+//! | 2      | 1    | Layout class (0=compact, 1=contiguous, 2=chunked) |
+//! | 3      | 5    | Reserved |
+//! | 8      | S    | Address of the data or of the version 1 B-tree; not for compact |
+//! | var    | 4 × N | Dimension sizes (u32 each) |
+//! | var    | 4    | Data size (u32), compact only |
+//! | var    | data_size | Raw data bytes, compact only |
+//!
+//! The dimensions of a chunked layout are those of version 3, with the element
+//! size at the end. The others have the dimensions of the dataset cut to 32 bits,
+//! which this parser skips, as libhdf5 does: the size of contiguous data follows
+//! from the dataspace.
+//!
+//! ### Version 3 Layout
 //!
 //! | Offset | Size | Field |
 //! |--------|------|-------|
@@ -112,7 +133,7 @@ pub mod chunk_index_type {
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 pub struct DataLayout {
-    /// Layout message version (3, 4 or 5).
+    /// Layout message version (1 to 5).
     pub version: u8,
     /// Storage class.
     pub layout: StorageLayout,
@@ -121,7 +142,8 @@ pub struct DataLayout {
     /// Set to `Some(addr)` for contiguous layout. The value
     /// `u64::MAX` (undefined address) indicates unallocated storage.
     pub data_address: Option<u64>,
-    /// Data size in bytes for contiguous or compact storage.
+    /// Data size in bytes for contiguous or compact storage. A contiguous layout of
+    /// version 1 or 2 does not state it.
     pub data_size: Option<u64>,
     /// Compact data bytes (stored inline in the object header).
     ///
@@ -129,13 +151,13 @@ pub struct DataLayout {
     pub compact_data: Option<Vec<u8>>,
     /// B-tree address for chunked storage.
     ///
-    /// For version 3: address of B-tree v1. Later versions use
+    /// For versions 1 to 3: address of B-tree v1. Later versions use
     /// [`chunk_index_address`](Self::chunk_index_address).
     pub chunk_btree_address: Option<u64>,
     /// Chunk dimensions (one entry per dataset dimension).
     ///
     /// The dimensionality field includes an extra element for the dataset
-    /// element size. For version 3 this field strips that extra element,
+    /// element size. Up to version 3 this field strips that extra element,
     /// returning only the spatial chunk dimensions. For later versions it is
     /// the last element.
     pub chunk_dims: Option<Vec<u32>>,
@@ -143,9 +165,9 @@ pub struct DataLayout {
     ///
     /// See [`chunk_index_type`] module for constants.
     pub chunk_index_type: Option<u8>,
-    /// Dataset element size extracted from the v3 chunked layout.
+    /// Dataset element size extracted from a chunked layout up to version 3.
     ///
-    /// The last dimension in the v3 chunked dimensionality encodes the
+    /// The last dimension in the chunked dimensionality encodes the
     /// element size. Stored here for downstream verification.
     pub chunk_element_size: Option<u32>,
     /// Stored size of the chunk, for a filtered single chunk.
@@ -166,142 +188,35 @@ impl DataLayout {
     /// - `data`: Raw bytes of the data layout message payload.
     /// - `ctx`: Parsing context (offset/length sizes from superblock).
     ///
+    /// A virtual layout is [`StorageLayout::Virtual`] without any of its
+    /// parameters.
+    ///
     /// ## Errors
     ///
-    /// - [`Error::InvalidFormat`] if the version or layout class is invalid.
-    /// - [`Error::InvalidFormat`] if the message is truncated.
-    /// - [`Error::UnsupportedFeature`] for virtual dataset layout (class 3).
+    /// [`Error::InvalidFormat`] if the message is truncated, or its version, its
+    /// class, or another field has a value that the format does not define.
     pub fn parse(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        if data.len() < 2 {
+        let &[version, class, ..] = data else {
             return Err(Error::InvalidFormat {
                 message: String::from("data layout message too short"),
             });
-        }
-
-        let version = data[0];
-        match version {
-            3 => Self::parse_v3(data, ctx),
-            4 | 5 => Self::parse_v4(data, ctx),
-            _ => Err(Error::InvalidFormat {
-                message: format!("unsupported data layout message version: {version}"),
-            }),
-        }
-    }
-
-    /// Parse version 3 layout message.
-    fn parse_v3(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        let layout_class = data[1];
-
-        match layout_class {
-            // Compact
-            0 => Self::parse_compact(data),
-            // Contiguous
-            1 => Self::parse_contiguous(data, ctx),
-            // Chunked
-            2 => Self::parse_chunked(data, ctx),
-            // Virtual - return typed marker; consumers decide whether to reject.
-            3 => Ok(Self {
-                version: 3,
-                layout: StorageLayout::Virtual,
-                data_address: None,
-                data_size: None,
-                compact_data: None,
-                chunk_btree_address: None,
-                chunk_dims: None,
-                chunk_index_type: None,
-                chunk_element_size: None,
-                single_chunk_filtered_size: None,
-                single_chunk_filter_mask: None,
-                chunk_index_address: None,
-            }),
-            _ => Err(Error::InvalidFormat {
-                message: format!("unknown layout class: {layout_class}"),
-            }),
-        }
-    }
-
-    /// Parse a compact layout of version 3 or later.
-    ///
-    /// Data is stored inline in the layout message.
-    fn parse_compact(data: &[u8]) -> Result<Self> {
-        if data.len() < 4 {
-            return Err(Error::InvalidFormat {
-                message: String::from("compact layout message truncated at data size"),
-            });
-        }
-
-        let data_size = LittleEndian::read_u16(&data[2..4]) as u64;
-        let compact_data = if data_size > 0 {
-            let end = 4 + data_size as usize;
-            if data.len() < end {
-                return Err(Error::InvalidFormat {
-                    message: format!(
-                        "compact layout data truncated: need {end} bytes, have {}",
-                        data.len()
-                    ),
-                });
-            }
-            Some(Vec::from(&data[4..end]))
-        } else {
-            Some(Vec::new())
         };
-
-        Ok(Self {
-            version: data[0],
-            layout: StorageLayout::Compact,
-            data_address: None,
-            data_size: Some(data_size),
-            compact_data,
-            chunk_btree_address: None,
-            chunk_dims: None,
-            chunk_index_type: None,
-            chunk_element_size: None,
-            single_chunk_filtered_size: None,
-            single_chunk_filter_mask: None,
-            chunk_index_address: None,
-        })
-    }
-
-    /// Parse a contiguous layout of version 3 or later.
-    fn parse_contiguous(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        let s = ctx.offset_bytes();
-        let l = ctx.length_bytes();
-        let min_size = 2 + s + l;
-
-        if data.len() < min_size {
-            return Err(Error::InvalidFormat {
-                message: format!(
-                    "contiguous layout message truncated: need {min_size} bytes, have {}",
-                    data.len()
-                ),
-            });
+        match (version, class) {
+            (1 | 2, _) => Self::parse_v1(data, ctx),
+            (3..=5, 0) => Self::parse_compact(data),
+            (3..=5, 1) => Self::parse_contiguous(data, ctx),
+            (3..=5, 2) => Self::parse_chunked(data, ctx),
+            (3..=5, 3) => Ok(Self::of(version, StorageLayout::Virtual)),
+            (3..=5, _) => Err(unknown_class(class)),
+            _ => Err(unknown_version(version)),
         }
-
-        let data_address = ctx.read_offset(&data[2..]);
-        let data_size = ctx.read_length(&data[2 + s..]);
-
-        Ok(Self {
-            version: data[0],
-            layout: StorageLayout::Contiguous,
-            data_address: Some(data_address),
-            data_size: Some(data_size),
-            compact_data: None,
-            chunk_btree_address: None,
-            chunk_dims: None,
-            chunk_index_type: None,
-            chunk_element_size: None,
-            single_chunk_filtered_size: None,
-            single_chunk_filter_mask: None,
-            chunk_index_address: None,
-        })
     }
 
-    /// Parse a chunked layout of any version.
-    fn parse_chunked(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        let chunked = ChunkedLayout::parse(data, ctx)?;
-        let mut layout = Self {
-            version: chunked.version,
-            layout: StorageLayout::Chunked,
+    /// A layout without any of the parameters of its class.
+    const fn of(version: u8, layout: StorageLayout) -> Self {
+        Self {
+            version,
+            layout,
             data_address: None,
             data_size: None,
             compact_data: None,
@@ -312,7 +227,73 @@ impl DataLayout {
             single_chunk_filtered_size: None,
             single_chunk_filter_mask: None,
             chunk_index_address: None,
-        };
+        }
+    }
+
+    /// Parse a layout message of version 1 or 2.
+    fn parse_v1(data: &[u8], ctx: &ParseContext) -> Result<Self> {
+        let mut fields = Fields { data, position: 0 };
+        let version = fields.byte()?;
+        let count = usize::from(fields.byte()?);
+        // The rank of a dataset is at most 32, and the element size comes after.
+        if !(1..=33).contains(&count) {
+            return Err(Error::InvalidFormat {
+                message: format!("data layout message with {count} dimensions, expected 1 to 33"),
+            });
+        }
+        let class = fields.byte()?;
+        fields.take(5)?;
+        match class {
+            0 => {
+                fields.take(4 * count)?;
+                let size = LittleEndian::read_u32(fields.take(4)?);
+                let length = usize::try_from(size).map_err(|_| Error::Overflow)?;
+                Ok(Self {
+                    data_size: Some(size.into()),
+                    compact_data: Some(fields.take(length)?.to_vec()),
+                    ..Self::of(version, StorageLayout::Compact)
+                })
+            }
+            1 => {
+                let address = ctx.read_offset(fields.take(ctx.offset_bytes())?);
+                fields.take(4 * count)?;
+                Ok(Self {
+                    data_address: Some(address),
+                    ..Self::of(version, StorageLayout::Contiguous)
+                })
+            }
+            2 => Self::parse_chunked(data, ctx),
+            _ => Err(unknown_class(class)),
+        }
+    }
+
+    /// Parse a compact layout of version 3 or later.
+    ///
+    /// Data is stored inline in the layout message.
+    fn parse_compact(data: &[u8]) -> Result<Self> {
+        let mut fields = Fields { data, position: 2 };
+        let size = LittleEndian::read_u16(fields.take(2)?);
+        Ok(Self {
+            data_size: Some(size.into()),
+            compact_data: Some(fields.take(size.into())?.to_vec()),
+            ..Self::of(data[0], StorageLayout::Compact)
+        })
+    }
+
+    /// Parse a contiguous layout of version 3 or later.
+    fn parse_contiguous(data: &[u8], ctx: &ParseContext) -> Result<Self> {
+        let mut fields = Fields { data, position: 2 };
+        Ok(Self {
+            data_address: Some(ctx.read_offset(fields.take(ctx.offset_bytes())?)),
+            data_size: Some(ctx.read_length(fields.take(ctx.length_bytes())?)),
+            ..Self::of(data[0], StorageLayout::Contiguous)
+        })
+    }
+
+    /// Parse a chunked layout of any version.
+    fn parse_chunked(data: &[u8], ctx: &ParseContext) -> Result<Self> {
+        let chunked = ChunkedLayout::parse(data, ctx)?;
+        let mut layout = Self::of(chunked.version, StorageLayout::Chunked);
         let mut dims = chunked.dims;
         layout.chunk_index_type = match chunked.index {
             ChunkIndex::BTreeV1 => {
@@ -335,33 +316,19 @@ impl DataLayout {
         layout.chunk_index_address = Some(chunked.address);
         Ok(layout)
     }
+}
 
-    /// Parse a layout message of version 4 or 5.
-    fn parse_v4(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        let layout_class = data[1];
+#[cfg(feature = "alloc")]
+fn unknown_version(version: u8) -> Error {
+    Error::InvalidFormat {
+        message: format!("unsupported data layout message version: {version}"),
+    }
+}
 
-        match layout_class {
-            0 => Self::parse_compact(data),
-            1 => Self::parse_contiguous(data, ctx),
-            2 => Self::parse_chunked(data, ctx),
-            3 => Ok(Self {
-                version: data[0],
-                layout: StorageLayout::Virtual,
-                data_address: None,
-                data_size: None,
-                compact_data: None,
-                chunk_btree_address: None,
-                chunk_dims: None,
-                chunk_index_type: None,
-                chunk_element_size: None,
-                single_chunk_filtered_size: None,
-                single_chunk_filter_mask: None,
-                chunk_index_address: None,
-            }),
-            _ => Err(Error::InvalidFormat {
-                message: format!("unknown layout class: {layout_class}"),
-            }),
-        }
+#[cfg(feature = "alloc")]
+fn unknown_class(class: u8) -> Error {
+    Error::InvalidFormat {
+        message: format!("unknown layout class: {class}"),
     }
 }
 
@@ -369,7 +336,7 @@ impl DataLayout {
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChunkIndex {
-    /// Version 1 B-tree, the only index of layout version 3.
+    /// Version 1 B-tree, the only index up to layout version 3.
     BTreeV1,
     /// No index: the one chunk is at the index address.
     Single {
@@ -411,30 +378,46 @@ impl ChunkedLayout {
     /// [`Error::InvalidFormat`] if the message is truncated, or a field has a
     /// value that the format does not define.
     pub(crate) fn parse(data: &[u8], ctx: &ParseContext) -> Result<Self> {
-        let mut fields = Fields { data, position: 2 };
-        match data[0] {
-            3 => Self::parse_v3(&mut fields, ctx),
-            4 | 5 => Self::parse_v4(&mut fields, ctx),
-            version => Err(Error::InvalidFormat {
-                message: format!("unsupported data layout message version: {version}"),
-            }),
+        let mut fields = Fields { data, position: 0 };
+        let version = fields.byte()?;
+        match version {
+            // The dimensionality, the class, and five reserved bytes.
+            1 | 2 => {
+                let count = fields.byte()?;
+                fields.take(6)?;
+                Self::parse_v3(version, count, &mut fields, ctx)
+            }
+            3 => {
+                fields.take(1)?;
+                let count = fields.byte()?;
+                Self::parse_v3(version, count, &mut fields, ctx)
+            }
+            4 | 5 => {
+                fields.take(1)?;
+                Self::parse_v4(version, &mut fields, ctx)
+            }
+            _ => Err(unknown_version(version)),
         }
     }
 
-    fn parse_v3(fields: &mut Fields<'_>, ctx: &ParseContext) -> Result<Self> {
-        let count = usize::from(fields.byte()?);
+    /// Parse the fields after the dimensionality, `count`, of version 1, 2 or 3.
+    fn parse_v3(
+        version: u8,
+        count: u8,
+        fields: &mut Fields<'_>,
+        ctx: &ParseContext,
+    ) -> Result<Self> {
         let address = ctx.read_offset(fields.take(ctx.offset_bytes())?);
         Ok(Self {
-            version: 3,
-            dims: fields.dims(count, 4)?,
+            version,
+            dims: fields.dims(count.into(), 4)?,
             index: ChunkIndex::BTreeV1,
             address,
             partial_unfiltered: false,
         })
     }
 
-    fn parse_v4(fields: &mut Fields<'_>, ctx: &ParseContext) -> Result<Self> {
-        let version = fields.data[0];
+    fn parse_v4(version: u8, fields: &mut Fields<'_>, ctx: &ParseContext) -> Result<Self> {
         let flags = fields.byte()?;
         if flags & !(Self::PARTIAL_UNFILTERED | Self::SINGLE_FILTERED) != 0 {
             return Err(Error::InvalidFormat {
@@ -512,7 +495,7 @@ impl<'a> Fields<'a> {
             .and_then(|rest| rest.get(..length))
             .ok_or_else(|| Error::InvalidFormat {
                 message: format!(
-                    "chunked layout message truncated: need {length} bytes at offset {}, have {}",
+                    "data layout message truncated: need {length} bytes at offset {}, have {}",
                     self.position,
                     self.data.len()
                 ),
@@ -558,6 +541,64 @@ mod tests {
 
         fn ctx4() -> ParseContext {
             ParseContext::new(4, 4)
+        }
+
+        /// The messages of versions 1 and 2, which differ in the version alone. The
+        /// dimensions of the contiguous one are cut to 32 bits and mean nothing.
+        #[test]
+        fn parse_v1_and_v2() {
+            let word = |value: u32| value.to_le_bytes();
+            let address = 0x1234_u64.to_le_bytes();
+            for version in [1_u8, 2] {
+                let head = |count, class| [version, count, class, 9, 9, 9, 9, 9];
+                let contiguous = [&head(3, 1)[..], &address, &word(0), &word(7), &word(8)].concat();
+                let layout = DataLayout::parse(&contiguous, &ctx8()).expect("contiguous");
+                assert_eq!(layout.version, version);
+                assert_eq!(layout.layout, StorageLayout::Contiguous);
+                assert_eq!(layout.data_address, Some(0x1234));
+                assert_eq!(layout.data_size, None);
+
+                let chunked = [&head(3, 2)[..], &address, &word(10), &word(20), &word(4)].concat();
+                let layout = DataLayout::parse(&chunked, &ctx8()).expect("chunked");
+                assert_eq!(layout.version, version);
+                assert_eq!(layout.layout, StorageLayout::Chunked);
+                assert_eq!(layout.chunk_btree_address, Some(0x1234));
+                assert_eq!(layout.chunk_dims.as_deref(), Some(&[10, 20][..]));
+                assert_eq!(layout.chunk_element_size, Some(4));
+                assert_eq!(layout.chunk_index_type, None);
+
+                let compact = [&head(1, 0)[..], &word(3), &word(3), b"abc"].concat();
+                let layout = DataLayout::parse(&compact, &ctx8()).expect("compact");
+                assert_eq!(layout.version, version);
+                assert_eq!(layout.layout, StorageLayout::Compact);
+                assert_eq!(layout.data_size, Some(3));
+                assert_eq!(layout.compact_data.as_deref(), Some(&b"abc"[..]));
+
+                for message in [&contiguous, &chunked, &compact] {
+                    // No prefix of a message is a message.
+                    for length in 0..message.len() {
+                        assert!(matches!(
+                            DataLayout::parse(&message[..length], &ctx8()),
+                            Err(Error::InvalidFormat { .. })
+                        ));
+                    }
+                }
+                // No dimension, more than there can be, a virtual layout, and a
+                // chunk without elements.
+                let zero = [&head(2, 2)[..], &address, &word(0), &word(4)].concat();
+                let room = [0_u8; 200];
+                for malformed in [
+                    [&head(0, 1)[..], &room].concat(),
+                    [&head(34, 1)[..], &room].concat(),
+                    [&head(1, 3)[..], &room].concat(),
+                    zero,
+                ] {
+                    assert!(matches!(
+                        DataLayout::parse(&malformed, &ctx8()),
+                        Err(Error::InvalidFormat { .. })
+                    ));
+                }
+            }
         }
 
         #[test]

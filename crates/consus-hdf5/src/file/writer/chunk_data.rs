@@ -2,8 +2,8 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    DatasetCreationProps, WriteState, WrittenIndex, dataset_filter_ids, fixed_array_length,
-    write_chunk_btree_v1, write_chunk_btree_v2, write_chunk_farray,
+    DatasetCreationProps, WriteState, WrittenIndex, check_data_length, dataset_filter_ids,
+    fixed_array_length, write_chunk_btree_v1, write_chunk_btree_v2, write_chunk_farray,
 };
 #[cfg(feature = "alloc")]
 use crate::dataset::{
@@ -49,18 +49,7 @@ pub(crate) fn write_chunked_data<W: WriteAt>(
     }
     // The input slice is already owned by the caller. Only scratch
     // storage needs an allocation budget.
-    let expected_len = dataset_dims
-        .iter()
-        .try_fold(element_size, |n, &dim| n.checked_mul(dim))
-        .ok_or(Error::Overflow)?;
-    if raw_data.len() != expected_len {
-        return Err(Error::ShapeError {
-            message: alloc::format!(
-                "dataset payload byte length mismatch: expected {expected_len}, found {}",
-                raw_data.len()
-            ),
-        });
-    }
+    check_data_length(shape, element_size, raw_data)?;
 
     let count = grid.cells;
     if count == 0 {
@@ -72,6 +61,12 @@ pub(crate) fn write_chunked_data<W: WriteAt>(
     if index == WrittenIndex::BTreeV1 && count > super::chunk_index::LEAF_CAPACITY {
         return Err(Error::UnsupportedFeature {
             feature: "multi-level v1 chunk B-tree writes".into(),
+        });
+    }
+    // The number of records in a node is a 16-bit field.
+    if index == WrittenIndex::BTreeV2 && count > usize::from(u16::MAX) {
+        return Err(Error::UnsupportedFeature {
+            feature: "multi-level v2 chunk B-tree writes".into(),
         });
     }
     let registry = consus_compression::DefaultCodecRegistry::new();

@@ -48,6 +48,7 @@
 //! - `bits_per_sample` is derived from the input representation; this
 //!   implementation treats all input bytes as 8-bit samples.
 
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::traits::{Codec, CompressionLevel};
@@ -364,6 +365,23 @@ impl Codec for SzipCodec {
         }
 
         Ok(output)
+    }
+
+    fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+        // `decompress` takes the exact size, which the header states.
+        let samples = match input {
+            [_, _, _, a, b, c, d, ..] => u32::from_le_bytes([*a, *b, *c, *d]) as usize,
+            _ => 0,
+        };
+        if samples > limit {
+            return Err(Error::ResourceLimit {
+                what: "decompressed output",
+                requested: samples as u64,
+                limit: limit as u64,
+            });
+        }
+        *output = self.decompress(input, samples)?;
+        Ok(())
     }
 }
 

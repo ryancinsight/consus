@@ -3,6 +3,7 @@
 use super::super::*;
 use crate::chunk::error::ChunkError;
 use crate::metadata::FillValue;
+use consus_core::ParseBudget;
 
 #[test]
 fn expand_fill_value_test() {
@@ -32,7 +33,7 @@ fn expand_fill_value_float64_one() {
 #[test]
 fn hostile_fill_value_element_count_is_a_typed_error() {
     let fill = FillValue::Float("42.0".to_string());
-    let result = try_expand_fill_value(&fill, "<f8", u64::MAX);
+    let result = try_expand_fill_value(&fill, "<f8", u64::MAX, &ParseBudget::DEFAULT);
     assert!(
         matches!(result, Err(ChunkError::StoreError(_))),
         "a hostile element count must be rejected, got {result:?}"

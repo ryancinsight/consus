@@ -4,7 +4,6 @@
 //!
 //! HDF5 filter ID 32015. Compression levels -8..=4 (default: 1).
 
-#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
 use super::traits::{Codec, CompressionLevel};
@@ -23,7 +22,6 @@ impl Codec for ZstdCodec {
         Some(32015)
     }
 
-    #[cfg(feature = "alloc")]
     fn compress(&self, input: &[u8], level: CompressionLevel) -> Result<Vec<u8>> {
         let effective_level = if level.0 == 0 { 1 } else { level.0 };
         let clamped = effective_level.clamp(-8, 4);
@@ -32,11 +30,27 @@ impl Codec for ZstdCodec {
         })
     }
 
-    #[cfg(feature = "alloc")]
     fn decompress(&self, input: &[u8], _expected_size: usize) -> Result<Vec<u8>> {
         // zstd frames encode the decompressed size; expected_size is a hint.
         zrip::decompress_with_limit(input, 64 * 1024 * 1024).map_err(|e| Error::CompressionError {
             message: alloc::format!("zstd decompress failed: {e}"),
+        })
+    }
+
+    fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+        output.clear();
+        let decoded =
+            zrip::DecompressContext::new().decompress_into_with_limit(input, output, limit);
+        decoded.map(drop).map_err(|error| match error {
+            // The decoder does not say how much there is.
+            zrip::DecompressError::OutputTooSmall => Error::ResourceLimit {
+                what: "decompressed output",
+                requested: (limit as u64).saturating_add(1),
+                limit: limit as u64,
+            },
+            error => Error::CompressionError {
+                message: alloc::format!("zstd decompress failed: {error}"),
+            },
         })
     }
 }
