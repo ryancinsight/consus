@@ -198,14 +198,17 @@
 
 ## [consus-hdf5 0.7.0]
 
-This version follows 0.6.1, since 0.6.2 was not published. It needs the 0.5.1
-versions of `consus-core`, `consus-io`, and `consus-compression`. What an entry says
-about another crate comes with the next version of that crate.
+This version follows 0.6.1, since 0.6.2 was not published. It needs `consus-core`
+and `consus-io` 0.5.1, and `consus-compression` 0.6.0. What an entry says about
+another crate comes with the next version of that crate.
 
 ### Breaking
 
+- [minor] `consus-hdf5`: `Hdf5Attribute` and `OmittedData` are non-exhaustive, so
+  that a new field is no breaking change after this version. `Hdf5Attribute::new`
+  builds an attribute without a file, in place of a struct literal.
 - [minor] `consus-hdf5`: `Hdf5Attribute` has a new public field, `strings`, with
-  the values of a variable-length string attribute, so a struct literal needs it.
+  the values of a variable-length string attribute.
   `decode_value` gives them, as `String` or `StringArray`, where it gave `Bytes`
   with the references to the global heap. `raw_data` still has the references.
   `decode_attribute_value`, which has no file to look in, returns
@@ -214,8 +217,8 @@ about another crate comes with the next version of that crate.
   `attributes_at`. Bytes that are not UTF-8 become U+FFFD, as in strings of fixed
   length, and another new public field, `undecoded`, has the original ones
   ([#315](https://github.com/ryancinsight/consus/issues/315)).
-- [minor] `consus-hdf5`: `Hdf5Attribute` has a new public field, `omitted`, so a
-  struct literal needs it. Dense attributes could not be read before. One with
+- [minor] `consus-hdf5`: `Hdf5Attribute` has a new public field, `omitted`.
+  Dense attributes could not be read before. One with
   more data than the byte budget allows, 64 MiB, is in the list without its value,
   and `decode_value` is `ResourceLimit`. The other attributes are not affected.
   `consus-netcdf` returns this error for the model, and `consus-hdmf` for the
@@ -358,9 +361,13 @@ about another crate comes with the next version of that crate.
   that several parents share gave the same chunks once for each parent, so a file
   of 84 kB kept a read busy for more than a minute
   ([#277](https://github.com/ryancinsight/consus/issues/277)).
+- [patch] `consus-hdf5` reads the chunks that libhdf5 writes with the Fletcher-32
+  filter, and writes the checksum of libhdf5. It rejected nearly all of them. Files
+  of earlier versions stay readable
+  ([#271](https://github.com/ryancinsight/consus/issues/271)).
 - [patch] `consus-hdf5` stops a filtered chunk that expands past its declared
-  size, with `ResourceLimit`. A deflate stream of 2.6 MB for a chunk of 100 bytes
-  took 2.6 GB of memory before it was rejected. `read_chunk_raw` had returned such
+  size, with `ResourceLimit`. A deflate stream for a chunk of 100 bytes could take
+  64 MiB of memory before it was rejected. `read_chunk_raw` had returned such
   a chunk, and has the same limit now. With `parallel-io` the decoded chunks that
   wait for the copy stay within the byte budget, or are one chunk.
 - [patch] `consus-hdf5`: `read_fill_value` and `fill_value_at` find the value in
@@ -427,12 +434,36 @@ about another crate comes with the next version of that crate.
   Reject ambiguous legacy layouts, unsupported index sizes and file
   addresses that cannot fit the selected offset width. [#272](https://github.com/ryancinsight/consus/issues/272)
 
-## [consus-core / consus-io / consus-compression 0.5.1]
+## [consus-compression 0.6.0]
+
+The first two changes reach the results of a caller, so the crates that need 0.5.0
+stay on it.
+
+### Breaking
+
+- [minor] `consus-compression`: `Fletcher32` is the checksum of libhdf5. It sums
+  big-endian words, puts an odd last byte in the high half of a word, and keeps
+  `0xFFFF` for a multiple of 65535. It gave another value for nearly every input,
+  so `consus-hdf5` rejected the chunks that libhdf5 writes with this filter.
+  libhdf5 read those of Consus only through its fallback for HDF5 1.6.2, which
+  does not cover a multiple of 65535. The result no longer depends on how the
+  input is divided over `update` calls. `consus-hdf5` 0.7.0 accepts the values of
+  both libraries, and those of its own earlier versions. 0.6.1 compares one value
+  only, so with this version it would reject its own files
+  ([#271](https://github.com/ryancinsight/consus/issues/271)).
+- [minor] `DeflateCodec`, `ZlibCodec`, `GzipCodec` and `RawDeflateCodec`
+  decode any stream its bytes can carry under any `expected_size`, 0 and
+  `usize::MAX` included. `expected_size` is a capacity hint: the reservation
+  is the smaller of it and 1032 times the compressed length, one the
+  allocator cannot supply is dropped, and the result is shrunk to its length.
+  Zlib held the output to 64 MiB and gzip and raw DEFLATE to `max(declared,
+  64 MiB)`; all four now stop at 1032 times the compressed length.
+  A caller that has to limit the result uses `Codec::decompress_into`.
+  `consus-zip` still passes the member's declared size as its byte ceiling,
+  so its errors are unchanged.
 
 ### Added
 
-- [minor] `consus-core`: `Shape::null` and `Shape::is_null`, for an object that
-  has a datatype and no elements.
 - [minor] `consus-compression`: `Codec::decompress_into` and
   `ShuffleFilter::apply_into` reuse the buffer of the caller. `decompress_into`
   takes the most bytes that the result may have, and a stream with more is
@@ -443,6 +474,13 @@ about another crate comes with the next version of that crate.
   budget.max_alloc_bytes)`, and is `#[must_use]`; the three framings no longer
   implement it. `flate2_decompress::<ZlibFraming>` under a caller budget now
   admits a declaration above it, as the gzip and raw framings already did.
+
+## [consus-core / consus-io 0.5.1]
+
+### Added
+
+- [minor] `consus-core`: `Shape::null` and `Shape::is_null`, for an object that
+  has a datatype and no elements.
 - [minor] `consus-core`: `decode_exact` converts stored integers, floats, booleans
   and enumerations to any `NumericElement`, which is an integer of 8 to 64 bits,
   `f32` or `f64`. A value that the type does not hold is an error that names it
@@ -453,29 +491,11 @@ about another crate comes with the next version of that crate.
 
 ### Fixed
 
-- [patch] `consus-compression`: `Fletcher32` is the checksum of libhdf5. It sums
-  big-endian words, puts an odd last byte in the high half of a word, and keeps
-  `0xFFFF` for a multiple of 65535. It gave another value for nearly every input,
-  so `consus-hdf5` rejected the chunks that libhdf5 writes with this filter.
-  libhdf5 read those of Consus only through its fallback for HDF5 1.6.2, which
-  does not cover a multiple of 65535. `consus-hdf5` accepts the values of both
-  libraries, and those of its own earlier versions. The result no longer depends
-  on how the input is divided over `update` calls
-  ([#271](https://github.com/ryancinsight/consus/issues/271)).
 - [patch] `consus-io`: `ReadAt` for `std::fs::File` reads at the position with one
   system call on Unix and Windows. It moved the cursor that all users of the file
   share, so threads that read one file got the bytes of each other, or an end of
   file. `consus-hdf5` with `parallel-io` could return wrong values for that reason
   ([#320](https://github.com/ryancinsight/consus/issues/320)).
-- [patch] `DeflateCodec`, `ZlibCodec`, `GzipCodec` and `RawDeflateCodec`
-  decode any stream its bytes can carry under any `expected_size`, 0 and
-  `usize::MAX` included. `expected_size` is a capacity hint: the reservation
-  is the smaller of it and 1032 times the compressed length, one the
-  allocator cannot supply is dropped, and the result is shrunk to its length.
-  Zlib held the output to 64 MiB and gzip and raw DEFLATE to `max(declared,
-  64 MiB)`; all four now stop at 1032 times the compressed length.
-  `consus-zip` still passes the member's declared size as its byte ceiling,
-  so its errors are unchanged.
 - [patch] `ParseBudget::read_bounded` treats its initial-capacity argument as
   a hint: one above the budget is clamped to it, and one the allocator cannot
   supply is dropped and the buffer grows from the data. A stream above the
