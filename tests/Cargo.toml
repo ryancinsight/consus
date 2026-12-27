@@ -50,6 +50,10 @@ path = "end_to_end_reference.rs"
 required-features = ["hdf5"]
 
 [[test]]
+name = "readme_versions"
+path = "readme_versions.rs"
+
+[[test]]
 name = "property_integration"
 path = "property_integration.rs"
 

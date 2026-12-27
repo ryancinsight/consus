@@ -12,7 +12,7 @@ runtime or trait family.
 
 ```toml
 [dependencies]
-consus-hdf5 = { version = "0.4", default-features = false }
+consus-hdf5 = { version = "0.7", default-features = false }
 ```
 
 ## Arrays of numbers
