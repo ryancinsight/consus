@@ -41,10 +41,11 @@ pub fn inner_linear_index(coords: &[usize], inner_per_dim: &[usize]) -> usize {
 /// They can be far longer than the shard, since the size of an inner chunk is not
 /// known here.
 ///
-/// `element_size` is required rather than defaulted because the inner codec
-/// chain runs the `bytes` codec, which needs it to swap byte order. Building
-/// the pipeline without it left every sharded read at the `1`-byte default,
-/// so a big-endian sharded array decoded unswapped with no error.
+/// `element_size` is the size of what the byte order applies to, as for
+/// [`CodecPipeline::with_element_size`](crate::codec::CodecPipeline::with_element_size):
+/// that of a number, so 4 for `complex64`, and 4 for the characters of `<U5`. It is
+/// required rather than defaulted because the inner codec chain runs the `bytes`
+/// codec, which needs it to swap byte order.
 #[cfg(feature = "alloc")]
 pub fn read_inner_chunk_from_shard(
     shard_data: &[u8],

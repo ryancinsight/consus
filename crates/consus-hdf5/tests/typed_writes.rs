@@ -189,7 +189,7 @@ fn an_array_that_does_not_fit_its_dimensions_or_layout_is_refused() {
         }
     }
     // The index of extendible chunks has one node here, for 65,535 of them.
-    let extendible = Shape::new(&[Extent::Unlimited { current: 70_000 }]);
+    let extendible = Shape::new(&[Extent::Unlimited { current: 65_536 }]);
     let chunks = DatasetCreationProps {
         layout: DatasetLayout::Chunked,
         chunk_dims: Some(vec![1]),
@@ -197,7 +197,7 @@ fn an_array_that_does_not_fit_its_dimensions_or_layout_is_refused() {
         ..DatasetCreationProps::default()
     };
     assert_rejects(
-        &builder.add_dataset("a", &u8::DATATYPE, &extendible, &vec![0; 70_000], &chunks),
+        &builder.add_dataset("a", &u8::DATATYPE, &extendible, &vec![0; 65_536], &chunks),
         "unsupported feature: multi-level v2 chunk B-tree writes",
     );
     // Nothing of the refused datasets is in the file.
@@ -285,4 +285,23 @@ fn a_dataset_with_too_large_an_attribute_leaves_the_file_as_it_was() {
         builder.finish().expect("image")
     };
     assert_eq!(image(true), image(false));
+}
+
+/// The most chunks that the index of an extendible dataset has room for. One more
+/// is refused above.
+#[test]
+fn an_extendible_dataset_of_65_535_chunks_reads_back() {
+    let values: Vec<u8> = (0..65_535_u32).map(|index| (index % 251) as u8).collect();
+    let file = build(|builder| {
+        let shape = Shape::new(&[Extent::Unlimited { current: 65_535 }]);
+        let chunks = DatasetCreationProps {
+            layout: DatasetLayout::Chunked,
+            chunk_dims: Some(vec![1]),
+            layout_version: Some(4),
+            ..DatasetCreationProps::default()
+        };
+        builder.add_dataset("a", &u8::DATATYPE, &shape, &values, &chunks)?;
+        Ok(())
+    });
+    assert_eq!(file.read_array::<u8>("a").expect("array").values(), values);
 }

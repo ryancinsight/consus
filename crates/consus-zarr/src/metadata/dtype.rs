@@ -109,6 +109,7 @@ mod tests {
     fn widths_are_those_of_numpy() {
         for (dtype, element, ordered) in [
             ("|b1", 1, 1),
+            ("bool8", 1, 1),
             ("|i1", 1, 1),
             ("<u4", 4, 4),
             (">f2", 2, 2),

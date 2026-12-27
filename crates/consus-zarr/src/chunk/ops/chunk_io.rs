@@ -93,9 +93,9 @@ pub fn read_chunk_with_budget<S: Store>(
                 Some(size) => decode(full_chunk_bytes(&meta.chunks, size, budget)?)
                     .map_err(ChunkError::from_decompression),
                 None => decode(budget.max_alloc_bytes).map_err(|error| match error {
-                    consus_core::Error::ResourceLimit { .. } => {
-                        ChunkError::StoreError(error.to_string())
-                    }
+                    consus_core::Error::ResourceLimit {
+                        requested, limit, ..
+                    } if requested > limit => ChunkError::StoreError(error.to_string()),
                     error => ChunkError::from_decompression(error),
                 }),
             };

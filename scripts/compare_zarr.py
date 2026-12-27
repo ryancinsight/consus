@@ -171,12 +171,26 @@ def test_1d_int32() -> None:
 
 
 def test_chunk_over_64_mib() -> None:
-    """A gzip chunk above the default budget of the Rust readers round-trips."""
+    """A chunk above the default budget: written here, and from a store."""
     size = (64 << 20) + 8
     data = bytes(size)
-    arr = consus.PyZarrArray([size // 8], [size // 8], "<f8", "gzip")
-    arr.write_chunk([0], data)
-    assert arr.read_chunk([0]) == data
+    for compressor in ("none", "gzip"):
+        arr = consus.PyZarrArray([size // 8], [size // 8], "<f8", compressor)
+        arr.write_chunk([0], data)
+        assert arr.read_chunk([0]) == data
+
+    # The metadata of a store is as untrusted as its chunks.
+    store = arr.to_store()
+    assert len(store["0"]) < 1 << 20
+    for limit in ({}, {"max_chunk_bytes": size - 1}):
+        try:
+            consus.PyZarrArray.from_store(store, **limit).read_chunk([0])
+        except RuntimeError as error:
+            assert "budget" in str(error), error
+        else:
+            raise AssertionError(f"{limit}: a chunk over the limit was read")
+    loaded = consus.PyZarrArray.from_store(store, max_chunk_bytes=size)
+    assert loaded.read_chunk([0]) == data
     print("[PASS] test_chunk_over_64_mib")
 
 

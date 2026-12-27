@@ -6,7 +6,7 @@ use std::cell::Cell;
 use consus_core::ParseBudget;
 use consus_zarr::chunk::{
     ChunkError, Selection, SelectionStep, read_array, read_array_with_budget, read_chunk,
-    read_chunk_with_budget, write_array, write_array_selection_with_budget,
+    read_chunk_with_budget, write_array, write_array_selection, write_array_selection_with_budget,
 };
 use consus_zarr::codec::{CodecPipeline, default_registry};
 use consus_zarr::metadata::{ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, ZarrVersion};
@@ -438,6 +438,25 @@ fn a_chunk_over_the_default_budget_needs_a_larger_one() {
     let store = store_with(&encode(&chain, &vec![7; ROWS * 16]));
     let error = read_chunk(&store, "a", &[0, 0], &meta).expect_err("over 64 MiB");
     assert!(matches!(error, ChunkError::StoreError(_)), "{error}");
-    let chunk = read_chunk_with_budget(&store, "a", &[0, 0], &meta, &budget(ROWS * 16));
+    let room = budget(ROWS * 16);
+    let chunk = read_chunk_with_budget(&store, "a", &[0, 0], &meta, &room);
     assert!(chunk.is_ok_and(|chunk| chunk == vec![7; ROWS * 16]));
+
+    // One element is enough to need the chunk.
+    let step = |start| SelectionStep {
+        start,
+        count: 1,
+        stride: 1,
+    };
+    let last = Selection {
+        steps: vec![step(ROWS as u64 - 1), step(15)],
+    };
+    let mut store = store;
+    let write = write_array_selection(&mut store, "a", &last, &meta, &[9]);
+    assert!(matches!(write, Err(ChunkError::StoreError(_))), "{write:?}");
+    write_array_selection_with_budget(&mut store, "a", &last, &meta, &[9], &room).expect("write");
+    let read = read_array(&store, "a", &last, &meta);
+    assert!(matches!(read, Err(ChunkError::StoreError(_))), "{read:?}");
+    let read = read_array_with_budget(&store, "a", &last, &meta, &room);
+    assert_eq!(read.expect("element"), [9]);
 }

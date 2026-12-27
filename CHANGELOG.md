@@ -59,7 +59,9 @@
   ([#402](https://github.com/ryancinsight/consus/issues/402)).
 - [minor] `read_array_with_budget`, `read_chunk_with_budget` and
   `write_array_selection_with_budget` of `consus-zarr` have another limit than
-  64 MiB. Arrays and chunks above it could be written, and not read
+  64 MiB. `write_array` writes larger arrays, which `read_array` cannot read. In the
+  Python binding it is `max_chunk_bytes` of `ZarrArray.from_store`, and an array that
+  is made there has no limit but its chunk shape
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
 - [patch] `dtype_to_element_size` of `consus-zarr` has 4 bytes for each character of
   `<U5`, where it had one, and 2 bytes for `bfloat16`. `read_array` can read both

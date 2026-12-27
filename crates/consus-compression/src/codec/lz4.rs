@@ -108,6 +108,17 @@ mod tests {
         assert!(matches!(error, Error::ResourceLimit { .. }));
     }
 
+    /// The stated size is what is allocated. The result is what the block has.
+    #[test]
+    fn a_block_shorter_than_the_declared_size_has_its_own_length() {
+        let codec = Lz4Codec;
+        let mut stream = codec
+            .compress(b"abcdef", CompressionLevel::default())
+            .expect("compress");
+        stream[0] += 1;
+        assert_eq!(codec.decompress(&stream, 0).expect("decompress"), b"abcdef");
+    }
+
     /// The densest block, one run of zeros, decodes. A size above what the block
     /// can produce does not allocate it.
     #[test]
