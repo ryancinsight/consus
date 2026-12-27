@@ -15,6 +15,30 @@ use crate::object_header::message_types;
 use alloc::{string::String, vec, vec::Vec};
 #[cfg(feature = "alloc")]
 use consus_core::{Datatype, Result, Shape};
+#[cfg(feature = "alloc")]
+use consus_io::WriteAt;
+
+#[cfg(feature = "alloc")]
+type Append<W> = fn(&mut W, &mut WriteState, &[u8], &[(u16, Vec<u8>)]) -> Result<u64>;
+
+/// Choose the contiguous write once at construction. This keeps borrowed
+/// positioned sinks usable without type erasure or a 'static bound.
+#[cfg(feature = "alloc")]
+pub(crate) struct BuilderSink<W> {
+    pub(super) inner: W,
+    pub(super) append: Append<W>,
+}
+
+#[cfg(feature = "alloc")]
+impl<W: WriteAt> WriteAt for BuilderSink<W> {
+    fn write_at(&mut self, pos: u64, data: &[u8]) -> Result<()> {
+        self.inner.write_at(pos, data)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.inner.flush()
+    }
+}
 
 // ---------------------------------------------------------------------------
 // High-level file builder
@@ -38,7 +62,7 @@ use consus_core::{Datatype, Result, Shape};
 /// points to an already-allocated region.
 #[cfg(feature = "alloc")]
 pub struct Hdf5FileBuilder<W = consus_io::MemCursor> {
-    pub(super) sink: W,
+    pub(super) sink: BuilderSink<W>,
     pub(super) state: WriteState,
     /// Encoded hard-link (name, address) pairs for the root group.
     pub(super) root_links: Vec<(String, u64)>,
@@ -50,7 +74,11 @@ pub struct Hdf5FileBuilder<W = consus_io::MemCursor> {
 impl Hdf5FileBuilder {
     /// Create a new builder with the given file creation properties.
     pub fn new(props: FileCreationProps) -> Self {
-        Self::with_sink(props, consus_io::MemCursor::new())
+        Self::from_sink(
+            props,
+            consus_io::MemCursor::new(),
+            super::dataset::append_contiguous,
+        )
     }
 
     /// Finalise an in-memory file and return its complete image.
@@ -65,13 +93,22 @@ impl<W: consus_io::WriteAt> Hdf5FileBuilder<W> {
     /// created file. The caller owns truncation. No read access is needed.
     /// Discard the sink and builder on I/O failure. Writes are not atomic.
     pub fn with_sink(props: FileCreationProps, sink: W) -> Self {
+        Self::from_sink(props, sink, |sink, state, data, _| {
+            super::write_contiguous_data(sink, state, data)
+        })
+    }
+
+    fn from_sink(props: FileCreationProps, sink: W, append: Append<W>) -> Self {
         let mut state = WriteState::new(props);
         // Reserve superblock space at offset 0 so subsequent allocations
         // do not overwrite it.
         let sb_size = 12 + 4 * state.ctx.offset_bytes() + 4;
         state.eof = sb_size as u64;
         Self {
-            sink,
+            sink: BuilderSink {
+                inner: sink,
+                append,
+            },
             state,
             root_links: Vec::new(),
             root_attributes: RootAttributePayloads::default(),
@@ -259,7 +296,7 @@ impl<W: consus_io::WriteAt> Hdf5FileBuilder<W> {
         let eof = self.state.eof;
         super::state::emit_superblock(&mut self.sink, &mut self.state, root_addr, eof)?;
         self.sink.flush()?;
-        Ok(self.sink)
+        Ok(self.sink.inner)
     }
 
     /// Add a named group to the root group with attached attributes and child datasets.

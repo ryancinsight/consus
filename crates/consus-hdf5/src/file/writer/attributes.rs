@@ -200,8 +200,8 @@ pub fn encode_attribute_in(
 /// 3. Group object header containing LINK messages for all children and
 ///    ATTRIBUTE messages for `group_attributes`.
 #[cfg(feature = "alloc")]
-pub(crate) fn write_group_node(
-    sink: &mut impl WriteAt,
+pub(crate) fn write_group_node<W: WriteAt>(
+    sink: &mut super::builder::BuilderSink<W>,
     state: &mut WriteState,
     group_attributes: &[(&str, &Datatype, &Shape, &[u8])],
     datasets: &[ChildDatasetSpec<'_>],
