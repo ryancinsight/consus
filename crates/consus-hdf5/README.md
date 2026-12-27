@@ -82,6 +82,9 @@ attribute may have 64 MiB of data. An attribute with more is in the list without
 its value, which `omitted` says, and the others are not affected.
 `Hdf5File::open_with_budget` changes these limits.
 
+Contiguous, compact, and chunked datasets are read. Virtual ones are
+`UnsupportedFeature`, for reads and writes.
+
 Chunked reads cover data layout versions 1 to 5 with every chunk index:
 version 1 B-tree, single chunk, implicit, fixed array, extensible array, and
 version 2 B-tree. Elements without storage have the fill value. Index checksums
@@ -89,9 +92,10 @@ and Fletcher-32 chunk checksums are verified. The filters are deflate, shuffle
 and Fletcher-32, and the codecs that are enabled in `consus-compression`.
 
 Write: superblock v2, object header v2, datatype/dataspace/layout encoding,
-contiguous dataset data blocks, hard- and soft-link encoding, attribute
-encoding, and chunked datasets, at the root and in groups. Data layout version 3 has a version 1 B-tree of
-one leaf (up to 64 chunks). Version 4 has a fixed array for fixed dimensions, and
+contiguous dataset data blocks, compact datasets of up to 65,531 bytes, hard-
+and soft-link encoding, attribute encoding, and chunked datasets, at the root and
+in groups. Data layout version 3 has a version 1 B-tree of one leaf (up to 64
+chunks). Version 4 has a fixed array for fixed dimensions, and
 a version 2 B-tree of one leaf (up to 65,535 chunks) for unlimited ones.
 Edge chunks occupy the full chunk shape on disk. The writer pads the
 overhang with the fill value.

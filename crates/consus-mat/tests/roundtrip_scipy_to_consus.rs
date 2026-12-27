@@ -32,13 +32,14 @@
 //! | `scipy_v5_double_matrix`                | MAT v5  | mat      | Double  | [3, 4] |
 //! | `h5py_mat_v73_routes_through_consus_hdf5` | HDF5  | arr      | Double  | [8]   |
 //! | `h5py_mat_v73_int32_routes_through_consus_hdf5` | HDF5 | iarr | Int32  | [6]   |
+//! | `h5py_virtual_dataset_is_unsupported`   | HDF5    | virt     | Double  | [2]    |
 //! | `matlab_7_4_file_of_scipy`              | HDF5    | testdouble | Double | [1, 9] |
 
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
-use consus_mat::{MatArray, MatNumericClass, MatVersion, loadmat_bytes};
+use consus_mat::{MatArray, MatError, MatNumericClass, MatVersion, loadmat_bytes};
 
 /// Serializes Python subprocess spawns to prevent concurrent HDF5/zlib DLL
 /// initialization races on Windows when many processes start simultaneously.
@@ -515,6 +516,22 @@ fn h5py_mat_v73_int32_routes_through_consus_hdf5() {
         .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
         .collect();
     assert_eq!(vals, vec![10, 20, 30, 40, 50, 60], "values mismatch");
+}
+
+/// A virtual dataset has its elements in other datasets, which are not followed.
+#[test]
+fn h5py_virtual_dataset_is_unsupported() {
+    let Some(python) = find_python_with_h5py() else {
+        skip("no Python interpreter with h5py");
+        return;
+    };
+    let Some(bytes) = generate_fixture("mat_v73_virtual", &python) else {
+        return;
+    };
+    match loadmat_bytes(&bytes) {
+        Err(MatError::UnsupportedFeature(message)) => assert_eq!(message, "v7.3 virtual layout"),
+        other => panic!("expected UnsupportedFeature, got {other:?}"),
+    }
 }
 
 /// A v7.3 file that MATLAB 7.4 wrote in 2008, with data layout messages of

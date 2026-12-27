@@ -30,13 +30,6 @@ use consus_core::{Error, Result, Shape};
 /// | 2 | S | Data address |
 /// | 2+S | L | Data size |
 ///
-/// ## Compact (class 0)
-///
-/// | 0 | 1 | Version (3) |
-/// | 1 | 1 | Class (0) |
-/// | 2 | 2 | Data size |
-/// | 4 | N | Compact data |
-///
 /// ## Chunked (class 2)
 ///
 /// | 0 | 1 | Version (3) |
@@ -47,6 +40,11 @@ use consus_core::{Error, Result, Shape};
 ///
 /// The data size of a contiguous layout depends on the shape and datatype, which
 /// this function does not have, so it is 0. The builders write the size.
+///
+/// # Errors
+///
+/// [`Error::UnsupportedFeature`] for a compact layout, which has the data in it,
+/// and for a virtual one. The builders write compact datasets.
 #[cfg(feature = "alloc")]
 pub fn encode_layout(
     data_address: u64,
@@ -66,6 +64,42 @@ pub(crate) fn encode_contiguous(data_address: u64, size: u64, ctx: &ParseContext
     write_offset(&mut buf[2..], offset_size, data_address);
     write_offset(&mut buf[2 + offset_size..], ctx.length_bytes(), size);
     buf
+}
+
+/// Encode the data layout message of a compact dataset, which has the data.
+///
+/// | 0 | 1 | Version (3) |
+/// | 1 | 1 | Class (0) |
+/// | 2 | 2 | Data size |
+/// | 4 | N | Data |
+#[cfg(feature = "alloc")]
+pub(crate) fn encode_compact(data: &[u8]) -> Result<Vec<u8>> {
+    /// The size of a header message has 16 bits, and the fields before the data
+    /// take four bytes.
+    const MOST: usize = u16::MAX as usize - 4;
+    let size = u16::try_from(data.len())
+        .ok()
+        .filter(|_| data.len() <= MOST)
+        .ok_or_else(|| Error::CapacityExceeded {
+            message: alloc::format!(
+                "compact dataset has {} bytes, and at most {MOST} fit in its object header",
+                data.len()
+            ),
+        })?;
+    let mut message = Vec::with_capacity(4 + data.len());
+    message.extend_from_slice(&[3, 0]);
+    message.extend_from_slice(&size.to_le_bytes());
+    message.extend_from_slice(data);
+    Ok(message)
+}
+
+/// The error for a virtual layout. Its message names the datasets that have the
+/// data, which [`DatasetCreationProps`] does not.
+#[cfg(feature = "alloc")]
+pub(crate) fn virtual_layout() -> Error {
+    Error::UnsupportedFeature {
+        feature: String::from("write of a dataset with a virtual layout"),
+    }
 }
 
 /// Encode a data layout message for a dataset with fixed dimensions.
@@ -122,13 +156,9 @@ fn encode_with_index(
 
     match props.layout {
         DatasetLayout::Contiguous => Ok(encode_contiguous(data_address, 0, ctx)),
-        DatasetLayout::Compact => {
-            let mut buf = vec![0u8; 4];
-            buf[0] = 3; // version 3
-            buf[1] = 0; // compact
-            LittleEndian::write_u16(&mut buf[2..4], 0); // data size placeholder
-            Ok(buf)
-        }
+        DatasetLayout::Compact => Err(Error::UnsupportedFeature {
+            feature: String::from("layout message of a compact dataset without its data"),
+        }),
         DatasetLayout::Chunked => {
             let chunk_dims = props
                 .chunk_dims
@@ -179,11 +209,7 @@ fn encode_with_index(
             LittleEndian::write_u32(&mut buf[pos..], element_size);
             Ok(buf)
         }
-        DatasetLayout::Virtual => {
-            // Emit a minimal version 3 class 3 (virtual) layout message.
-            // The HDF5 read path surfaces this as StorageLayout::Virtual.
-            Ok(vec![3u8, 3u8])
-        }
+        DatasetLayout::Virtual => Err(virtual_layout()),
     }
 }
 

@@ -108,6 +108,16 @@ def gen_mat_v73_int32(path: str) -> None:
         ds.attrs["MATLAB_class"] = np.bytes_("int32")
 
 
+def gen_mat_v73_virtual(path: str) -> None:
+    """Two numbers of `virt`, which are in a dataset of a file that is not there."""
+    h5py = _require_h5py()
+    layout = h5py.VirtualLayout(shape=(2,), dtype="<f8")
+    layout[:] = h5py.VirtualSource("elsewhere.h5", "data", shape=(2,))
+    with h5py.File(path, "w", libver="latest") as f:
+        ds = f.create_virtual_dataset("virt", layout)
+        ds.attrs["MATLAB_class"] = np.bytes_("double")
+
+
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
@@ -121,6 +131,7 @@ GENERATORS = {
     "v5_double_matrix":  gen_v5_double_matrix,
     "mat_v73_double":    gen_mat_v73_double,
     "mat_v73_int32":     gen_mat_v73_int32,
+    "mat_v73_virtual":   gen_mat_v73_virtual,
 }
 
 

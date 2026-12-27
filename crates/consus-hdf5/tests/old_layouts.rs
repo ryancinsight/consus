@@ -66,3 +66,8 @@ fn chunks_are_in_a_version_1_tree() {
     assert_eq!(dataset.filters, [2, 1]);
     assert!(matches!(dataset.datatype, Datatype::Integer { .. }));
 }
+
+#[test]
+fn compact_data_is_in_the_message() {
+    check("compact", StorageLayout::Compact, &[3], &[-3, 0, 70_000]);
+}

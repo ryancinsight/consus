@@ -61,6 +61,18 @@
   were `InvalidFormat`. `DataLayout::data_size` is `None` for contiguous data in
   them, since the message does not state it
   ([#404](https://github.com/ryancinsight/consus/issues/404)).
+- [minor] `consus-hdf5` reads and writes compact datasets, which have their data in
+  the object header, up to 65,531 bytes. The writer put them elsewhere and stated a
+  size of 0, so the data was lost, and reads were `UnsupportedFeature`. That is so
+  for every reader over it: `consus-mat`, `consus-netcdf`, `consus-hdmf`,
+  `consus-nwb`, and the Python binding
+  ([#346](https://github.com/ryancinsight/consus/issues/346)).
+- [patch] The writer of `consus-hdf5` refuses a dataset that libhdf5 cannot open,
+  before anything is written: a virtual layout is `UnsupportedFeature`, where it
+  wrote a layout message without the sources, and data that is not as long as the
+  shape needs is `ShapeError` for a contiguous dataset, as it was for a chunked one.
+  `encode_layout` and `add_virtual_dataset` refuse a virtual and a compact layout
+  ([#405](https://github.com/ryancinsight/consus/issues/405)).
 
 ## [consus-mat 0.6.0] - Unreleased
 

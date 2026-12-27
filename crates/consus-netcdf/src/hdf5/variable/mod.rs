@@ -24,7 +24,7 @@
 //! - `dimension_names.len()` must equal `dataset.shape.rank()` for
 //!   non-scalar datasets; pass an empty slice for rank-0 datasets.
 //! - Full-byte reads require a fixed-size datatype.
-//! - Compact and virtual layouts are rejected until a real bridge exists.
+//! - Virtual layouts are rejected until a real bridge exists.
 
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec::Vec};
@@ -100,7 +100,7 @@ pub fn build_variable(
 /// - The referenced HDF5 dataset must use a fixed-size datatype.
 /// - [`Hdf5File::read_dataset_raw`] reads the data and has the limits on its size.
 ///   A variable that was never written has the HDF5 fill value.
-/// - Compact and virtual datasets are `UnsupportedFeature`.
+/// - Virtual datasets are `UnsupportedFeature`.
 #[cfg(feature = "std")]
 pub fn read_variable_bytes<R>(file: &Hdf5File<R>, variable: &NetcdfVariable) -> Result<Vec<u8>>
 where

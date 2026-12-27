@@ -9,16 +9,14 @@ use super::{
 use crate::attribute::Hdf5Attribute;
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
-#[cfg(feature = "alloc")]
-use crate::dataset::pipeline::ChunkBuffers;
 use crate::dataset::{Hdf5Dataset, StorageLayout};
+#[cfg(feature = "alloc")]
+use crate::dataset::{layout::DataLayout, pipeline::ChunkBuffers};
 use crate::object_header::message_types;
 #[cfg(feature = "alloc")]
 use crate::object_header::{ObjectHeader, shared::DATASET_MESSAGES};
 #[cfg(feature = "alloc")]
-use alloc::string::String;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
+use alloc::{format, string::String, vec::Vec};
 use consus_core::{Error, Result};
 use consus_io::ReadAt;
 
@@ -167,9 +165,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     ///
     /// This is the single layout-dispatch point shared by the high-level
     /// format crates (HDMF, NWB, netCDF): contiguous datasets are read directly
-    /// from their data address, chunked datasets delegate to
-    /// [`Self::read_chunked_dataset_all_bytes`], and compact / virtual
-    /// layouts fail closed with [`Error::UnsupportedFeature`].
+    /// from their data address, compact ones from their object header, and chunked
+    /// datasets delegate to [`Self::read_chunked_dataset_all_bytes`]. A virtual
+    /// layout is [`Error::UnsupportedFeature`].
     ///
     /// A dataset that was created and never written may have no storage. Its
     /// elements have the fill value of the dataset, or are zero if it has none.
@@ -182,8 +180,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     ///
     /// ## Errors
     ///
-    /// - [`Error::InvalidFormat`] — contiguous dataset has no data address.
-    /// - [`Error::UnsupportedFeature`] — compact or virtual layout, raw data in
+    /// - [`Error::InvalidFormat`] — contiguous dataset has no data address, or a
+    ///   compact one has less data than its shape.
+    /// - [`Error::UnsupportedFeature`] — virtual layout, raw data in
     ///   external files, or a variable-length element type without
     ///   `variable_element_size`.
     /// - [`Error::ResourceLimit`] — more bytes or elements than the
@@ -202,15 +201,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         }
         match dataset.layout {
             StorageLayout::Contiguous => {
-                let element_size = dataset
-                    .datatype
-                    .element_size()
-                    .or(variable_element_size)
-                    .ok_or_else(|| Error::UnsupportedFeature {
-                        feature: String::from(
-                            "variable-length contiguous dataset read needs an element size",
-                        ),
-                    })?;
+                let element_size = stored_element_size(dataset, variable_element_size)?;
                 let n_bytes = self.contiguous_byte_count(dataset, element_size)?;
                 if n_bytes == 0 {
                     return Ok(Vec::new());
@@ -230,13 +221,39 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
             }
             StorageLayout::Chunked => self
                 .read_chunked_dataset_bytes(dataset.object_header_address, variable_element_size),
-            StorageLayout::Compact => Err(Error::UnsupportedFeature {
-                feature: String::from("compact dataset layout is not supported"),
-            }),
+            StorageLayout::Compact => {
+                let element_size = stored_element_size(dataset, variable_element_size)?;
+                self.read_compact(dataset, element_size)
+            }
             StorageLayout::Virtual => Err(Error::UnsupportedFeature {
                 feature: String::from("virtual dataset layout is not supported"),
             }),
         }
+    }
+
+    /// The bytes of a compact dataset, which are in its layout message.
+    #[cfg(feature = "alloc")]
+    fn read_compact(&self, dataset: &Hdf5Dataset, element_size: usize) -> Result<Vec<u8>> {
+        let bytes = checked_dataset_byte_count(&self.ctx, &dataset.shape, element_size)?;
+        let header = self.dataset_header(dataset.object_header_address)?;
+        let message = reader::find_message(&header, message_types::DATA_LAYOUT)
+            .map(|message| DataLayout::parse(message.body()?, &self.ctx))
+            .transpose()?;
+        let mut data = message
+            .and_then(|layout| layout.compact_data)
+            .ok_or_else(|| Error::InvalidFormat {
+                message: String::from("compact dataset has no data in its object header"),
+            })?;
+        if data.len() < bytes {
+            return Err(Error::InvalidFormat {
+                message: format!(
+                    "compact dataset of {bytes} bytes has {} in its object header",
+                    data.len()
+                ),
+            });
+        }
+        data.truncate(bytes);
+        Ok(data)
     }
 
     /// The bytes of a contiguous dataset, which may be allocated.
@@ -290,6 +307,21 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     pub fn read_bytes(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         self.source.read_at(offset, buf)
     }
+}
+
+/// The size of an element in the file, which the datatype has or the caller knows.
+#[cfg(feature = "alloc")]
+fn stored_element_size(
+    dataset: &Hdf5Dataset,
+    variable_element_size: Option<usize>,
+) -> Result<usize> {
+    dataset
+        .datatype
+        .element_size()
+        .or(variable_element_size)
+        .ok_or_else(|| Error::UnsupportedFeature {
+            feature: String::from("read of variable-length elements needs their size"),
+        })
 }
 
 /// Check that the source has `length` bytes at `address`, by reading the last.

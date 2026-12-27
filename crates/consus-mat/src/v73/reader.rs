@@ -194,12 +194,9 @@ mod imp {
         ds: &Hdf5Dataset,
     ) -> Result<Vec<u8>, MatError> {
         match ds.layout {
-            StorageLayout::Contiguous | StorageLayout::Chunked => {
+            StorageLayout::Contiguous | StorageLayout::Compact | StorageLayout::Chunked => {
                 file.read_dataset_raw(ds, None).map_err(MatError::from)
             }
-            StorageLayout::Compact => Err(MatError::UnsupportedFeature(String::from(
-                "v7.3 compact layout",
-            ))),
             StorageLayout::Virtual => Err(MatError::UnsupportedFeature(String::from(
                 "v7.3 virtual layout",
             ))),

@@ -4,11 +4,10 @@
 //
 //! The current HDF5 test builder supports root-group attributes and
 //! root-linked datasets. It does not expose nested group construction with
-//! attached attributes, and it does not expose virtual-dataset authoring.
+//! attached attributes, and it does not write virtual datasets.
 //! These tests therefore cover the v7.3 dataset-backed classes and storage
-//! layouts that can be authored with the available builder surface, including
-//! explicit compact-layout rejection. Virtual-layout rejection remains a
-//! documented reader contract but is not directly fixture-authorable here.
+//! layouts that can be authored with the available builder surface.
+//! `roundtrip_scipy_to_consus.rs` has a virtual dataset from h5py.
 
 use consus_core::{ByteOrder, Datatype, Shape, StringEncoding};
 use consus_hdf5::file::writer::{
@@ -330,16 +329,15 @@ fn v73_sparse_dataset_returns_unsupported_feature_error() {
 }
 
 #[test]
-fn v73_compact_layout_returns_unsupported_feature_error() {
-    let bytes = build_hdf5_compact_double_dataset();
-    let err = loadmat_bytes(&bytes).expect_err("v7.3 compact dataset must return Err");
-
-    match err {
-        MatError::UnsupportedFeature(message) => {
-            assert_eq!(message, "v7.3 compact layout");
-        }
-        other => panic!("expected UnsupportedFeature, got {:?}", other),
-    }
+fn v73_compact_dataset_has_its_values() {
+    let mat = loadmat_bytes(&build_hdf5_compact_double_dataset()).expect("compact dataset");
+    let [(name, MatArray::Numeric(array))] = &mat.variables[..] else {
+        panic!("one numeric variable, not {:?}", mat.variables);
+    };
+    assert_eq!(name, "compact_x");
+    assert_eq!(array.class, MatNumericClass::Double);
+    assert_eq!(array.shape, [2]);
+    assert_eq!(decode_f64s(&array.real_data), [3.0, 4.0]);
 }
 
 fn build_hdf5_cell_array(values: &[f64]) -> Vec<u8> {
@@ -548,51 +546,6 @@ fn v73_chunked_double_array_roundtrip() {
             assert!(na.imag_data.is_none());
         }
         other => panic!("expected Numeric array, got {:?}", other),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Virtual layout rejection fixture
-// ---------------------------------------------------------------------------
-
-fn build_hdf5_virtual_dataset() -> Vec<u8> {
-    let dt = float64_datatype();
-    let shape = Shape::fixed(&[2]);
-    let raw: Vec<u8> = [1.0f64, 2.0f64]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    let (attr_dt, attr_shape, attr_data) = fixed_ascii_attr("double");
-
-    let dcpl = DatasetCreationProps {
-        layout: DatasetLayout::Virtual,
-        ..DatasetCreationProps::default()
-    };
-
-    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
-    builder
-        .add_dataset_with_attributes(
-            "virt",
-            &dt,
-            &shape,
-            &raw,
-            &dcpl,
-            &[("MATLAB_class", &attr_dt, &attr_shape, &attr_data)],
-        )
-        .expect("add virtual dataset failed");
-    builder.finish().expect("finish failed")
-}
-
-#[test]
-fn v73_virtual_layout_returns_unsupported_feature_error() {
-    let bytes = build_hdf5_virtual_dataset();
-    let err = loadmat_bytes(&bytes).expect_err("v7.3 virtual dataset must return Err");
-
-    match err {
-        MatError::UnsupportedFeature(message) => {
-            assert_eq!(message, "v7.3 virtual layout");
-        }
-        other => panic!("expected UnsupportedFeature, got {:?}", other),
     }
 }
 

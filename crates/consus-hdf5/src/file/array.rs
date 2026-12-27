@@ -116,7 +116,7 @@ fn check_plain_number(header: &ObjectHeader, datatype: &Datatype) -> Result<()> 
 impl<R: ReadAt + Sync> Hdf5File<R> {
     /// Read the whole dataset at `path` as numbers of type `T`.
     ///
-    /// Contiguous and chunked datasets, filters, and fill values are read as in
+    /// Contiguous, compact and chunked datasets, filters, and fill values are read as in
     /// [`Self::read_dataset_raw`]. The stored numbers may have another type and
     /// byte order. [`decode_exact`] converts them, and a value that `T` does not
     /// hold is an error: a negative integer for `u64`, or a 64-bit float for
