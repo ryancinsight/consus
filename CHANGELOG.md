@@ -18,6 +18,33 @@
 - [patch] Python binding: `max_chunk_bytes` of `ZarrArray.from_store` is the most that
   a chunk may decode to, 64 MiB if it is not given
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
+- [patch] `consus_zarr::chunk::read_array` and `write_array` store the index of a shard
+  with its `index_codecs` (`bytes` of either byte order, then `crc32c`) and at its
+  `index_location`, which they ignored. They read the shards that `zarr-python` writes
+  by default, and it reads theirs. A wrong checksum is `ChunkError::DecompressFailed`,
+  and an index that is not supported is `ChunkError::InvalidCodecConfiguration`. Shards
+  that earlier versions wrote for an array with such a declaration do not match it, and
+  have to be written again. With a declared checksum they are refused, and without one
+  nearly always
+  ([#345](https://github.com/ryancinsight/consus/issues/345)).
+- [patch] `consus_zarr::write_zarr_json` writes documents that `zarr-python` opens. The
+  codecs of a shard are JSON lists, where they were text. The metadata of a v2 array is
+  translated: its data type has the name of Zarr v3, the byte order is in a `bytes`
+  codec, and a `null` fill value is zero. What has no translation is
+  `WriteZarrJsonError::Serialize`: Fortran order in more than one dimension, the complex
+  and other data types, and codecs other than `gzip`, `zstd` and `crc32c`. So is a fill
+  value that the data type cannot have. Names of data types and codecs in v3 metadata
+  that this crate does not translate are written as they are
+  ([#418](https://github.com/ryancinsight/consus/issues/418)).
+- [patch] `consus-zarr` reads and writes arrays of `int8`, `uint8` and `bool` whose
+  `bytes` codec has no `endian`, as `zarr-python` leaves it
+  ([#344](https://github.com/ryancinsight/consus/issues/344)).
+- [patch] `consus-zarr` has the checksum codec under its name in Zarr v3, `crc32c`. The
+  name `crc32`, which it had before, still works.
+- [patch] `consus-zarr` reads the elements of v3 arrays that were not written as NaN,
+  infinity or minus infinity if that is the fill value. They read as zero.
+- [patch] `consus_zarr::shard::extract_sharding_config` returns `None` for a list of
+  codecs with an entry that is not a codec, where it left the entry out.
 
 ## [consus-zarr 0.7.0]
 

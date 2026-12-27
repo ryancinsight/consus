@@ -1,5 +1,5 @@
 #[cfg(feature = "alloc")]
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use alloc::{collections::BTreeMap, vec::Vec};
 
 #[cfg(feature = "std")]
 use crate::codec::CodecPipeline;
@@ -9,10 +9,8 @@ use crate::metadata::Codec;
 use consus_core::Result;
 
 use super::ShardError;
-
-/// The size of an entry of the shard index: the offset and the length of a chunk.
 #[cfg(feature = "alloc")]
-pub(crate) const INDEX_ENTRY: usize = 16;
+use super::index::ShardIndex;
 
 /// Compute the row-major linear index for inner chunk coordinates within a shard.
 ///
@@ -39,6 +37,9 @@ pub fn inner_linear_index(coords: &[usize], inner_per_dim: &[usize]) -> usize {
 /// Each index entry is `(offset: u64 LE, nbytes: u64 LE)`.
 /// Uninitialized chunks have `(u64::MAX, u64::MAX)` and return an empty `Vec`.
 ///
+/// This is an index without `index_codecs`. [`read_array`](crate::chunk::read_array)
+/// reads one with the codecs and at the location that the array declares.
+///
 /// ## Returns
 ///
 /// The decompressed inner chunk bytes, or an empty `Vec` for uninitialized chunks.
@@ -58,7 +59,14 @@ pub fn read_inner_chunk_from_shard(
     inner_codecs: &[Codec],
     element_size: usize,
 ) -> Result<Vec<u8>> {
-    let Some(stored) = stored_inner_chunk(shard_data, inner_linear_idx, total_inner_chunks)? else {
+    let Some(index) = ShardIndex::raw(total_inner_chunks) else {
+        return Err(ShardError::ShardTooSmall {
+            shard_size: shard_data.len() as u64,
+            index_size: u64::MAX,
+        }
+        .into());
+    };
+    let Some(stored) = index.open(shard_data)?.chunk(inner_linear_idx)? else {
         return Ok(Vec::new());
     };
     if inner_codecs.is_empty() {
@@ -74,59 +82,6 @@ pub fn read_inner_chunk_from_shard(
         .decompress(stored, default_registry());
 }
 
-/// The bytes of an inner chunk in a shard, or `None` for an uninitialized one.
-///
-/// [`read_inner_chunk_from_shard`] has the layout.
-#[cfg(feature = "alloc")]
-pub(crate) fn stored_inner_chunk(
-    shard_data: &[u8],
-    inner_linear_idx: usize,
-    total_inner_chunks: usize,
-) -> Result<Option<&[u8]>> {
-    let index_size = total_inner_chunks.saturating_mul(INDEX_ENTRY);
-    if shard_data.len() < index_size {
-        return Err(ShardError::ShardTooSmall {
-            shard_size: shard_data.len() as u64,
-            index_size: index_size as u64,
-        }
-        .into());
-    }
-    let index_start = shard_data.len() - index_size;
-    let entry_offset = index_start + inner_linear_idx.saturating_mul(16);
-    if entry_offset + 16 > shard_data.len() {
-        return Err(ShardError::ChunkOutOfBounds {
-            coords: vec![inner_linear_idx],
-            grid: vec![total_inner_chunks],
-        }
-        .into());
-    }
-    let offset = u64::from_le_bytes(
-        shard_data[entry_offset..entry_offset + 8]
-            .try_into()
-            .expect("8-byte slice for u64 deserialization"),
-    );
-    let length = u64::from_le_bytes(
-        shard_data[entry_offset + 8..entry_offset + 16]
-            .try_into()
-            .expect("8-byte slice for u64 deserialization"),
-    );
-    if offset == u64::MAX && length == u64::MAX {
-        return Ok(None);
-    }
-    let start = offset as usize;
-    let end = start.saturating_add(length as usize);
-    if end > index_start {
-        return Err(ShardError::InvalidChunkEntry {
-            coords: vec![inner_linear_idx],
-            offset,
-            length,
-            shard_size: shard_data.len() as u64,
-        }
-        .into());
-    }
-    Ok(Some(&shard_data[start..end]))
-}
-
 /// Assemble a shard file from a map of compressed inner chunks.
 ///
 /// ## Layout
@@ -135,6 +90,9 @@ pub(crate) fn stored_inner_chunk(
 ///
 /// Index entries use absolute byte offsets from the start of the shard file.
 /// Uninitialized entries use `(u64::MAX, u64::MAX)`.
+///
+/// This is an index without `index_codecs`. [`write_array`](crate::chunk::write_array)
+/// writes one with the codecs and at the location that the array declares.
 ///
 /// ## Parameters
 ///
@@ -146,34 +104,7 @@ pub(crate) fn stored_inner_chunk(
 /// If there is no memory for the shard.
 #[cfg(feature = "alloc")]
 pub fn write_shard(inner_chunks: &BTreeMap<usize, Vec<u8>>, total_inner_chunks: usize) -> Vec<u8> {
-    try_write_shard(inner_chunks, total_inner_chunks).expect("memory for the shard")
-}
-
-/// [`write_shard`], or `None` if there is no memory for the shard.
-#[cfg(feature = "alloc")]
-pub(crate) fn try_write_shard(
-    inner_chunks: &BTreeMap<usize, Vec<u8>>,
-    total_inner_chunks: usize,
-) -> Option<Vec<u8>> {
-    let stored = || inner_chunks.range(..total_inner_chunks);
-    let index_start = stored().map(|(_, chunk)| chunk.len()).sum::<usize>();
-    let size = total_inner_chunks
-        .checked_mul(INDEX_ENTRY)?
-        .checked_add(index_start)?;
-    let mut shard = Vec::new();
-    shard.try_reserve_exact(size).ok()?;
-    for (_, chunk) in stored() {
-        shard.extend_from_slice(chunk);
-    }
-    // An entry of ones is a chunk that is not in the shard.
-    shard.resize(size, 0xFF);
-    let mut offset = 0;
-    for (&number, chunk) in stored() {
-        let entry = &mut shard[index_start + number * INDEX_ENTRY..][..INDEX_ENTRY];
-        let (start, length) = entry.split_at_mut(INDEX_ENTRY / 2);
-        start.copy_from_slice(&(offset as u64).to_le_bytes());
-        length.copy_from_slice(&(chunk.len() as u64).to_le_bytes());
-        offset += chunk.len();
-    }
-    Some(shard)
+    ShardIndex::raw(total_inner_chunks)
+        .and_then(|index| index.write(inner_chunks))
+        .expect("memory for the shard")
 }

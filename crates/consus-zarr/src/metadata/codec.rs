@@ -59,7 +59,7 @@ pub(crate) fn config_text(value: &serde_json::Value) -> String {
 /// | Name | Description |
 /// |------|-------------|
 /// | `"bytes"` | Raw byte transport (endianness) |
-/// | `"crc32"` | CRC-32 checksum |
+/// | `"crc32c"` | CRC-32C checksum, also as `"crc32"` |
 /// | `"gzip"` | Gzip compression |
 /// | `"zstd"` | Zstandard compression |
 /// | `"lz4"` | LZ4 compression |
@@ -112,32 +112,34 @@ impl Codec {
     }
 
     /// Returns a nested codec array stored inside this codec's configuration.
+    ///
+    /// A codec without a configuration can be its name alone. `None` if anything in the
+    /// array is not a codec, since the others would be another chain.
     pub fn codec_array(&self, key: &str) -> Option<Vec<Codec>> {
-        Some(
-            self.config_json(key)?
-                .as_array()?
-                .iter()
-                .filter_map(|value| {
-                    let name = value.get("name")?.as_str()?.to_owned();
-                    let configuration = value
-                        .get("configuration")
-                        .and_then(|config| config.as_object())
-                        .map(|config| {
-                            config
-                                .iter()
-                                .map(|(config_key, config_value)| {
-                                    (config_key.clone(), config_text(config_value))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    Some(Codec {
-                        name,
-                        configuration,
-                    })
+        self.config_json(key)?
+            .as_array()?
+            .iter()
+            .map(|value| {
+                if let Some(name) = value.as_str() {
+                    return Some(Codec {
+                        name: name.to_owned(),
+                        configuration: Vec::new(),
+                    });
+                }
+                let configuration = match value.get("configuration") {
+                    None | Some(serde_json::Value::Null) => Vec::new(),
+                    Some(configuration) => configuration
+                        .as_object()?
+                        .iter()
+                        .map(|(key, value)| (key.clone(), config_text(value)))
+                        .collect(),
+                };
+                Some(Codec {
+                    name: value.get("name")?.as_str()?.to_owned(),
+                    configuration,
                 })
-                .collect(),
-        )
+            })
+            .collect()
     }
 
     /// The text of this codec's declared `level`, `None` when absent.

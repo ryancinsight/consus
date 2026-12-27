@@ -296,19 +296,6 @@ Risks that no item fixes are recorded in `gap_audit.md`.
   crates/consus-compression/src/codec
 - next step: look up libzstd's level range, then decide reject versus document for 0 and for values above 4.
 
-<a id="consus-zarr-index-codecs"></a>
-## CONSUS-ZARR-INDEX-CODECS — Apply a sharded array's index codecs [patch] — todo
-- outcome: a v3 sharded array whose `index_codecs` list a codec (crc32c, bytes endianness) is written and read through
-  them instead of as raw 16-byte entries.
-- evidence: `shard/io.rs:54`, `:63-77` and `:134` treat the index as raw 16-byte entries; `shard/config.rs:74` is the
-  only consumer of `index_codecs`. Hypothesis, to verify against a zarr-python sharded array: its default index codecs
-  include crc32c, so Consus would read a misaligned index.
-- acceptance: a committed zarr-python sharded fixture with default index codecs reads back to its input and a Consus
-  write of the same array reads back in zarr-python; a declared index codec that is unsupported is a typed error.
-- priority: correctness; milestone: M-core-formats; basis: 56a417b33afa
-- scope: crates/consus-zarr/src/shard, crates/consus-zarr/tests, data/zarr_python_fixtures
-- next step: generate the sharded fixture with `generate_fixtures.py` and assert the failing read.
-
 <a id="consus-zarr-v2-entry-parity"></a>
 ## CONSUS-ZARR-V2-ENTRY-PARITY — Make v2 codec entries parse the same in every placement [major] — todo
 - outcome: one codec entry JSON gives one parse and write result as a compressor, a numeric-id compressor and a
