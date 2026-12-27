@@ -11,6 +11,9 @@ use consus_core::{Compression, Error, Result};
 
 #[cfg(feature = "alloc")]
 pub(crate) fn dataset_filter_ids(props: &DatasetCreationProps) -> Vec<u16> {
+    if props.filters.is_empty() && matches!(props.compression, Compression::None) {
+        return Vec::new();
+    }
     let mut integrity_filters = Vec::new();
     let mut transform_filters = Vec::new();
     let mut compression_filters = Vec::new();

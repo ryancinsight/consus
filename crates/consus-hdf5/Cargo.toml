@@ -49,6 +49,11 @@ harness = false
 required-features = ["alloc"]
 
 [[bench]]
+name = "hdf5_write"
+harness = false
+required-features = ["alloc"]
+
+[[bench]]
 name = "hdf5_read"
 harness = false
 required-features = ["alloc"]

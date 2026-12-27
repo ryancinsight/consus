@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- [patch] The in-memory HDF5 writer appends contiguous data without first
+  zeroing the payload. It reserves space for the headers so a small header
+  need not double the buffer for a large single-dataset file.
 - [patch] Python binding: `attributes_at` returns the text of a variable-length
   string attribute, where it returned the reference to the global heap. An array
   of strings has a null byte between two of them. The bytes are those of the file,
