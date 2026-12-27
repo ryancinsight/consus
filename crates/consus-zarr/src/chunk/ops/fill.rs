@@ -137,8 +137,23 @@ pub(crate) fn try_expand_fill_value(
     let mut result = budget
         .zeroed(total_size as u64, "zarr fill-value buffer")
         .map_err(|e| ChunkError::StoreError(e.to_string()))?;
-    fill_in_place(&mut result, &fill_bytes);
+    if fill_bytes.iter().any(|&byte| byte != 0) {
+        fill_in_place(&mut result, &fill_bytes);
+    }
     Ok(result)
+}
+
+/// The number of elements in a chunk of the shape `chunks`.
+///
+/// # Errors
+///
+/// [`ChunkError::ChunkSizeOverflow`] if `usize` cannot count them.
+#[cfg(feature = "alloc")]
+pub(crate) fn chunk_elements(chunks: &[usize]) -> Result<usize, ChunkError> {
+    chunks
+        .iter()
+        .try_fold(1usize, |elements, &extent| elements.checked_mul(extent))
+        .ok_or(ChunkError::ChunkSizeOverflow)
 }
 
 /// The size of a chunk with all its elements, which has to be within the budget.
@@ -148,8 +163,7 @@ pub(crate) fn full_chunk_bytes(
     element_size: usize,
     budget: &ParseBudget,
 ) -> Result<usize, ChunkError> {
-    let elements = chunks.iter().copied().fold(1, usize::saturating_mul);
-    checked_chunk_bytes(elements, element_size, budget)
+    checked_chunk_bytes(chunk_elements(chunks)?, element_size, budget)
 }
 
 /// Compute `chunk_elements × element_size` under the parser byte ceiling.

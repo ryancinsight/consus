@@ -115,15 +115,22 @@ method of RFC 1950 section 2.2), so the test is unambiguous. The fallback is
 decode-only; every chunk Consus writes under `zlib` is RFC 1950, which numcodecs
 reads. A gzip-framed store is rewritten to be readable by numcodecs.
 
-Edge chunks: for an unsharded array `write_array` stores every chunk at the full
-`chunks` shape and sets the cells past the array shape to the array's fill value.
-The Zarr v3 regular chunk grid recommends that padding and v2 leaves it
-undefined; `zarr-python` requires the full chunk shape when it reads. Three
-limits remain: the inner chunks of a sharded array are still stored at their
-clipped extent; the fill element of a big-endian v2 dtype is little-endian, not
-its stored byte order; and an integer fill value on a complex dtype fills the
-element with the integer's bytes, not with the real part and a zero imaginary
-part. A store that earlier Consus versions wrote with clipped edge chunks stays
-readable by Consus. A whole-array `write_array` rewrite pads such a chunk;
-`write_array_selection` leaves an existing clipped chunk clipped, and
-`zarr-python` cannot read it.
+Edge chunks: `write_array` stores every chunk at the full `chunks` shape, and every
+inner chunk of a shard at the full inner shape, and sets the cells past the array
+shape to the array's fill value. The Zarr v3 regular chunk grid recommends that
+padding and v2 leaves it undefined; `zarr-python` requires the full chunk shape when
+it reads. An inner chunk that has no cell in the array is not stored, and one that
+another writer left there, as `zarr-python` does when it shrinks an array, is not
+read. Two limits remain: the fill element of a big-endian v2 dtype is little-endian,
+not its stored byte order; and an integer fill value on a complex dtype fills the
+element with the integer's bytes, not with the real part and a zero imaginary part.
+A store that earlier Consus versions wrote with clipped edge chunks stays readable by
+Consus. `write_array` pads such a chunk, and so does `write_array_selection` if the
+selection has every cell of the chunk that is in the array. A chunk that it changes
+in part stays clipped, and `zarr-python` cannot read it.
+
+Memory order: the chunks of a v2 array with `"order": "F"` are column-major. What
+`read_array` returns and `write_array` takes is row-major for both orders, and
+`read_chunk` and `write_chunk` have the elements as they are stored. Earlier Consus
+versions stored the chunks of such an array row-major, so what they wrote reads
+differently now, and as `zarr-python` has always read it.

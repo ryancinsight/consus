@@ -1,11 +1,11 @@
-//! Chunk key derivation, coordinate checks, stride math, and stored shape helpers.
+//! Chunk key derivation, and coordinate checks.
 
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
 #[cfg(feature = "alloc")]
 use crate::metadata::ArrayMetadata;
 #[cfg(feature = "alloc")]
-use alloc::{string::String, vec, vec::Vec};
+use alloc::string::String;
 
 /// Internal helper: generates the chunk key for a given array and coordinates.
 ///
@@ -73,49 +73,4 @@ pub(crate) fn validate_chunk_coords(
     }
 
     Ok(())
-}
-
-/// Internal helper: computes row-major strides for a shape.
-pub(crate) fn compute_strides(shape: &[usize]) -> Vec<usize> {
-    if shape.is_empty() {
-        return Vec::new();
-    }
-
-    let mut strides = vec![1usize; shape.len()];
-    for dim in (0..shape.len().saturating_sub(1)).rev() {
-        strides[dim] = strides[dim + 1] * shape[dim + 1];
-    }
-    strides
-}
-
-/// Returns the shape to use for stride computation when indexing into `chunk_data`.
-///
-/// Zarr-python writes boundary chunks as full padded chunks (padded with fill value
-/// to the full chunk shape). When `chunk_data` has
-/// `product(full_chunk) * element_size` bytes but the valid region is
-/// only `product(chunk_extent) * element_size` bytes, strides must use
-/// `full_chunk`.
-pub(crate) fn stored_shape_for_chunk<'a>(
-    chunk_data_len: usize,
-    element_size: usize,
-    chunk_extent: &'a [usize],
-    full_chunk: &'a [usize],
-) -> &'a [usize] {
-    let extent_elements: usize = if chunk_extent.is_empty() {
-        1
-    } else {
-        chunk_extent.iter().product()
-    };
-    let full_elements: usize = if full_chunk.is_empty() {
-        1
-    } else {
-        full_chunk.iter().product()
-    };
-    if full_elements != extent_elements
-        && chunk_data_len == full_elements.saturating_mul(element_size)
-    {
-        full_chunk
-    } else {
-        chunk_extent
-    }
 }

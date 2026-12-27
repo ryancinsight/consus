@@ -5,4 +5,5 @@ mod chunk_io;
 mod coords;
 mod edge_chunks;
 mod fill;
+mod regions;
 mod selection;
