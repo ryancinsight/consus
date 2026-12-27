@@ -216,6 +216,11 @@ def create_v3_gzip_f8() -> dict[str, object]:
     }
 
 
+def json_values(data: np.ndarray) -> list[object]:
+    """The values as a list. JSON has no number for NaN, so that is its name."""
+    return ["NaN" if value != value else value for value in data.reshape(-1).tolist()]
+
+
 def create_v3_with(
     fixture_name: str, data: np.ndarray, fill_value: object, **options: object
 ) -> dict[str, object]:
@@ -239,8 +244,8 @@ def create_v3_with(
         "fill_value": fill_value,
         "zarr_version": zarr.__version__,
         "expected": {
-            "full": data.reshape(-1).tolist(),
-            "selection_strided": data[1::2, ::3].reshape(-1).tolist(),
+            "full": json_values(data),
+            "selection_strided": json_values(data[1::2, ::3]),
         },
     }
 
@@ -251,6 +256,15 @@ def create_v3_sharded_f8() -> dict[str, object]:
     data[:2, 2:4] = 0.0
     return create_v3_with(
         "v3_sharded_f8", data, 0.0, chunks=(2, 2), shards=(4, 4)
+    )
+
+
+def create_v3_sharded_nan_f8() -> dict[str, object]:
+    # One shard has one of its four inner chunks, and the other three are not stored.
+    data = np.full((5, 7), np.nan)
+    data[1, 1] = 1.5
+    return create_v3_with(
+        "v3_sharded_nan_f8", data, "NaN", chunks=(2, 2), shards=(4, 4)
     )
 
 
@@ -294,6 +308,7 @@ CREATORS = [
     create_v3_uncompressed_i4,
     create_v3_gzip_f8,
     create_v3_sharded_f8,
+    create_v3_sharded_nan_f8,
     create_v3_sharded_index_start_i2,
     create_v3_sharded_bool,
     create_v3_i1,

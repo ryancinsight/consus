@@ -211,10 +211,12 @@ pub enum FillValueJsonV3 {
     Uint(u64),
     /// Float fill value (may be a JSON number or a string like `"NaN"`).
     Float(f64),
+    /// Special floating-point values encoded as strings.
+    ///
+    /// Before `String`, which takes every string that an earlier variant does not.
+    Special(V3SpecialFillValue),
     /// String fill value.
     String(String),
-    /// Special floating-point values encoded as strings.
-    Special(V3SpecialFillValue),
 }
 
 /// Special floating-point fill values in Zarr v3.
@@ -566,14 +568,17 @@ fn config_json(text: &str) -> serde_json::Value {
 /// ## Contract
 ///
 /// - array_key is the store-relative prefix (no trailing slash).
-/// - The written JSON is spec-compliant Zarr v3 zarr.json for an array node, and
-///   describes the chunks that write_array stores for `meta`. Metadata of a v2 array is
-///   translated: `"<f8"` is `"float64"`, and its byte order is in a `bytes` codec. So is
-///   what earlier versions of this crate accepted, such as the byte order `"native"`,
-///   the name `"crc32"` for `crc32c`, and no `index_codecs` for a shard.
-/// - Returns WriteZarrJsonError::Serialize if serialization fails, or if a v2 array has
-///   no such translation: with its elements in Fortran order, a dtype that v3 does not
-///   name, or a codec other than gzip and zstd.
+/// - The written JSON is a Zarr v3 zarr.json for an array node, and describes the chunks
+///   that write_array stores for `meta`. Metadata of a v2 array is translated: `"<f8"` is
+///   `"float64"`, and its byte order is in a `bytes` codec. So is what earlier versions of
+///   this crate accepted, such as the byte order `"native"`, the name `"crc32"` for
+///   `crc32c`, and no `index_codecs` for a shard. Other names of data types and codecs in
+///   v3 metadata are written as they are, so what reads the array has to know them.
+/// - Returns WriteZarrJsonError::Serialize if serialization fails, or if there is no such
+///   translation: for a complex data type, whose fill value is a pair that FillValue does
+///   not have, for a fill value that the data type cannot have, and for a v2 array with
+///   its elements in Fortran order, a dtype that v3 does not name, or a codec other than
+///   gzip, zstd and crc32c.
 /// - Returns WriteZarrJsonError::Store if the store write fails.
 #[cfg(feature = "std")]
 pub fn write_zarr_json<S: crate::store::Store>(

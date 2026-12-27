@@ -1,7 +1,14 @@
 //! What Zarr v3 calls that which a v2 array has.
 
-use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
+use alloc::{
+    borrow::ToOwned,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
+use super::codec::DeflateLevel;
 use super::{ArrayMetadata, Codec, FillValue, ZarrVersion};
 
 /// The byte order that the chunks have which this crate stores without a `bytes` codec.
@@ -25,7 +32,7 @@ pub(super) fn to_v3(meta: &ArrayMetadata) -> Result<ArrayMetadata, String> {
                 .to_owned(),
         );
     }
-    let (dtype, order) = data_type(&meta.dtype)?;
+    let (dtype, order) = data_type(&meta.dtype, is_v2)?;
     let codecs = if is_v2 {
         v2_codecs(&meta.codecs)?
     } else {
@@ -34,7 +41,7 @@ pub(super) fn to_v3(meta: &ArrayMetadata) -> Result<ArrayMetadata, String> {
     Ok(ArrayMetadata {
         version: ZarrVersion::V3,
         codecs: chain(codecs, order.unwrap_or(HOST))?,
-        fill_value: fill_value(&meta.fill_value, &dtype),
+        fill_value: fill_value(&meta.fill_value, &dtype)?,
         dtype,
         order: 'C',
         ..meta.clone()
@@ -43,8 +50,9 @@ pub(super) fn to_v3(meta: &ArrayMetadata) -> Result<ArrayMetadata, String> {
 
 /// The v3 name of a dtype, and the byte order that it states.
 ///
-/// What does not look like a dtype of NumPy is taken for a name of v3.
-fn data_type(dtype: &str) -> Result<(String, Option<&'static str>), String> {
+/// What does not look like a dtype of NumPy is taken for a name of v3, which `is_v2`
+/// metadata has only if it is one of those here.
+fn data_type(dtype: &str, is_v2: bool) -> Result<(String, Option<&'static str>), String> {
     let (order, kind) = match dtype.split_at_checked(1) {
         Some(("<", kind)) => (Some("little"), kind),
         Some((">", kind)) => (Some("big"), kind),
@@ -66,7 +74,9 @@ fn data_type(dtype: &str) -> Result<(String, Option<&'static str>), String> {
         "f8" => "float64",
         "c8" => "complex64",
         "c16" => "complex128",
-        _ if kind.len() == dtype.len() => dtype,
+        "bool" | "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32"
+        | "uint64" | "float16" | "float32" | "float64" | "complex64" | "complex128" => kind,
+        _ if !is_v2 && kind.len() == dtype.len() => dtype,
         _ => return Err(format!("zarr v3 has no name for the data type {dtype:?}")),
     };
     Ok((name.to_owned(), order))
@@ -103,6 +113,14 @@ fn chain(mut codecs: Vec<Codec>, order: &str) -> Result<Vec<Codec>, String> {
                 for (key, value) in &mut codec.configuration {
                     if key == "endian" && value == "native" {
                         HOST.clone_into(value);
+                    }
+                }
+            }
+            // The default of zlib, which `zarr-python` does not have.
+            "gzip" => {
+                for (key, value) in &mut codec.configuration {
+                    if key == "level" && value == "-1" {
+                        *value = DeflateLevel::DEFAULT.get().to_string();
                     }
                 }
             }
@@ -150,15 +168,55 @@ fn to_text(codecs: &[Codec]) -> String {
     serde_json::Value::from(specs).to_string()
 }
 
-/// A fill value of zero for a number that has none, which v3 does not allow.
-fn fill_value(value: &FillValue, dtype: &str) -> FillValue {
-    match value {
-        FillValue::Default | FillValue::Null if dtype == "bool" => FillValue::Bool(false),
-        FillValue::Default | FillValue::Null
-            if super::dtype_to_element_size(dtype).is_some() && !dtype.starts_with("complex") =>
-        {
-            FillValue::Int(0)
+/// The fill value for a v3 data type: zero for a number that has none, which v3 does not
+/// allow. That of a type which this crate does not know is as it was.
+///
+/// # Errors
+///
+/// For a value that the data type cannot have. Those of the complex types are pairs,
+/// which [`FillValue`] does not have.
+fn fill_value(value: &FillValue, dtype: &str) -> Result<FillValue, String> {
+    let whole: Option<i128> = match value {
+        FillValue::Default | FillValue::Null => Some(0),
+        FillValue::Int(number) => Some((*number).into()),
+        FillValue::Uint(number) => Some((*number).into()),
+        FillValue::Float(text) => text
+            .parse::<f64>()
+            .ok()
+            // Up to 2 to the 53, a float has every whole number.
+            .filter(|number| number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_992.0)
+            .map(|number| number as i128),
+        FillValue::Bool(_) | FillValue::String(_) | FillValue::Bytes(_) => None,
+    };
+    let number = |number: i128| {
+        i64::try_from(number)
+            .map(FillValue::Int)
+            .or_else(|_| u64::try_from(number).map(FillValue::Uint))
+            .ok()
+    };
+    let within = |least: i64, most: u64| {
+        whole
+            .filter(|whole| (least.into()..=most.into()).contains(whole))
+            .and_then(number)
+    };
+    let translated = match (dtype, value) {
+        ("bool", FillValue::Bool(_)) => Some(value.clone()),
+        ("bool", _) => within(0, 1).map(|bit| FillValue::Bool(bit == FillValue::Int(1))),
+        ("int8", _) => within(i8::MIN.into(), i8::MAX as u64),
+        ("int16", _) => within(i16::MIN.into(), i16::MAX as u64),
+        ("int32", _) => within(i32::MIN.into(), i32::MAX as u64),
+        ("int64", _) => within(i64::MIN, i64::MAX as u64),
+        ("uint8", _) => within(0, u8::MAX.into()),
+        ("uint16", _) => within(0, u16::MAX.into()),
+        ("uint32", _) => within(0, u32::MAX.into()),
+        ("uint64", _) => within(0, u64::MAX),
+        // Text can be the bits of a number, as in `"0x7fc00001"`.
+        ("float16" | "float32" | "float64", FillValue::Float(_) | FillValue::String(_)) => {
+            Some(value.clone())
         }
-        value => value.clone(),
-    }
+        ("float16" | "float32" | "float64", _) => whole.and_then(number),
+        ("complex64" | "complex128", _) => None,
+        _ => Some(value.clone()),
+    };
+    translated.ok_or_else(|| format!("the data type {dtype} cannot have the fill value {value:?}"))
 }

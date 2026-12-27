@@ -997,8 +997,7 @@ fn the_data_type_of_a_v2_array_gets_its_v3_name() {
         ("<f2", "float16", "little"),
         ("<f4", "float32", "little"),
         (">f8", "float64", "big"),
-        ("<c8", "complex64", "little"),
-        (">c16", "complex128", "big"),
+        ("float64", "float64", HOST),
     ] {
         let json = written(&v2(json!({ "dtype": dtype }))).unwrap();
         assert_eq!(json["data_type"], name, "{dtype}");
@@ -1009,13 +1008,90 @@ fn the_data_type_of_a_v2_array_gets_its_v3_name() {
 
 #[test]
 fn the_compressor_of_a_v2_array_comes_after_the_bytes() {
-    for (id, level) in [("gzip", 5), ("zstd", 3)] {
+    // `-1` is the default of zlib, which is 6.
+    for (id, level, stated) in [("gzip", 5, 5), ("gzip", -1, 6), ("zstd", -1, -1)] {
         let meta = v2(json!({"dtype": ">f4", "compressor": {"id": id, "level": level}}));
-        let codec = json!({"name": id, "configuration": {"level": level}});
+        let codec = json!({"name": id, "configuration": {"level": stated}});
         assert_eq!(
             written(&meta).unwrap()["codecs"],
             json!([bytes("big"), codec])
         );
+    }
+}
+
+/// The fill value `value` in the document, or the error, for a v2 data type.
+fn fill(dtype: &str, value: Value) -> Result<Value, String> {
+    written(&v2(json!({"dtype": dtype, "fill_value": value})))
+        .map(|json| json["fill_value"].clone())
+}
+
+#[test]
+fn a_fill_value_is_one_that_the_data_type_can_have() {
+    for (dtype, least, most) in [
+        ("|i1", json!(i8::MIN), json!(i8::MAX)),
+        ("<i2", json!(i16::MIN), json!(i16::MAX)),
+        ("<i4", json!(i32::MIN), json!(i32::MAX)),
+        ("<i8", json!(i64::MIN), json!(i64::MAX)),
+        ("|u1", json!(0), json!(u8::MAX)),
+        ("<u2", json!(0), json!(u16::MAX)),
+        ("<u4", json!(0), json!(u32::MAX)),
+        ("<u8", json!(0), json!(u64::MAX)),
+    ] {
+        assert_eq!(fill(dtype, least.clone()).unwrap(), least, "{dtype}");
+        assert_eq!(fill(dtype, most.clone()).unwrap(), most, "{dtype}");
+        let above = most.as_u64().unwrap().checked_add(1);
+        let below = least.as_i64().unwrap().checked_sub(1);
+        for outside in [above.map(Value::from), below.map(Value::from)]
+            .into_iter()
+            .flatten()
+        {
+            let error = fill(dtype, outside.clone()).expect_err(dtype);
+            assert!(error.contains("cannot have the fill value"), "{error}");
+        }
+        assert_eq!(fill(dtype, json!(3.0)).unwrap(), 3, "{dtype}");
+        for other in [json!(2.5), json!("NaN"), json!(true), json!("x")] {
+            assert!(fill(dtype, other.clone()).is_err(), "{dtype} {other}");
+        }
+    }
+    for (value, stated) in [(json!(0), false), (json!(1), true), (json!(true), true)] {
+        assert_eq!(fill("|b1", value).unwrap(), stated);
+    }
+    assert!(fill("|b1", json!(2)).is_err());
+    assert!(fill("|b1", json!(-1)).is_err());
+    for value in [
+        json!(-2),
+        json!(2.5),
+        json!("NaN"),
+        json!("Infinity"),
+        json!("-Infinity"),
+    ] {
+        assert_eq!(fill("<f4", value.clone()).unwrap(), value);
+    }
+    assert!(fill("<f8", json!(true)).is_err());
+    // The fill value of a complex number is a pair, which this crate cannot write yet.
+    for value in [json!(null), json!(0), json!(1.5)] {
+        assert!(fill("<c8", value.clone()).is_err(), "{value}");
+        assert!(fill("<c16", value).is_err());
+    }
+}
+
+/// `"NaN"` in a document is a number, not text, which would be zeros in a chunk.
+#[test]
+fn the_fill_values_of_floats_with_a_name_are_numbers() {
+    for (name, number) in [
+        ("NaN", f64::NAN),
+        ("Infinity", f64::INFINITY),
+        ("-Infinity", f64::NEG_INFINITY),
+    ] {
+        let mut json = written(&v2(json!({"fill_value": name}))).unwrap();
+        json["shape"] = json!([1, 1]);
+        let meta = ZarrJson::parse(&json.to_string())
+            .ok()
+            .and_then(|document| document.to_array_canonical())
+            .unwrap();
+        let store = InMemoryStore::new();
+        let read = read_array(&store, "", &Selection::full(2), &meta).unwrap();
+        assert_eq!(read, number.to_ne_bytes(), "{name}");
     }
 }
 
@@ -1026,9 +1102,6 @@ fn a_missing_fill_value_is_zero() {
         let meta = v2(json!({"dtype": dtype, "fill_value": null}));
         assert_eq!(written(&meta).unwrap()["fill_value"], zero, "{dtype}");
     }
-    // A complex number is a pair in Zarr v3, which this crate does not write yet.
-    let meta = v2(json!({"dtype": "<c8", "fill_value": null}));
-    assert_eq!(written(&meta).unwrap()["fill_value"], Value::Null);
     let meta = v2(json!({"fill_value": 7}));
     assert_eq!(written(&meta).unwrap()["fill_value"], 7);
 }
@@ -1039,6 +1112,7 @@ fn what_v3_does_not_have_is_an_error() {
         (json!({"order": "F"}), "Fortran order"),
         (json!({"dtype": "<U4"}), "\"<U4\""),
         (json!({"dtype": "<M8[ns]"}), "\"<M8[ns]\""),
+        (json!({"dtype": "S8"}), "\"S8\""),
         (
             json!({"compressor": {"id": "zlib", "level": 1}}),
             "\"zlib\"",

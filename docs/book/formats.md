@@ -132,17 +132,19 @@ in part stays clipped, and `zarr-python` cannot read it.
 Shards: `read_array` and `write_array` store the index of a shard as the
 `sharding_indexed` codec declares it. `index_codecs` can have a `bytes` codec of either
 byte order and then any number of `crc32c` checksums, which a read verifies, and
-`index_location` can be `start` or `end`. Those are all that a fixed-size index can have
-in the Zarr v3 specification, and the defaults of `zarr-python` are among them. Other
-index codecs, and a codec beside `sharding_indexed`, are an error. Versions up to
-0.7.0 of `consus-zarr` ignored both keys. A shard that they wrote for an array that
-declares other than little-endian entries at the end without a checksum is refused, as
-`zarr-python` refuses it, and has to be written again.
+`index_location` can be `start` or `end`. The defaults of `zarr-python` are among those.
+Other index codecs, and a codec beside `sharding_indexed`, are an error. Versions up to
+0.7.0 of `consus-zarr` ignored both keys. What they wrote for an array that
+declares other than little-endian entries at the end without a checksum does not match
+the declaration, and has to be written again. A declared checksum makes a read refuse
+such a shard, as `zarr-python` does. Without one, a read nearly always does, but can
+take data at the place of the index for entries.
 
 `write_zarr_json` writes the metadata of a v2 array in the terms of v3: `<f8` is
 `float64`, with its byte order in a `bytes` codec. Fortran order in more than one
-dimension, a data type that v3 does not name, and filters or compressors other than
-`gzip`, `zstd` and `crc32c` are an error.
+dimension, a data type that v3 does not name, the complex types, a fill value that the
+data type cannot have, and filters or compressors other than `gzip`, `zstd` and `crc32c`
+are an error.
 
 Memory order: the chunks of a v2 array with `"order": "F"` are column-major. What
 `read_array` returns and `write_array` takes is row-major for both orders, and

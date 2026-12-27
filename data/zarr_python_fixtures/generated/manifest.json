@@ -305,6 +305,72 @@
       }
     },
     {
+      "name": "v3_sharded_nan_f8",
+      "zarr_format": 3,
+      "dtype": "float64",
+      "shape": [
+        5,
+        7
+      ],
+      "chunks": [
+        4,
+        4
+      ],
+      "inner_chunks": [
+        2,
+        2
+      ],
+      "fill_value": "NaN",
+      "zarr_version": "3.5.0",
+      "expected": {
+        "full": [
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          1.5,
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN"
+        ],
+        "selection_strided": [
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN",
+          "NaN"
+        ]
+      }
+    },
+    {
       "name": "v3_sharded_index_start_i2",
       "zarr_format": 3,
       "dtype": "int16",

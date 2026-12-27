@@ -48,12 +48,7 @@ impl InnerGrid {
             .try_fold(1usize, |total, &count| total.checked_mul(count))
             .ok_or(ChunkError::ChunkSizeOverflow)?;
         let index = ShardIndex::declared(codecs, total)
-            .map_err(|error| match error {
-                consus_core::Error::InvalidFormat { message } => {
-                    ChunkError::InvalidCodecConfiguration(message)
-                }
-                error => ChunkError::InvalidCodecConfiguration(error.to_string()),
-            })?
+            .map_err(ChunkError::from_compression)?
             .ok_or(ChunkError::ChunkSizeOverflow)?;
         Ok(Self {
             index,

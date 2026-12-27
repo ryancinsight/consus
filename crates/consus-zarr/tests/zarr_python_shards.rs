@@ -21,7 +21,7 @@ fn bytes_of(values: &Value, dtype: &str) -> Vec<u8> {
     let values = values.as_array().expect("a list of values").iter();
     match dtype {
         "float64" => values
-            .flat_map(|value| value.as_f64().unwrap().to_ne_bytes())
+            .flat_map(|value| value.as_f64().unwrap_or(f64::NAN).to_ne_bytes())
             .collect(),
         "int16" => values
             .flat_map(|value| (value.as_i64().unwrap() as i16).to_ne_bytes())
@@ -87,7 +87,7 @@ fn default_arrays_of_zarr_python_are_read() {
             "{name}"
         );
     }
-    assert_eq!(fixtures, 4);
+    assert_eq!(fixtures, 5);
 }
 
 /// Metadata of 5 bytes in two shards of two inner chunks of two bytes.

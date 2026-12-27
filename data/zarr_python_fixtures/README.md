@@ -29,6 +29,7 @@ data/zarr_python_fixtures/
     ├── v3_uncompressed_i4/
     ├── v3_gzip_f8/
     ├── v3_sharded_f8/
+    ├── v3_sharded_nan_f8/
     ├── v3_sharded_index_start_i2/
     ├── v3_sharded_bool/
     └── v3_i1/
@@ -107,6 +108,7 @@ partly outside the array.
 | Fixture | Covers |
 |---------|--------|
 | `v3_sharded_f8` | Default shards: zstd inner chunks, and an index with a `crc32c` checksum at the end. One inner chunk is not stored |
+| `v3_sharded_nan_f8` | A fill value of NaN, with shards and inner chunks that are not stored |
 | `v3_sharded_index_start_i2` | A big-endian index with a checksum at the start, and big-endian gzip inner chunks |
 | `v3_sharded_bool` | Default shards of a type without a byte order, so the inner `bytes` codec has no `endian` |
 | `v3_i1` | Default chunks of a type without a byte order |
