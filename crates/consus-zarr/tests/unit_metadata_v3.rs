@@ -1197,9 +1197,11 @@ fn a_v3_array_has_no_order() {
 /// These make bytes themselves, so no `bytes` codec goes before them.
 #[test]
 fn codecs_for_text_are_as_they_were() {
-    let codecs = json!([{"name": "vlen-utf8", "configuration": {}}]);
-    let json = written(&v3("string", codecs.clone())).unwrap();
-    assert_eq!(json["codecs"], codecs);
+    for name in ["vlen-utf8", "vlen"] {
+        let codecs = json!([{"name": name, "configuration": {}}]);
+        let json = written(&v3("string", codecs.clone())).unwrap();
+        assert_eq!(json["codecs"], codecs);
+    }
 }
 
 /// Names and values that this crate reads, and Zarr v3 does not have.
