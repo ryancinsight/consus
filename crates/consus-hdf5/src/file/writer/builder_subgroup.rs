@@ -36,7 +36,7 @@ use consus_core::{Datatype, Result, Shape};
 ///   Rust exclusion) and must be finished before the parent can be used.
 #[cfg(feature = "alloc")]
 pub struct SubGroupBuilder<'a, W = consus_io::MemCursor> {
-    pub(crate) sink: &'a mut W,
+    pub(crate) sink: &'a mut super::builder::BuilderSink<W>,
     pub(crate) state: &'a mut WriteState,
     /// Link destination table in the parent (root_links or parent child_links).
     pub(crate) parent_links: &'a mut Vec<(String, u64)>,

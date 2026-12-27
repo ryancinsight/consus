@@ -102,8 +102,8 @@ pub fn write_dataset_header<W: WriteAt>(
 /// Each attribute is `(name, datatype, shape, raw_data)`. Returns the address of
 /// the object header.
 #[cfg(feature = "alloc")]
-pub(crate) fn write_dataset(
-    sink: &mut MemCursor,
+pub(crate) fn write_dataset<W: WriteAt>(
+    sink: &mut super::builder::BuilderSink<W>,
     state: &mut WriteState,
     datatype: &Datatype,
     shape: &Shape,
@@ -120,7 +120,7 @@ pub(crate) fn write_dataset(
 
     let layout_bytes = match props.layout {
         DatasetLayout::Contiguous => {
-            let data_addr = append_contiguous(sink, state, raw_data, &messages)?;
+            let data_addr = (sink.append)(&mut sink.inner, state, raw_data, &messages)?;
             encode_contiguous(data_addr, raw_data.len() as u64, &ctx)
         }
         DatasetLayout::Compact => encode_compact(raw_data)?,

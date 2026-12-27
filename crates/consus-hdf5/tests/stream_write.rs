@@ -145,3 +145,54 @@ fn producer_write_superblock_and_flush_errors_propagate() {
         assert!(matches!(b.finish_into_sink(), Err(Error::ReadOnly)));
     }
 }
+
+#[test]
+fn buffered_datasets_match_on_borrowed_positioned_output() -> Result<()> {
+    use consus_core::{NumericElement, Shape};
+    use consus_hdf5::file::writer::ChildDatasetSpec;
+    use consus_io::MemCursor;
+
+    struct Borrowed<'a>(&'a mut MemCursor);
+    impl WriteAt for Borrowed<'_> {
+        fn write_at(&mut self, pos: u64, data: &[u8]) -> Result<()> {
+            self.0.write_at(pos, data)
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            self.0.flush()
+        }
+    }
+
+    fn populate<W: WriteAt>(b: &mut Hdf5FileBuilder<W>) -> Result<()> {
+        let values = [1_u8, 2, 3];
+        let spec = ArraySpec::new("odd", &[3], &values);
+        b.add_array(&spec)?;
+        let mut group = b.begin_group("incremental");
+        group.add_array(&spec)?;
+        group.finish_with_attributes(&[])?;
+        b.add_group_with_attributes(
+            "tree",
+            &[],
+            &[ChildDatasetSpec {
+                name: "odd",
+                datatype: &u8::DATATYPE,
+                shape: &Shape::fixed(&[3]),
+                raw_data: &values,
+                dcpl: DatasetCreationProps::default(),
+                attributes: &[],
+            }],
+        )?;
+        b.add_contiguous_array("tail", &[3], &[], |out| out.write_slice(&values))?;
+        Ok(())
+    }
+
+    let mut memory = Hdf5FileBuilder::new(FileCreationProps::default());
+    let mut image = MemCursor::new();
+    let mut positioned =
+        Hdf5FileBuilder::with_sink(FileCreationProps::default(), Borrowed(&mut image));
+    populate(&mut memory)?;
+    populate(&mut positioned)?;
+    positioned.finish_into_sink()?;
+    assert_eq!(memory.finish()?, image.into_bytes());
+    Ok(())
+}
