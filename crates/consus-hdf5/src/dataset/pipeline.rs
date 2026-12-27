@@ -10,7 +10,7 @@ use consus_compression::{
     Checksum, Codec, CodecId, CompressionLevel, CompressionRegistry, FilterDirection, Fletcher32,
     ShuffleFilter,
 };
-use consus_core::{Error, Result};
+use consus_core::{Compression, Error, Result};
 
 use crate::filter::{Hdf5FilterPipeline, filter_ids};
 
@@ -184,7 +184,7 @@ impl<'r> FilterChain<'r> {
     /// Apply the filters to the chunk in `buffers.data`, first filter first,
     /// and leave the result there. Returns the mask of the filters that failed
     /// and were skipped.
-    pub(crate) fn encode(&self, level: CompressionLevel, buffers: &mut ChunkBuffers) -> u32 {
+    pub(crate) fn encode(&self, compression: &Compression, buffers: &mut ChunkBuffers) -> u32 {
         let ChunkBuffers { data, spare } = buffers;
         let mut mask = 0;
         for (index, stage) in self.stages.iter().enumerate() {
@@ -198,7 +198,18 @@ impl<'r> FilterChain<'r> {
                 Stage::Shuffle(width) => {
                     apply_shuffle(FilterDirection::Forward, data, *width, spare)
                 }
-                Stage::Codec(codec) => codec.compress(data, level).map(|output| *spare = output),
+                Stage::Codec(codec) => {
+                    // Extra filters supplied by ID retain their own defaults.
+                    let level = match (codec.hdf5_filter_id(), compression) {
+                        (
+                            Some(filter_ids::DEFLATE),
+                            Compression::Deflate { level } | Compression::Gzip { level },
+                        ) => CompressionLevel(*level as i32),
+                        (Some(32015), Compression::Zstd { level }) => CompressionLevel(*level),
+                        _ => CompressionLevel::default(),
+                    };
+                    codec.compress(data, level).map(|output| *spare = output)
+                }
                 Stage::Unavailable(id) => Err(Error::UnsupportedFeature {
                     feature: format!("no codec for HDF5 filter {id}"),
                 }),
@@ -368,7 +379,10 @@ mod tests {
             .collect();
         let chain = FilterChain::from_ids(&[1, 1, 1], 4, &registry).expect("resolve");
         let mut buffers = ChunkBuffers::holding(noise.clone());
-        assert_eq!(chain.encode(CompressionLevel(9), &mut buffers), 0);
+        assert_eq!(
+            chain.encode(&Compression::Deflate { level: 9 }, &mut buffers),
+            0
+        );
         assert!(buffers.data.len() > 100, "the filters make it longer");
         chain.decode(0, 100, &mut buffers).expect("decode");
         assert_eq!(buffers.data, noise);
@@ -387,11 +401,34 @@ mod tests {
         let worst = vec![255; 1 << 17];
         let chain = FilterChain::from_ids(&[4, 1], 1, &registry).expect("resolve");
         let mut buffers = ChunkBuffers::holding(worst.clone());
-        assert_eq!(chain.encode(CompressionLevel(1), &mut buffers), 0);
+        assert_eq!(
+            chain.encode(&Compression::Deflate { level: 1 }, &mut buffers),
+            0
+        );
         chain
             .decode(0, worst.len(), &mut buffers)
             .expect("what the chain wrote");
         assert_eq!(buffers.data, worst);
+    }
+
+    #[cfg(feature = "zstd")]
+    #[test]
+    fn zstd_uses_the_requested_level() {
+        let registry = DefaultCodecRegistry::new();
+        let codec = registry.get(&CodecId::FilterId(32015)).unwrap();
+        let chain = FilterChain::from_ids(&[32015], 1, &registry).unwrap();
+        let input: Vec<u8> = (0..4096_u32).flat_map(u32::to_le_bytes).collect();
+        let expected = codec.compress(&input, CompressionLevel(-4)).unwrap();
+        assert_ne!(
+            expected,
+            codec.compress(&input, CompressionLevel::default()).unwrap()
+        );
+        let mut buffers = ChunkBuffers::holding(input);
+        assert_eq!(
+            chain.encode(&Compression::Zstd { level: -4 }, &mut buffers),
+            0
+        );
+        assert_eq!(buffers.data, expected);
     }
 
     #[test]

@@ -18,6 +18,7 @@ Tests
 14. h5py writes an attribute over the limit → consus reads the others
 15. text that is not UTF-8 takes no more time than other text
 16. consus and h5py read the compact datasets of each other
+17. filters require chunks and gzip compresses the stored bytes
 """
 
 import io
@@ -26,6 +27,7 @@ import struct
 import sys
 import tempfile
 import time
+import zlib
 
 import h5py
 import numpy as np
@@ -472,6 +474,39 @@ def test_compact_datasets_both_ways() -> None:
     check("compact datasets are read and written", True)
 
 
+def test_filters_require_chunks() -> None:
+    raw = bytes(800)
+    fb = consus.FileBuilder()
+    for options in ({}, {"layout": "contiguous", "chunk_dims": [100]},
+                    {"layout": "compact"}):
+        for codec in ("gzip", "deflate"):
+            try:
+                fb.add_dataset("gz", "<f8", [100], raw, compression=codec, **options)
+            except ValueError as error:
+                assert "chunked layout" in str(error)
+            else:
+                raise AssertionError(f"accepted {options} with {codec}")
+    fb.add_dataset("plain", "<f8", [100], raw)
+    fb.add_dataset("gz", "<f8", [100], raw, layout="chunked",
+                   chunk_dims=[50], compression="gzip")
+    with h5py.File(io.BytesIO(fb.finish()), "r") as f:
+        assert set(f) == {"plain", "gz"}
+        plain = f["plain"]
+        assert plain.chunks is None and plain.compression is None
+        assert plain.id.get_create_plist().get_nfilters() == 0
+        assert plain.id.get_storage_size() == len(raw)
+        assert plain[:].tobytes() == raw
+        gz = f["gz"]
+        assert gz.chunks == (50,) and gz.compression == "gzip"
+        assert gz.compression_opts == 6
+        assert 0 < gz.id.get_storage_size() < len(raw)
+        assert gz[:].tobytes() == raw
+        for offset in (0, 50):
+            mask, stored = gz.id.read_direct_chunk((offset,))
+            assert mask == 0 and zlib.decompress(stored) == bytes(400)
+    check("compression requires chunked storage", True)
+
+
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
@@ -494,6 +529,7 @@ def main() -> None:
     test_h5py_large_attribute_to_consus()
     test_h5py_latin1_text_takes_linear_time()
     test_compact_datasets_both_ways()
+    test_filters_require_chunks()
 
     total = len(_results)
     passed = sum(1 for _, ok, _ in _results if ok)

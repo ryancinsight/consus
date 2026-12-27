@@ -26,7 +26,7 @@ use consus_io::WriteAt;
 
 /// Write a v2 object header for a dataset.
 ///
-/// Emits three header messages:
+/// Emits these header messages and the filter pipeline for filtered chunks:
 /// 1. Datatype (0x0003)
 /// 2. Dataspace (0x0001)
 /// 3. Data Layout (0x0008)
@@ -41,6 +41,7 @@ pub fn write_dataset_header<W: WriteAt>(
     data_address: u64,
     props: &DatasetCreationProps,
 ) -> Result<u64> {
+    props.validate_filter_layout()?;
     let dt_bytes = encode_datatype(datatype)?;
     let ds_bytes = encode_dataspace_in(shape, &state.ctx)?;
     let filter_ids = dataset_filter_ids(props);
@@ -110,6 +111,7 @@ pub(crate) fn write_dataset<W: WriteAt>(
     props: &DatasetCreationProps,
     attributes: &[(&str, &Datatype, &Shape, &[u8])],
 ) -> Result<u64> {
+    props.validate_filter_layout()?;
     let ctx = state.ctx;
     let element_size = datatype.element_size();
     let mut messages: Vec<(u16, Vec<u8>)> = vec![
@@ -141,17 +143,20 @@ pub(crate) fn write_dataset<W: WriteAt>(
             let data_addr = write_contiguous_data(sink, state, raw_data)?;
             encode_contiguous(data_addr, raw_data.len() as u64, &ctx)
         }
-        DatasetLayout::Compact if filter_ids.is_empty() => encode_compact(raw_data)?,
-        DatasetLayout::Compact => {
-            return Err(Error::UnsupportedFeature {
-                feature: String::from("filters on a compact dataset, which has no chunks"),
-            });
-        }
+        DatasetLayout::Compact => encode_compact(raw_data)?,
         DatasetLayout::Chunked => {
             let element_size = element_size.ok_or_else(|| Error::UnsupportedFeature {
                 feature: String::from("chunked write requires fixed-size element datatype"),
             })?;
-            let index_addr = write_chunked_data(sink, state, element_size, shape, raw_data, props)?;
+            let index_addr = write_chunked_data(
+                sink,
+                state,
+                element_size,
+                shape,
+                raw_data,
+                props,
+                &filter_ids,
+            )?;
             encode_dataset_layout(index_addr, props, &ctx, shape, element_size)?
         }
         DatasetLayout::Virtual => return Err(virtual_layout()),

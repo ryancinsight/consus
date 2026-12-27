@@ -44,7 +44,7 @@ use consus_core::{Error, Result, Shape};
 /// # Errors
 ///
 /// [`Error::UnsupportedFeature`] for a compact layout, which has the data in it,
-/// and for a virtual one. The builders write compact datasets.
+/// a virtual layout, or filters on contiguous data. The builders write compact datasets.
 #[cfg(feature = "alloc")]
 pub fn encode_layout(
     data_address: u64,
@@ -113,6 +113,7 @@ pub fn encode_layout_with_chunk_index(
     chunk_index_address: Option<u64>,
     chunk_element_size: Option<u32>,
 ) -> Result<Vec<u8>> {
+    props.validate_filter_layout()?;
     encode_with_index(
         data_address,
         props,

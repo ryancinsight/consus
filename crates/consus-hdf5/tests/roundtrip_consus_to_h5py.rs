@@ -944,3 +944,34 @@ fn consus_compact_datasets_readable_by_h5py() {
     group.finish_with_attributes(&[]).unwrap();
     verify_with_h5py(builder.finish().unwrap(), "compact");
 }
+
+/// Check payloads as well as the pipeline. A level-zero stream must store
+/// even repetitive data, while level four should shrink it considerably.
+#[cfg(feature = "deflate")]
+#[test]
+fn deflate_levels_match_stored_chunks() {
+    use consus_hdf5::property_list::DatasetLayout;
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    for (name, version, compression) in [
+        ("stored", 3, Compression::Gzip { level: 0 }),
+        ("compressed", 4, Compression::Deflate { level: 4 }),
+    ] {
+        builder
+            .add_dataset(
+                name,
+                &f64::DATATYPE,
+                &Shape::fixed(&[100]),
+                &[0; 800],
+                &DatasetCreationProps {
+                    layout: DatasetLayout::Chunked,
+                    chunk_dims: Some(vec![64]),
+                    layout_version: Some(version),
+                    compression,
+                    filters: vec![1],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    verify_with_h5py(builder.finish().unwrap(), "deflate_levels");
+}

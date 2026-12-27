@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- [patch] The HDF5 writer rejects compression and explicit filters on contiguous
+  datasets before writing anything for them. Chunked writes now use the
+  configured DEFLATE or Zstandard level instead of always passing 6. In Python, pass
+  `layout="chunked"` and `chunk_dims` with `compression="gzip"`
+  ([#407](https://github.com/ryancinsight/consus/issues/407)).
 - [patch] Python binding: `attributes_at` returns the text of a variable-length
   string attribute, where it returned the reference to the global heap. An array
   of strings has a null byte between two of them. The bytes are those of the file,

@@ -73,7 +73,7 @@ impl Hdf5FileBuilder {
     ///
     /// - [`Error::InvalidFormat`](consus_core::Error::InvalidFormat) or [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) if the
     ///   datatype is not encodable, or the properties do not go with the layout.
-    ///   A virtual layout is not supported, and a compact one has no filters.
+    ///   A virtual layout is not supported. Compression and other filters require chunks.
     /// - [`Error::ShapeError`](consus_core::Error::ShapeError) if `raw_data` does
     ///   not have the bytes of the elements of `shape`.
     /// - [`Error::CapacityExceeded`](consus_core::Error::CapacityExceeded) for a

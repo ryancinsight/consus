@@ -305,3 +305,92 @@ fn an_extendible_dataset_of_65_535_chunks_reads_back() {
     });
     assert_eq!(file.read_array::<u8>("a").expect("array").values(), values);
 }
+
+/// #407: the default layout has no chunks to filter. Neither a link nor
+/// unreferenced bytes may survive a refused dataset.
+#[test]
+fn filters_require_chunks_before_any_write() {
+    use consus_hdf5::file::writer::{WriteState, encode_layout, write_dataset_header};
+    let shape = Shape::fixed(&[100]);
+    let dt = f64::DATATYPE;
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    let mut sink = MemCursor::new();
+    let mut state = WriteState::new(FileCreationProps::default());
+    state.eof = 512;
+    for (compression, filters) in [
+        (Compression::Deflate { level: 4 }, vec![]),
+        (Compression::Gzip { level: 0 }, vec![]),
+        (Compression::Zstd { level: 1 }, vec![]),
+        (Compression::Lz4, vec![]),
+        (Compression::None, vec![1]),
+        (Compression::None, vec![2, 3]),
+        (Compression::None, vec![32_000]),
+    ] {
+        let props = DatasetCreationProps {
+            compression,
+            filters,
+            ..Default::default()
+        };
+        for result in [
+            builder.add_dataset("gz", &dt, &shape, &[0; 800], &props),
+            builder.add_virtual_dataset("gz", &dt, &shape, 128, &props),
+            write_dataset_header(&mut sink, &mut state, &dt, &shape, 128, &props),
+        ] {
+            assert!(matches!(result, Err(Error::UnsupportedFeature { .. })));
+        }
+        assert!(matches!(
+            encode_layout(128, &props, &state.ctx),
+            Err(Error::UnsupportedFeature { .. })
+        ));
+    }
+    assert_eq!(state.eof, 512);
+    assert!(sink.is_empty());
+    let mut group = builder.begin_group("g");
+    let spec = ArraySpec {
+        dcpl: DatasetCreationProps {
+            chunk_dims: Some(vec![100]),
+            filters: vec![3],
+            ..Default::default()
+        },
+        ..ArraySpec::new("bad", &[100], &[0_f64; 100])
+    };
+    assert!(matches!(
+        group.add_array(&spec),
+        Err(Error::UnsupportedFeature { .. })
+    ));
+    group.finish_with_attributes(&[]).unwrap();
+
+    let mut clean = Hdf5FileBuilder::new(FileCreationProps::default());
+    clean.begin_group("g").finish_with_attributes(&[]).unwrap();
+    let finish = |mut b: Hdf5FileBuilder| {
+        b.add_array(&ArraySpec::new("gz", &[100], &[0_f64; 100]))
+            .unwrap();
+        b.finish().unwrap()
+    };
+    assert_eq!(finish(builder), finish(clean));
+}
+
+#[test]
+fn out_of_range_deflate_levels_are_refused_before_writing() {
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    for compression in [
+        Compression::Gzip { level: 10 },
+        Compression::Deflate { level: u32::MAX },
+    ] {
+        let dcpl = DatasetCreationProps {
+            layout: DatasetLayout::Chunked,
+            chunk_dims: Some(vec![1]),
+            compression,
+            ..Default::default()
+        };
+        assert!(matches!(
+            builder.add_array(&ArraySpec {
+                dcpl,
+                ..ArraySpec::new("bad", &[1], &[0_u8])
+            }),
+            Err(Error::InvalidFormat { .. })
+        ));
+    }
+    let clean = Hdf5FileBuilder::new(FileCreationProps::default());
+    assert_eq!(builder.finish().unwrap(), clean.finish().unwrap());
+}
