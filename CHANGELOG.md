@@ -4,9 +4,6 @@
 
 ### Fixed
 
-- [patch] The in-memory HDF5 writer appends contiguous data without first
-  zeroing the payload. It reserves space for the headers so a small header
-  need not double the buffer for a large single-dataset file.
 - [patch] Python binding: `attributes_at` returns the text of a variable-length
   string attribute, where it returned the reference to the global heap. An array
   of strings has a null byte between two of them. The bytes are those of the file,
@@ -31,6 +28,9 @@
 
 ### Fixed
 
+- [patch] The example of the README works, and a test runs it. The earlier one used
+  `consus::File`, which has no backend yet
+  ([#340](https://github.com/ryancinsight/consus/issues/340)).
 - [patch] `consus::hybrid` reads embedded Parquet data within the limits of
   `consus-hdf5`. It allocated the size that the file states, so a small file could end
   the process.
@@ -39,6 +39,8 @@
 
 ### Fixed
 
+- [patch] `consus-zarr` states the version of `serde_json` that it is tested with, 1.0.154.
+  It does not compile with those before 1.0.62.
 - [patch] `consus_zarr::chunk::read_array` and `write_array` store the index of a shard
   with its `index_codecs` (`bytes` of either byte order, then `crc32c`) and at its
   `index_location`, which they ignored. They read the shards that `zarr-python` writes
@@ -73,6 +75,22 @@
 - [patch] `consus_zarr::write_zarr_json` returns an error for a fill value that is not a
   number for a float, which it wrote as text or as `null`, and writes the names of
   Zarr v3 for NaN and the infinities.
+
+## [consus-hdf5 0.7.2]
+
+### Added
+
+- [minor] `Hdf5FileBuilder::with_sink` writes a file to any sink with positioned writes,
+  such as a file on disk, and `finish_into_sink` returns the sink.
+- [minor] `add_contiguous_array` of `Hdf5FileBuilder` and `SubGroupBuilder` writes an
+  array through a `ContiguousWriter`, which takes its values in parts, so they need not
+  all be in memory.
+
+### Fixed
+
+- [patch] The in-memory HDF5 writer appends contiguous data without first
+  zeroing the payload. It reserves space for the headers so a small header
+  need not double the buffer for a large single-dataset file.
 
 ## [consus-zarr 0.7.0]
 
@@ -283,6 +301,9 @@ It needs `consus-hdf5` 0.7.1.
 
 ### Breaking
 
+- [minor] `consus-fits` needs `aequitas` 0.14.2 and `aequitas-runtime` 0.6, where 0.6.0
+  needed 0.11 and 0.4. Their types are in its API, such as the `RuntimeQuantity` that
+  `si_quantity` and `to_si` return, so a program that uses them needs the same versions.
 - [minor] `consus-fits`: `FitsColumnValue` has a new variant, `Undefined`, for a
   value that `TNULLn` marks as undefined. Exhaustive matches need an arm for it.
   It covers a `B`, `I`, `J`, or `K` element equal to the integer sentinel, and

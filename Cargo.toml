@@ -69,7 +69,7 @@ byteorder = { version = "1", default-features = false }
 memmap2      = { version = "0.9" }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 # Without `float_roundtrip`, a number can come out as the float next to it.
-serde_json = { version = "1", default-features = false, features = ["alloc", "float_roundtrip"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["alloc", "float_roundtrip"] }
 
 # Compression (optional)
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

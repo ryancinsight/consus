@@ -16,9 +16,7 @@ consus-fits = { version = "0.7", default-features = false }
 Read and write for primary images, `IMAGE` extensions, ASCII tables, and binary
 tables, including header-card parsing and the 2880-byte block padding rules.
 
-Through the `consus` facade, FITS products land in the same `File`/`Group`/
-`Dataset` API as HDF5, Zarr, and netCDF data, so a pipeline can ingest telescope
-output alongside simulation output without format-specific glue.
+The `consus` facade has this crate as `consus::fits`, beside those of the other formats.
 
 - Documentation: <https://docs.rs/consus-fits>
 
