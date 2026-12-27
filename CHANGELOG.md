@@ -45,6 +45,10 @@
   chunk over 64 MiB decodes if the caller has room for it. `lz4` refuses a stated
   size above what the block can produce
   ([#402](https://github.com/ryancinsight/consus/issues/402)).
+- [patch] `consus_raster::png::decode_rgba` stops inflating at the size of the
+  image. A PNG of 4 by 4 pixels with 700 MiB of zeros took 754 MB to refuse, for
+  any `max_working_bytes`
+  ([#402](https://github.com/ryancinsight/consus/issues/402)).
 
 ## [consus-mat 0.6.0] - Unreleased
 
