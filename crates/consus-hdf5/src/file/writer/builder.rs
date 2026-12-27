@@ -38,10 +38,10 @@ use consus_core::{Datatype, Result, Shape};
 /// points to an already-allocated region.
 #[cfg(feature = "alloc")]
 pub struct Hdf5FileBuilder<W = consus_io::MemCursor> {
-    sink: W,
-    state: WriteState,
+    pub(super) sink: W,
+    pub(super) state: WriteState,
     /// Encoded hard-link (name, address) pairs for the root group.
-    root_links: Vec<(String, u64)>,
+    pub(super) root_links: Vec<(String, u64)>,
     /// Encoded attribute message payloads for the root group.
     root_attributes: RootAttributePayloads,
 }
