@@ -224,17 +224,12 @@ mod tests {
             .flat_map(|address| address.to_le_bytes())
             .collect();
 
-        Hdf5Attribute {
-            name: String::from("DIMENSION_LIST"),
-            datatype: Datatype::Reference(ReferenceType::Object),
-            shape: Shape::fixed(&[addresses.len()]),
+        Hdf5Attribute::new(
+            "DIMENSION_LIST",
+            Datatype::Reference(ReferenceType::Object),
+            Shape::fixed(&[addresses.len()]),
             raw_data,
-            omitted: None,
-            strings: None,
-            undecoded: Vec::new(),
-            name_encoding: 0,
-            creation_order: None,
-        }
+        )
     }
 
     #[test]
@@ -265,17 +260,12 @@ mod tests {
 
     #[test]
     fn dimension_names_from_dimension_list_falls_back_on_short_payload() {
-        let attrs = vec![Hdf5Attribute {
-            name: String::from("DIMENSION_LIST"),
-            datatype: Datatype::Reference(ReferenceType::Object),
-            shape: Shape::fixed(&[2]),
-            raw_data: vec![1, 2, 3, 4],
-            omitted: None,
-            strings: None,
-            undecoded: Vec::new(),
-            name_encoding: 0,
-            creation_order: None,
-        }];
+        let attrs = vec![Hdf5Attribute::new(
+            "DIMENSION_LIST",
+            Datatype::Reference(ReferenceType::Object),
+            Shape::fixed(&[2]),
+            vec![1, 2, 3, 4],
+        )];
         let mapping = BTreeMap::new();
 
         assert_eq!(

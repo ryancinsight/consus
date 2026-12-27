@@ -172,20 +172,15 @@ mod tests {
 
     fn make_fixed_string_attr(name: &str, value: &str) -> Hdf5Attribute {
         let length = value.len();
-        Hdf5Attribute {
-            name: name.to_string(),
-            datatype: Datatype::FixedString {
+        Hdf5Attribute::new(
+            name,
+            Datatype::FixedString {
                 length,
                 encoding: StringEncoding::Ascii,
             },
-            shape: Shape::scalar(),
-            raw_data: value.as_bytes().to_vec(),
-            omitted: None,
-            strings: None,
-            undecoded: Vec::new(),
-            name_encoding: 0,
-            creation_order: None,
-        }
+            Shape::scalar(),
+            value.as_bytes().to_vec(),
+        )
     }
 
     fn make_dimension_list_attr(addresses: &[u64]) -> Hdf5Attribute {
@@ -194,17 +189,12 @@ mod tests {
             .flat_map(|address| address.to_le_bytes())
             .collect();
 
-        Hdf5Attribute {
-            name: "DIMENSION_LIST".to_string(),
-            datatype: Datatype::Reference(ReferenceType::Object),
-            shape: Shape::fixed(&[addresses.len()]),
+        Hdf5Attribute::new(
+            "DIMENSION_LIST",
+            Datatype::Reference(ReferenceType::Object),
+            Shape::fixed(&[addresses.len()]),
             raw_data,
-            omitted: None,
-            strings: None,
-            undecoded: Vec::new(),
-            name_encoding: 0,
-            creation_order: None,
-        }
+        )
     }
 
     #[test]
@@ -260,17 +250,12 @@ mod tests {
 
     #[test]
     fn dimension_list_addresses_reject_non_multiple_of_eight_payload() {
-        let attrs = vec![Hdf5Attribute {
-            name: "DIMENSION_LIST".to_string(),
-            datatype: Datatype::Reference(ReferenceType::Object),
-            shape: Shape::fixed(&[1]),
-            raw_data: vec![1, 2, 3],
-            omitted: None,
-            strings: None,
-            undecoded: Vec::new(),
-            name_encoding: 0,
-            creation_order: None,
-        }];
+        let attrs = vec![Hdf5Attribute::new(
+            "DIMENSION_LIST",
+            Datatype::Reference(ReferenceType::Object),
+            Shape::fixed(&[1]),
+            vec![1, 2, 3],
+        )];
         assert_eq!(dimension_list_addresses(&attrs), None);
     }
 

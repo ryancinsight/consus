@@ -168,40 +168,30 @@ mod tests {
     /// to call `decode_value()` on a numerically-typed attribute.
     fn make_f64_attr(name: &str, value: f64) -> Hdf5Attribute {
         use consus_core::{Datatype, Shape};
-        Hdf5Attribute {
-            name: alloc::string::String::from(name),
-            datatype: Datatype::Float {
+        Hdf5Attribute::new(
+            name,
+            Datatype::Float {
                 bits: NonZeroUsize::new(64).unwrap(),
                 byte_order: ByteOrder::LittleEndian,
             },
-            shape: Shape::scalar(),
-            raw_data: value.to_le_bytes().to_vec(),
-            omitted: None,
-            strings: None,
-            undecoded: Vec::new(),
-            name_encoding: 0,
-            creation_order: None,
-        }
+            Shape::scalar(),
+            value.to_le_bytes().to_vec(),
+        )
     }
 
     /// Construct an `Hdf5Attribute` carrying a scalar i64 value.
     fn make_i64_attr(name: &str, value: i64) -> Hdf5Attribute {
         use consus_core::{Datatype, Shape};
-        Hdf5Attribute {
-            name: alloc::string::String::from(name),
-            datatype: Datatype::Integer {
+        Hdf5Attribute::new(
+            name,
+            Datatype::Integer {
                 bits: NonZeroUsize::new(64).unwrap(),
                 byte_order: ByteOrder::LittleEndian,
                 signed: true,
             },
-            shape: Shape::scalar(),
-            raw_data: value.to_le_bytes().to_vec(),
-            omitted: None,
-            strings: None,
-            undecoded: Vec::new(),
-            name_encoding: 0,
-            creation_order: None,
-        }
+            Shape::scalar(),
+            value.to_le_bytes().to_vec(),
+        )
     }
 
     #[test]
