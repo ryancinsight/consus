@@ -79,8 +79,14 @@ pub(crate) fn encode_filter_pipeline(
                 // Deflate filter: name="deflate\0" (8 bytes), flags=H5Z_FLAG_OPTIONAL(1),
                 // one client data element = compression level.
                 let level = match compression {
-                    Compression::Deflate { level } => *level,
-                    Compression::Gzip { level } => *level,
+                    Compression::Deflate { level } | Compression::Gzip { level } => {
+                        if *level > 9 {
+                            return Err(Error::InvalidFormat {
+                                message: "DEFLATE level must be in 0..=9".into(),
+                            });
+                        }
+                        *level
+                    }
                     _ => 6u32,
                 };
                 (b"deflate\0", alloc::vec![level], 1u16)

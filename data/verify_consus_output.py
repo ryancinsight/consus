@@ -14,6 +14,7 @@ Usage (from workspace root)::
 
 import argparse
 import sys
+import zlib
 
 try:
     import h5py
@@ -80,6 +81,25 @@ def _verify_chunked_1d_i32_v4(f: h5py.File) -> None:
     assert ds.dtype == np.dtype("int32"), f"dtype: {ds.dtype}"
     assert ds.shape == (8,), f"shape: {ds.shape}"
     assert np.array_equal(ds[:], expected), f"values: {ds[:]}"
+
+
+def _verify_deflate_levels(f: h5py.File) -> None:
+    for name, level in (("stored", 0), ("compressed", 4)):
+        ds = f[name]
+        assert ds.shape == (100,) and ds.chunks == (64,)
+        assert ds.compression == "gzip" and ds.compression_opts == level
+        assert ds.id.get_create_plist().get_nfilters() == 1
+        assert ds[:].tobytes() == bytes(800)
+        size = 0
+        for offset in (0, 64):
+            mask, stored = ds.id.read_direct_chunk((offset,))
+            assert mask == 0 and zlib.decompress(stored) == bytes(512)
+            size += len(stored)
+        assert ds.id.get_storage_size() == size
+        if level == 0:
+            assert size > 1024
+        else:
+            assert 0 < size < 800
 
 
 def _verify_deflate_chunked_1d_i32(f: h5py.File) -> None:
@@ -301,6 +321,7 @@ CASES = {
     "chunked_1d_i32_v1":       _verify_chunked_1d_i32_v1,
     "chunked_2d_f64_v1":       _verify_chunked_2d_f64_v1,
     "chunked_1d_i32_v4":       _verify_chunked_1d_i32_v4,
+    "deflate_levels":          _verify_deflate_levels,
     "deflate_chunked_1d_i32":  _verify_deflate_chunked_1d_i32,
     "dataset_with_attr":       _verify_dataset_with_attr,
     "group_nested_dataset":    _verify_group_nested_dataset,

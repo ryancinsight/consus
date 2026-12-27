@@ -110,7 +110,7 @@ pub(crate) fn write_chunked_data<W: WriteAt>(
             &mut buffers.data,
             props.fill_value.as_deref(),
         )?;
-        let chunk = write_filtered(sink, state.eof, &filters, &mut buffers)?;
+        let chunk = write_filtered(sink, state.eof, &filters, &props.compression, &mut buffers)?;
         state.allocate(chunk.size);
         if !index_first {
             chunks.push(chunk);

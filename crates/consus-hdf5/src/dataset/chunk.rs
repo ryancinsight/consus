@@ -41,7 +41,7 @@
 use alloc::vec::Vec;
 
 #[cfg(feature = "alloc")]
-use consus_core::{ParseBudget, Result};
+use consus_core::{Compression, ParseBudget, Result};
 
 #[cfg(feature = "alloc")]
 use super::pipeline::{ChunkBuffers, FilterChain};
@@ -259,7 +259,7 @@ pub fn write_chunk_raw<W: consus_io::WriteAt>(
 
     let chain = FilterChain::from_ids(filter_ids, element_size, registry)?;
     let mut buffers = ChunkBuffers::holding(data.to_vec());
-    write_filtered(sink, offset, &chain, &mut buffers)
+    write_filtered(sink, offset, &chain, &Compression::None, &mut buffers)
 }
 
 /// Filter the chunk in `buffers.data` and write it at `offset`.
@@ -271,10 +271,10 @@ pub(crate) fn write_filtered<W: consus_io::WriteAt>(
     sink: &mut W,
     offset: u64,
     chain: &FilterChain<'_>,
+    compression: &Compression,
     buffers: &mut ChunkBuffers,
 ) -> Result<ChunkLocation> {
-    let level = consus_compression::CompressionLevel::default();
-    let filter_mask = chain.encode(level, buffers);
+    let filter_mask = chain.encode(compression, buffers);
     sink.write_at(offset, &buffers.data)?;
     Ok(ChunkLocation {
         address: offset,

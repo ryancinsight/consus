@@ -369,3 +369,28 @@ fn filters_require_chunks_before_any_write() {
     };
     assert_eq!(finish(builder), finish(clean));
 }
+
+#[test]
+fn out_of_range_deflate_levels_are_refused_before_writing() {
+    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
+    for compression in [
+        Compression::Gzip { level: 10 },
+        Compression::Deflate { level: u32::MAX },
+    ] {
+        let dcpl = DatasetCreationProps {
+            layout: DatasetLayout::Chunked,
+            chunk_dims: Some(vec![1]),
+            compression,
+            ..Default::default()
+        };
+        assert!(matches!(
+            builder.add_array(&ArraySpec {
+                dcpl,
+                ..ArraySpec::new("bad", &[1], &[0_u8])
+            }),
+            Err(Error::InvalidFormat { .. })
+        ));
+    }
+    let clean = Hdf5FileBuilder::new(FileCreationProps::default());
+    assert_eq!(builder.finish().unwrap(), clean.finish().unwrap());
+}
