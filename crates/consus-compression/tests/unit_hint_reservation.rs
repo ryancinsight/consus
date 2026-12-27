@@ -143,3 +143,101 @@ fn hint_reservation_is_clamped_to_the_producible_size() {
         }
     }
 }
+
+/// Every codec of the default registry, with `decompress_into`.
+#[cfg(all(feature = "zstd", feature = "lz4", feature = "szip", feature = "blosc"))]
+mod decompress_into {
+    use consus_compression::codec::blosc::BloscCodec;
+    use consus_compression::codec::lz4::Lz4Codec;
+    use consus_compression::codec::szip::SzipCodec;
+    use consus_compression::codec::zstd::ZstdCodec;
+    use consus_core::Error;
+
+    use super::*;
+
+    const CODECS: [&dyn Codec; 8] = [
+        &DeflateCodec,
+        &ZlibCodec,
+        &GzipCodec,
+        &RawDeflateCodec,
+        &ZstdCodec,
+        &Lz4Codec,
+        &SzipCodec::DEFAULT,
+        &BloscCodec::DEFAULT,
+    ];
+
+    fn is_over_the_limit(error: &Error, limit: usize) -> bool {
+        matches!(
+            error,
+            Error::ResourceLimit { requested, limit: stated, .. }
+                if *stated == limit as u64 && *requested > *stated
+        )
+    }
+
+    /// The result is that of `decompress` for each limit that has room for it. It
+    /// replaces what the buffer had. A smaller limit is an error, and a malformed
+    /// stream is another one.
+    #[test]
+    fn agrees_with_decompress_up_to_the_limit() {
+        let data: Vec<u8> = (0..5000_u32).map(|index| (index % 251) as u8).collect();
+        for codec in CODECS {
+            let name = codec.name();
+            let stream = codec
+                .compress(&data, CompressionLevel::default())
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(codec.decompress(&stream, data.len()).expect(name), data);
+            let mut output = b"content of an earlier chunk".to_vec();
+            for limit in [5000, 5001, 9000, usize::MAX] {
+                codec
+                    .decompress_into(&stream, limit, &mut output)
+                    .unwrap_or_else(|error| panic!("{name}, limit {limit}: {error:?}"));
+                assert_eq!(output, data, "{name}, limit {limit}");
+            }
+            for limit in [0, 1, 4999] {
+                let error = codec
+                    .decompress_into(&stream, limit, &mut output)
+                    .expect_err(name);
+                assert!(
+                    is_over_the_limit(&error, limit),
+                    "{name}, limit {limit}: {error:?}"
+                );
+            }
+            for malformed in [&stream[..stream.len() / 2], &stream[..3]] {
+                let error = codec
+                    .decompress_into(malformed, 5000, &mut output)
+                    .expect_err(name);
+                assert!(
+                    matches!(
+                        error,
+                        Error::CompressionError { .. } | Error::InvalidFormat { .. }
+                    ),
+                    "{name}: {error:?}"
+                );
+            }
+        }
+    }
+
+    /// A stream of 8 MiB of zeros allocates no more than the state of the decoder
+    /// for a limit of 1,000 bytes.
+    #[test]
+    fn a_stream_past_the_limit_is_not_expanded() {
+        const STATE: usize = 256 << 10;
+        let data = vec![0; 8 << 20];
+        for codec in CODECS {
+            let name = codec.name();
+            if name == "blosc" {
+                // It has no compressed blocks, so it is as long as its content.
+                continue;
+            }
+            let stream = codec.compress(&data, CompressionLevel(4)).expect(name);
+            let mut output = Vec::new();
+            LARGEST_REQUEST.with(|largest| largest.set(0));
+            let error = codec
+                .decompress_into(&stream, 1000, &mut output)
+                .expect_err(name);
+            let largest = LARGEST_REQUEST.with(Cell::get);
+            assert!(is_over_the_limit(&error, 1000), "{name}: {error:?}");
+            assert!(largest <= STATE, "{name} requested {largest} bytes");
+        }
+    }
+}

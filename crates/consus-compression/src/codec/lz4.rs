@@ -30,22 +30,46 @@ impl Codec for Lz4Codec {
     }
 
     fn decompress(&self, input: &[u8], _expected_size: usize) -> Result<Vec<u8>> {
-        let (decoded_size, payload) =
-            lz4_flex::block::uncompressed_size(input).map_err(|e| Error::CompressionError {
-                message: alloc::format!("lz4 decompress failed: {e}"),
-            })?;
-        let mut output = ParseBudget::default().zeroed(
-            u64::try_from(decoded_size).map_err(|_| Error::Overflow)?,
-            "decompressed output",
-        )?;
-        let written = lz4_flex::block::decompress_into(payload, &mut output).map_err(|e| {
-            Error::CompressionError {
-                message: alloc::format!("lz4 decompress failed: {e}"),
-            }
-        })?;
-        output.truncate(written);
-        Ok(output)
+        decompress_block(input, &ParseBudget::DEFAULT)
     }
+
+    fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+        let budget = ParseBudget::new(
+            limit,
+            ParseBudget::DEFAULT.max_elements,
+            ParseBudget::DEFAULT.max_depth,
+        );
+        *output = decompress_block(input, &budget)?;
+        Ok(())
+    }
+}
+
+/// Most bytes that one byte of a block can produce. The longest match length of a
+/// sequence is 19 and 255 for each further byte, and a sequence with a match has a
+/// token and a two-byte offset, so `n` bytes produce fewer than `255 * n`.
+const MAX_EXPANSION: usize = 255;
+
+/// Decompress a block after its size, which has to be within `budget` and one that
+/// the block can produce.
+fn decompress_block(input: &[u8], budget: &ParseBudget) -> Result<Vec<u8>> {
+    let malformed = |error: &dyn core::fmt::Display| Error::CompressionError {
+        message: alloc::format!("lz4 decompress failed: {error}"),
+    };
+    let (size, block) =
+        lz4_flex::block::uncompressed_size(input).map_err(|error| malformed(&error))?;
+    let declared = u64::try_from(size).map_err(|_| Error::Overflow)?;
+    budget.checked_bytes(declared, "decompressed output")?;
+    if size > block.len().saturating_mul(MAX_EXPANSION) {
+        return Err(malformed(&format_args!(
+            "{size} bytes declared for a block of {}",
+            block.len()
+        )));
+    }
+    let mut output = budget.zeroed(declared, "decompressed output")?;
+    let written =
+        lz4_flex::block::decompress_into(block, &mut output).map_err(|error| malformed(&error))?;
+    output.truncate(written);
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -74,5 +98,26 @@ mod tests {
             .decompress(&compressed, 0)
             .expect_err("oversized prepended output must be rejected");
         assert!(matches!(error, Error::ResourceLimit { .. }));
+    }
+
+    /// The densest block, one run of zeros, decodes. A size above what the block
+    /// can produce does not allocate it.
+    #[test]
+    fn a_block_that_cannot_have_the_declared_size_is_malformed() {
+        let codec = Lz4Codec;
+        let zeros = vec![0; 1 << 20];
+        let stream = codec
+            .compress(&zeros, CompressionLevel::default())
+            .expect("compress");
+        assert_eq!(codec.decompress(&stream, 0).expect("decompress"), zeros);
+
+        let mut declared = (256_u32 << 20).to_le_bytes().to_vec();
+        declared.extend_from_slice(&stream[4..]);
+        let mut output = Vec::new();
+        let error = codec
+            .decompress_into(&declared, 256 << 20, &mut output)
+            .expect_err("256 MiB of 4 KiB");
+        assert!(matches!(error, Error::CompressionError { .. }), "{error:?}");
+        assert_eq!(output.capacity(), 0);
     }
 }

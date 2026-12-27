@@ -10,7 +10,9 @@ use alloc::vec::Vec;
 use flate2::read::DeflateEncoder;
 use std::io::Read;
 
-use super::flate::{PRODUCIBLE_ONLY, RawDeflateFraming, flate2_decompress};
+use super::flate::{
+    PRODUCIBLE_ONLY, RawDeflateFraming, flate2_decompress, flate2_decompress_within,
+};
 use super::traits::{Codec, CompressionLevel};
 use consus_core::{Error, Result};
 
@@ -44,6 +46,11 @@ impl Codec for RawDeflateCodec {
 
     fn decompress(&self, input: &[u8], expected_size: usize) -> Result<Vec<u8>> {
         flate2_decompress::<RawDeflateFraming>(input, expected_size, &PRODUCIBLE_ONLY)
+    }
+
+    fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+        *output = flate2_decompress_within::<RawDeflateFraming>(input, limit)?;
+        Ok(())
     }
 }
 

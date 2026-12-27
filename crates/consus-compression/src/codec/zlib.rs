@@ -37,7 +37,11 @@
 
 use alloc::vec::Vec;
 
-use super::flate::{GzipFraming, PRODUCIBLE_ONLY, ZlibFraming, flate2_decompress, zlib_compress};
+use super::flate::{
+    GzipFraming, PRODUCIBLE_ONLY, ZlibFraming, flate2_decompress, zlib_compress,
+    zlib_decompress_into,
+};
+use super::gzip::GzipCodec;
 use super::traits::{Codec, CompressionLevel};
 use consus_core::Result;
 
@@ -78,6 +82,14 @@ impl Codec for ZlibCodec {
             flate2_decompress::<GzipFraming>(input, expected_size, &PRODUCIBLE_ONLY)
         } else {
             flate2_decompress::<ZlibFraming>(input, expected_size, &PRODUCIBLE_ONLY)
+        }
+    }
+
+    fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+        if input.starts_with(&GZIP_MAGIC) {
+            GzipCodec.decompress_into(input, limit, output)
+        } else {
+            zlib_decompress_into(input, limit, output)
         }
     }
 }

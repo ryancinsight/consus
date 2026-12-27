@@ -32,7 +32,7 @@ use alloc::vec::Vec;
 use flate2::read::GzEncoder;
 use std::io::Read;
 
-use super::flate::{GzipFraming, PRODUCIBLE_ONLY, flate2_decompress};
+use super::flate::{GzipFraming, PRODUCIBLE_ONLY, flate2_decompress, flate2_decompress_within};
 use super::traits::{Codec, CompressionLevel};
 use consus_core::{Error, Result};
 
@@ -78,6 +78,11 @@ impl Codec for GzipCodec {
 
     fn decompress(&self, input: &[u8], expected_size: usize) -> Result<Vec<u8>> {
         flate2_decompress::<GzipFraming>(input, expected_size, &PRODUCIBLE_ONLY)
+    }
+
+    fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
+        *output = flate2_decompress_within::<GzipFraming>(input, limit)?;
+        Ok(())
     }
 }
 

@@ -161,6 +161,24 @@ pub fn flate2_decompress<F: FlateFraming>(
         })
 }
 
+/// Decompress `input` under framing `F` if the result has at most `limit` bytes.
+///
+/// # Errors
+///
+/// Those of [`flate2_decompress`]: [`Error::ResourceLimit`] when the stream has
+/// more than `limit` bytes.
+pub(crate) fn flate2_decompress_within<F: FlateFraming>(
+    input: &[u8],
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let budget = ParseBudget::new(
+        limit,
+        ParseBudget::DEFAULT.max_elements,
+        ParseBudget::DEFAULT.max_depth,
+    );
+    flate2_decompress::<F>(input, limit, &budget)
+}
+
 /// Decompress one zlib stream (RFC 1950) of at most `limit` bytes into `output`,
 /// replacing its content.
 ///
@@ -191,12 +209,7 @@ pub fn zlib_decompress_into(input: &[u8], limit: usize, output: &mut Vec<u8>) ->
             return Ok(());
         }
     }
-    let budget = ParseBudget::new(
-        limit,
-        ParseBudget::DEFAULT.max_elements,
-        ParseBudget::DEFAULT.max_depth,
-    );
-    *output = flate2_decompress::<ZlibFraming>(input, limit, &budget)?;
+    *output = flate2_decompress_within::<ZlibFraming>(input, limit)?;
     Ok(())
 }
 

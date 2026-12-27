@@ -38,6 +38,13 @@
   `std`, as `deflate` does, and `zstd` and `lz4` enable `alloc`, without which they
   had a codec that could not decompress
   ([#403](https://github.com/ryancinsight/consus/issues/403)).
+- [minor] `Codec::decompress_into` stops at its limit in every codec of
+  `consus-compression`. Only `deflate` did. `gzip`, `zlib`, raw DEFLATE, `zstd` and
+  `lz4` decoded the whole stream and then compared its length, and `szip` refused a
+  result shorter than the limit. `zstd` and `lz4` have no other limit there, so a
+  chunk over 64 MiB decodes if the caller has room for it. `lz4` refuses a stated
+  size above what the block can produce
+  ([#402](https://github.com/ryancinsight/consus/issues/402)).
 
 ## [consus-mat 0.6.0] - Unreleased
 
