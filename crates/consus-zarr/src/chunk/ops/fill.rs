@@ -140,6 +140,15 @@ pub fn try_expand_fill_value(
     Ok(result)
 }
 
+/// The size of a chunk with all its elements, or `usize::MAX` if that is less.
+#[cfg(feature = "alloc")]
+pub(crate) fn full_chunk_bytes(chunks: &[usize], element_size: usize) -> usize {
+    chunks
+        .iter()
+        .copied()
+        .fold(element_size, usize::saturating_mul)
+}
+
 /// Compute `chunk_elements × element_size` under the parser byte ceiling.
 ///
 /// Both operands derive from attacker-chosen `.zarray`/`zarr.json` shapes, so

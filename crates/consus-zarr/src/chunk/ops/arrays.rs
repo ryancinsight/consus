@@ -4,8 +4,9 @@
 use super::{
     SelectionIndices, checked_chunk_bytes, chunk_intersects_selection, chunk_key_for_array,
     compute_strides, copy_chunk_selection_to_output, copy_selection_input_to_chunk,
-    fill_element_bytes, fill_in_place, read_array_sharded, read_chunk, stored_shape_for_chunk,
-    try_expand_fill_value, try_filled_buffer, write_array_sharded, write_chunk,
+    fill_element_bytes, fill_in_place, full_chunk_bytes, read_array_sharded, read_chunk,
+    stored_shape_for_chunk, try_expand_fill_value, try_filled_buffer, write_array_sharded,
+    write_chunk,
 };
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
@@ -19,6 +20,17 @@ use crate::store::Store;
 use alloc::{vec, vec::Vec};
 
 /// Reads data from an array using a selection.
+///
+/// A chunk that is not in the store has the fill value.
+///
+/// # Errors
+///
+/// - [`ChunkError::UnexpectedLength`] for a chunk that decodes to another size
+///   than the array gives it. One that would be longer is not expanded.
+/// - [`ChunkError::DecompressFailed`] if a codec cannot decode a chunk.
+/// - [`ChunkError::StoreError`] if the store fails, and for a selection or a
+///   chunk shape of more bytes than [`consus_core::ParseBudget::DEFAULT`] allows.
+/// - The errors of [`Selection::normalized_steps`].
 #[cfg(feature = "alloc")]
 pub fn read_array<S: Store>(
     store: &S,
@@ -95,6 +107,10 @@ pub fn read_array<S: Store>(
     let keys_ref: Vec<&str> = keys_list.iter().map(|s| s.as_str()).collect();
     let raw_chunks = store.get_many(&keys_ref);
 
+    // The most that a chunk may decode to. A size over the budget is an error if
+    // there is a chunk.
+    let full_chunk = checked_chunk_bytes(full_chunk_bytes(&meta.chunks, element_size), 1);
+
     for (i, raw_result) in raw_chunks.into_iter().enumerate() {
         let chunk_extent = &extents_list[i];
         let chunk_origin = &origins_list[i];
@@ -110,11 +126,14 @@ pub fn read_array<S: Store>(
                     }
                     #[cfg(feature = "std")]
                     {
-                        use crate::codec::{CodecPipeline, default_registry};
-                        CodecPipeline::new(meta.codecs.clone())
+                        crate::codec::CodecPipeline::new(meta.codecs.clone())
                             .with_element_size(dtype_to_element_size(&meta.dtype).unwrap_or(1))
-                            .decompress(&data, default_registry())
-                            .map_err(|_| ChunkError::DecompressFailed)
+                            .decompress_within(
+                                &data,
+                                full_chunk.clone()?,
+                                crate::codec::default_registry(),
+                            )
+                            .map_err(ChunkError::from_decompression)
                     }
                 } else {
                     Ok(data)
@@ -126,12 +145,7 @@ pub fn read_array<S: Store>(
 
         match chunk_data_result {
             Ok(chunk_data) => {
-                let padded_chunk_elements = if meta.chunks.is_empty() {
-                    1
-                } else {
-                    meta.chunks.iter().product()
-                };
-                let padded_chunk_bytes = checked_chunk_bytes(padded_chunk_elements, element_size)?;
+                let padded_chunk_bytes = full_chunk.clone()?;
                 let chunk_elements = if chunk_extent.is_empty() {
                     1
                 } else {

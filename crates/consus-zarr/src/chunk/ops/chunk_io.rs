@@ -1,7 +1,7 @@
 //! Single-chunk read/write drivers against the store and codec pipeline.
 
 #[cfg(feature = "alloc")]
-use super::{chunk_key_for_array, validate_chunk_coords};
+use super::{chunk_key_for_array, full_chunk_bytes, validate_chunk_coords};
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
 #[cfg(feature = "alloc")]
@@ -18,6 +18,16 @@ use alloc::vec::Vec;
 // ---------------------------------------------------------------------------
 
 /// Reads and decompresses a single chunk from the store.
+///
+/// # Errors
+///
+/// - [`ChunkError::ChunkOutOfBounds`] for coordinates outside the array, and
+///   [`ChunkError::Uninitialized`] for a chunk that is not in the store.
+/// - [`ChunkError::DecompressFailed`] if a codec cannot decode the data.
+/// - [`ChunkError::UnexpectedLength`] if the data decodes to more than a chunk
+///   of the array has. It is not expanded beyond that. The length of an element
+///   that has no fixed one is not known, and neither is that of its chunks.
+/// - [`ChunkError::AllocationFailed`] and [`ChunkError::StoreError`].
 #[cfg(feature = "alloc")]
 pub fn read_chunk<S: Store>(
     store: &S,
@@ -44,10 +54,19 @@ pub fn read_chunk<S: Store>(
         #[cfg(not(feature = "std"))]
         return Err(ChunkError::DecompressFailed);
         #[cfg(feature = "std")]
-        return CodecPipeline::new(meta.codecs.clone())
-            .with_element_size(dtype_to_element_size(&meta.dtype).unwrap_or(1))
-            .decompress(&data, default_registry())
-            .map_err(|_| ChunkError::DecompressFailed);
+        {
+            let element_size = dtype_to_element_size(&meta.dtype);
+            let pipeline = CodecPipeline::new(meta.codecs.clone())
+                .with_element_size(element_size.unwrap_or(1));
+            return match element_size {
+                Some(size) => {
+                    let bytes = full_chunk_bytes(&meta.chunks, size);
+                    pipeline.decompress_within(&data, bytes, default_registry())
+                }
+                None => pipeline.decompress(&data, default_registry()),
+            }
+            .map_err(ChunkError::from_decompression);
+        }
     }
     Ok(data)
 }

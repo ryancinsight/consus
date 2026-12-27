@@ -15,6 +15,10 @@ partial selection read/write for both v2 and v3 stores. Boundary-chunk stride
 handling and the sharding codec are verified against Python-generated fixtures.
 The v3 metadata write path preserves dimension names and group attributes.
 
+A chunk decodes to at most the size that the array metadata gives it, so a small
+file cannot expand to a large buffer. `read_array` also has a budget of 64 MiB for
+the selection and for a chunk (`consus_core::ParseBudget`).
+
 ## Stores
 
 The `Store` trait abstracts chunk placement. Filesystem and in-memory stores

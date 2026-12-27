@@ -31,6 +31,8 @@
 extern crate alloc;
 
 #[cfg(feature = "alloc")]
+use alloc::borrow::Cow;
+#[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 #[cfg(feature = "alloc")]
 use alloc::string::ToString;
@@ -139,6 +141,16 @@ fn apply_shuffle(codec: &Codec, direction: FilterDirection, data: &[u8]) -> Resu
 // ---------------------------------------------------------------------------
 // Checksum codec
 // ---------------------------------------------------------------------------
+
+/// The error for a chunk of `length` bytes that may have `limit`.
+#[cfg(feature = "alloc")]
+fn over_the_limit(length: usize, limit: usize) -> consus_core::Error {
+    consus_core::Error::ResourceLimit {
+        what: "decompressed chunk",
+        requested: length as u64,
+        limit: limit as u64,
+    }
+}
 
 /// Width of the trailing checksum the `crc32` codec appends.
 #[cfg(feature = "alloc")]
@@ -326,18 +338,72 @@ impl CodecPipeline {
     /// the compressed bytes first, its output is passed to the second-to-last,
     /// and so on until the raw chunk bytes are produced.
     ///
+    /// The result can be far longer than `data`: a compressed chunk of zeros
+    /// expands a thousand times and more. For a chunk whose size is known,
+    /// [`decompress_within`](Self::decompress_within) stops at it.
+    ///
     /// Returns an error if any codec in the chain fails.
     pub fn decompress(
         &self,
         data: &[u8],
         registry: &dyn CompressionRegistryTrait,
     ) -> Result<Vec<u8>> {
-        let mut current = data.to_vec();
-        for codec in self.codecs.iter().rev() {
-            let decoded = self.apply_decompress(codec, &current, registry)?;
-            current = decoded;
+        self.decode(data, None, registry)
+    }
+
+    /// Decompress a chunk of at most `chunk_bytes` bytes, as
+    /// [`decompress`](Self::decompress) does.
+    ///
+    /// No codec produces more than a chunk of that size can have after the codecs
+    /// before it, so a small input cannot expand to a large buffer.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`decompress`](Self::decompress), and
+    /// [`consus_core::Error::ResourceLimit`] for a longer chunk.
+    pub fn decompress_within(
+        &self,
+        data: &[u8],
+        chunk_bytes: usize,
+        registry: &dyn CompressionRegistryTrait,
+    ) -> Result<Vec<u8>> {
+        let chunk = self.decode(data, Some(chunk_bytes), registry)?;
+        if chunk.len() > chunk_bytes {
+            return Err(over_the_limit(chunk.len(), chunk_bytes));
         }
-        Ok(current)
+        Ok(chunk)
+    }
+
+    /// Apply the codecs to `data` in reverse, each within its share of
+    /// `chunk_bytes` if there is one.
+    fn decode(
+        &self,
+        data: &[u8],
+        chunk_bytes: Option<usize>,
+        registry: &dyn CompressionRegistryTrait,
+    ) -> Result<Vec<u8>> {
+        let mut current = Cow::Borrowed(data);
+        for (index, codec) in self.codecs.iter().enumerate().rev() {
+            let limit = chunk_bytes.map(|size| self.encoded_limit(index, size));
+            current = Cow::Owned(self.apply_decompress(codec, &current, limit, registry)?);
+        }
+        Ok(current.into_owned())
+    }
+
+    /// The most bytes that codec `index` can have had as input, for a chunk of
+    /// `chunk_bytes` bytes.
+    fn encoded_limit(&self, index: usize, chunk_bytes: usize) -> usize {
+        self.codecs[..index]
+            .iter()
+            .fold(chunk_bytes, |size, codec| match codec.name.as_str() {
+                "bytes" | "shuffle" => size,
+                "crc32" => size.saturating_add(CRC32C_LEN),
+                // A compressor makes data that it cannot compress longer: szip
+                // by a byte for each block, which is at most the size of the
+                // data, and the others by less than a hundredth. A header is
+                // smaller than a page.
+                _ => size.saturating_mul(2).saturating_add(4096),
+            })
     }
 
     /// Apply a single codec in the compress direction.
@@ -405,6 +471,7 @@ impl CodecPipeline {
         &self,
         codec: &Codec,
         data: &[u8],
+        limit: Option<usize>,
         registry: &dyn CompressionRegistryTrait,
     ) -> Result<Vec<u8>> {
         match codec.name.as_str() {
@@ -419,9 +486,13 @@ impl CodecPipeline {
             "crc32" => verify_and_strip_crc32c(data),
 
             // All compression codecs use the same decompress interface
-            name => registry
-                .get_by_name(name)
-                .and_then(|c| c.decompress(data, 0)),
+            name => {
+                let codec = registry.get_by_name(name)?;
+                match limit {
+                    Some(limit) => codec.decompress_within(data, limit),
+                    None => codec.decompress(data, 0),
+                }
+            }
         }
     }
 }
@@ -482,6 +553,11 @@ impl CodecTrait for CodecAdapterWrapper<'_> {
                 message: alloc::format!("{:?}", e),
             })
     }
+    fn decompress_within(&self, input: &[u8], limit: usize) -> Result<Vec<u8>> {
+        let mut output = Vec::new();
+        self.0.decompress_into(input, limit, &mut output)?;
+        Ok(output)
+    }
 }
 
 /// Unified codec trait used within the codec pipeline.
@@ -501,6 +577,23 @@ pub trait CodecTrait: Send + Sync {
 
     /// Decompress input data.
     fn decompress(&self, input: &[u8], expected_size: usize) -> Result<Vec<u8>>;
+
+    /// Decompress input data to at most `limit` bytes.
+    ///
+    /// The codecs of `consus-compression` stop at the limit. The provided method
+    /// checks the length of what [`decompress`](Self::decompress) returns.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`decompress`](Self::decompress), and
+    /// [`consus_core::Error::ResourceLimit`] when there is more than that.
+    fn decompress_within(&self, input: &[u8], limit: usize) -> Result<Vec<u8>> {
+        let output = self.decompress(input, limit)?;
+        if output.len() > limit {
+            return Err(over_the_limit(output.len(), limit));
+        }
+        Ok(output)
+    }
 }
 
 // ---------------------------------------------------------------------------

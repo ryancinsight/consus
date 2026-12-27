@@ -49,6 +49,13 @@
   image. A PNG of 4 by 4 pixels with 700 MiB of zeros took 754 MB to refuse, for
   any `max_working_bytes`
   ([#402](https://github.com/ryancinsight/consus/issues/402)).
+- [minor] `consus-zarr` decodes a chunk to at most the size that the array gives it.
+  A gzip chunk of 713 kB took 754 MB. A longer chunk is
+  `ChunkError::UnexpectedLength`, also from `read_chunk` and for the inner chunks of
+  a shard, which had no check of their length. An inner chunk shape over 64 MiB is
+  refused, as the chunk shape of an array without shards is. The limit is in the new
+  `CodecPipeline::decompress_within` and `CodecTrait::decompress_within`
+  ([#402](https://github.com/ryancinsight/consus/issues/402)).
 
 ## [consus-mat 0.6.0] - Unreleased
 

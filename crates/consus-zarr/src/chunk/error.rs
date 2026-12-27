@@ -71,6 +71,20 @@ impl ChunkError {
             _ => Self::CompressFailed,
         }
     }
+
+    /// Classify a failure to decode a chunk whose size is known.
+    ///
+    /// [`consus_core::Error::ResourceLimit`] is a chunk longer than that, or one
+    /// that is not and that the allocator refused.
+    pub(crate) fn from_decompression(error: consus_core::Error) -> Self {
+        match error {
+            consus_core::Error::ResourceLimit {
+                requested, limit, ..
+            } if requested > limit => Self::UnexpectedLength,
+            consus_core::Error::ResourceLimit { .. } => Self::AllocationFailed,
+            _ => Self::DecompressFailed,
+        }
+    }
 }
 
 #[cfg(feature = "alloc")]
