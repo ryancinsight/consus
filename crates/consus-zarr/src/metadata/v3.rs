@@ -83,8 +83,10 @@ pub enum ZarrJson {
         /// Fill value when regions are uninitialized.
         #[serde(default)]
         fill_value: FillValueJsonV3,
-        /// Memory layout order: `"C"` (row-major) or `"F"` (column-major).
-        #[serde(default = "default_order")]
+        /// The memory order of the v2 array that the metadata is from. Zarr v3 has no
+        /// such field, and `zarr-python` refuses a document that has it, so
+        /// `"C"`, which is the order of every v3 chunk, is not written.
+        #[serde(default = "default_order", skip_serializing_if = "is_default_order")]
         order: char,
         /// Dimension names (optional, for CF conventions).
         #[serde(default)]
@@ -105,6 +107,14 @@ pub enum ZarrJson {
 
 fn default_order() -> char {
     'C'
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde calls"
+)]
+fn is_default_order(order: &char) -> bool {
+    *order == default_order()
 }
 
 // ---------------------------------------------------------------------------
@@ -942,5 +952,35 @@ mod tests {
         assert_eq!(canonical.shape, vec![4, 4]);
         assert_eq!(canonical.chunks, vec![2, 2]);
         assert_eq!(canonical.dtype, "int32");
+        assert_eq!(canonical.order, 'C');
+
+        // `zarr-python` refuses a document with any other field.
+        let json: serde_json::Value = serde_json::from_str(text).expect("json");
+        let fields: Vec<&String> = json.as_object().expect("object").keys().collect();
+        let of_the_specification = [
+            "chunk_grid",
+            "chunk_key_encoding",
+            "codecs",
+            "data_type",
+            "dimension_names",
+            "fill_value",
+            "node_type",
+            "shape",
+            "zarr_format",
+        ];
+        assert!(
+            fields
+                .iter()
+                .all(|field| of_the_specification.contains(&field.as_str())),
+            "{fields:?}"
+        );
+
+        // The chunks of a v2 array in Fortran order are not those of a v3 array.
+        let fortran = ArrayMetadata { order: 'F', ..meta };
+        let text = ZarrJson::from_array_metadata(&fortran).to_json();
+        let text = text.expect("json");
+        assert!(text.contains("\"order\": \"F\""), "{text}");
+        let parsed = ZarrJson::parse(&text).expect("must parse");
+        assert_eq!(parsed.to_array_canonical().expect("array").order, 'F');
     }
 }
