@@ -323,11 +323,16 @@ fn the_parts_of_a_complex_number_are_swapped_each() {
     );
 }
 
-/// Check that a read is refused for its budget, before anything is expanded.
-fn assert_refused(read: impl FnOnce() -> Result<Vec<u8>, ChunkError>) {
+/// Check that a read is refused for the size of a chunk, before anything is
+/// expanded.
+fn assert_refused(overflows: bool, read: impl FnOnce() -> Result<Vec<u8>, ChunkError>) {
     let (read, peak) = peak_of(read);
     let size = read.as_ref().map(Vec::len);
-    assert!(matches!(read, Err(ChunkError::StoreError(_))), "{size:?}");
+    match read {
+        Err(ChunkError::ChunkSizeOverflow) => assert!(overflows),
+        Err(ChunkError::StoreError(_)) => assert!(!overflows),
+        _ => panic!("{size:?}"),
+    }
     assert!(peak <= STATE, "took {peak}");
 }
 
@@ -335,9 +340,11 @@ fn assert_refused(read: impl FnOnce() -> Result<Vec<u8>, ChunkError>) {
 /// not raise the limit.
 #[test]
 fn a_chunk_shape_over_the_budget_is_refused_before_a_chunk_is_expanded() {
-    let huge = usize::MAX / 2;
     let zeros = vec![0; 32 << 20];
-    for name in ["gzip", "zlib", "zstd", "lz4"] {
+    let names = ["gzip", "zlib", "zstd", "lz4"];
+    // The first shape has more elements than `usize` counts.
+    let cases = [(usize::MAX / 2, true), (1 << 14, false)];
+    for (name, (huge, overflows)) in names.iter().flat_map(|name| cases.map(|case| (name, case))) {
         let chain = vec![codec(name, &[("level", "3")])];
         let bomb = encode(&chain, &zeros);
 
@@ -346,8 +353,8 @@ fn a_chunk_shape_over_the_budget_is_refused_before_a_chunk_is_expanded() {
         plain.chunks = vec![huge, huge];
         let store = store_with(&bomb);
         let full = Selection::full(2);
-        assert_refused(|| read_array(&store, "a", &full, &plain));
-        assert_refused(|| read_chunk(&store, "a", &[0, 0], &plain));
+        assert_refused(overflows, || read_array(&store, "a", &full, &plain));
+        assert_refused(overflows, || read_chunk(&store, "a", &[0, 0], &plain));
 
         let inner_shape = format!("[{huge},{huge}]");
         let inner = format!(r#"[{{"name":"{name}","configuration":{{"level":3}}}}]"#);
@@ -358,7 +365,7 @@ fn a_chunk_shape_over_the_budget_is_refused_before_a_chunk_is_expanded() {
         let mut sharded = array(vec![codec("sharding_indexed", &sharding)]);
         sharded.shape = vec![1, 1];
         let store = store_with(&write_shard(&[(0, bomb)].into(), 1));
-        assert_refused(|| read_array(&store, "a", &full, &sharded));
+        assert_refused(overflows, || read_array(&store, "a", &full, &sharded));
     }
 }
 
@@ -459,4 +466,57 @@ fn a_chunk_over_the_default_budget_needs_a_larger_one() {
     assert!(matches!(read, Err(ChunkError::StoreError(_))), "{read:?}");
     let read = read_array_with_budget(&store, "a", &last, &meta, &room);
     assert_eq!(read.expect("element"), [9]);
+}
+
+/// No codec has a limit of its own here, so it is the length of the result.
+#[test]
+fn a_chunk_that_does_not_expand_has_a_limit_too() {
+    for chain in [vec![], vec![codec("bytes", &[("endian", "little")])]] {
+        let pipeline = CodecPipeline::new(chain);
+        let decode = |limit| pipeline.decompress_within(&[1; 10], limit, default_registry());
+        assert_eq!(decode(10).expect("as long as the limit"), [1; 10]);
+        let error = decode(9).expect_err("longer than the limit");
+        assert!(
+            matches!(error, consus_core::Error::ResourceLimit { .. }),
+            "{error}"
+        );
+    }
+}
+
+/// Neither a chunk that no codec changes is copied, nor are all chunks of an array
+/// in memory at once.
+#[test]
+fn a_read_takes_little_more_than_what_it_returns() {
+    const MIB: usize = 1 << 20;
+    let native = if cfg!(target_endian = "little") {
+        "little"
+    } else {
+        "big"
+    };
+    let mut meta = array(vec![codec("bytes", &[("endian", native)])]);
+    (meta.shape, meta.chunks, meta.dtype) = (vec![5 * MIB], vec![MIB / 8], "<f8".into());
+    let data = vec![1; 40 * MIB];
+    let mut store = InMemoryStore::new();
+    write_array(&mut store, "a", &meta, &data).expect("write");
+
+    let (chunk, peak) = peak_of(|| read_chunk(&store, "a", &[3], &meta));
+    assert_eq!(chunk.expect("chunk").len(), MIB);
+    assert!(peak <= MIB + STATE, "a chunk took {peak}");
+
+    let every = Selection::from_steps(vec![SelectionStep {
+        start: 0,
+        count: 5 * MIB as u64,
+        stride: 1,
+    }]);
+    for selection in [Selection::full(1), every] {
+        let (read, peak) = peak_of(|| read_array(&store, "a", &selection, &meta));
+        assert_eq!(read.expect("array"), data);
+        assert!(peak <= (40 + 16) * MIB + STATE, "the array took {peak}");
+
+        // One chunk is filled, and the store makes its own copy of it.
+        let write = || write_array_selection(&mut store, "a", &selection, &meta, &data);
+        let (written, peak) = peak_of(write);
+        written.expect("write");
+        assert!(peak <= 2 * MIB + STATE, "a write took {peak}");
+    }
 }

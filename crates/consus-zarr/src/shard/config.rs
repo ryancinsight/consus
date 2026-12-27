@@ -39,17 +39,14 @@ impl ShardingConfig {
             .collect()
     }
 
-    /// Total number of inner chunks per shard.
+    /// Total number of inner chunks per shard, or `usize::MAX` if there are more.
     ///
     /// `total = product(inner_chunks_per_dim)`
     #[must_use]
     pub fn total_inner_chunks(&self, shard_shape: &[usize]) -> usize {
-        let per_dim = self.inner_chunks_per_dim(shard_shape);
-        if per_dim.is_empty() {
-            1
-        } else {
-            per_dim.iter().product()
-        }
+        self.inner_chunks_per_dim(shard_shape)
+            .into_iter()
+            .fold(1, usize::saturating_mul)
     }
 
     /// Size of the shard index in bytes.

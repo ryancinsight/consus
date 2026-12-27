@@ -21,9 +21,9 @@
   array at the full `chunks` shape and sets the cells of an edge chunk past the
   array shape to the fill value, the layout `zarr-python` reads (it refuses a
   chunk at its clipped extent). It applies no byte ceiling to the chunk it
-  writes. Sharded inner chunks stay clipped, the fill element of a v2
-  big-endian dtype stays little-endian, and an integer fill value on a complex
-  dtype fills the element with the integer's bytes.
+  writes. The fill element of a v2 big-endian dtype stays little-endian, and an
+  integer fill value on a complex dtype fills the element with the integer's
+  bytes.
 - [minor] `ChunkError::ChunkSizeOverflow` and `ChunkError::AllocationFailed`:
   `write_array` returns them for a chunk shape that overflows `usize` and for a
   chunk buffer the allocator refuses; a zero chunk extent is
@@ -99,6 +99,41 @@
   size 1 (part of [#297](https://github.com/ryancinsight/consus/issues/297)).
 - [minor] `read_string_dataset` of `consus-nwb` reads variable-length text from chunked
   and compact datasets, where it was `UnsupportedFeature`.
+- [patch] `read_array` and `write_array_selection` of `consus-zarr` go through the
+  elements that each chunk has of the selection, where every chunk went through the
+  whole selection. The time grew with the square of the array: 64 MiB of bytes in
+  chunks of 1 MiB took 16 s to read by an explicit selection, and take 0.05 s. They
+  keep no list of indices, which took 8 bytes for each, and ask the store for about
+  16 MiB of chunks at a time, and at most 4,096. A chunk that the selection replaces is not read
+  first, and shards that it does not meet are not read
+  ([#414](https://github.com/ryancinsight/consus/issues/414)).
+- [patch] `read_array` with `Selection::full` returned wrong values for a sharded
+  array with inner chunks outside its shape, as `zarr-python` leaves them when it
+  shrinks an array. An inner chunk of the wrong size is
+  `ChunkError::UnexpectedLength` for a full selection, too
+  ([#378](https://github.com/ryancinsight/consus/issues/378)).
+- [patch] `write_array` stores the inner chunks of a shard at the full inner shape,
+  with the fill value outside the array, and none that is outside as a whole.
+  `zarr-python` refuses a smaller one of two or more dimensions.
+- [patch] The chunks of a Zarr v2 array with `"order": "F"` are read and written
+  column-major. They were row-major, so an array from `zarr-python` had its values
+  in the wrong places. An array that Consus wrote with this order has the wrong
+  layout in its store, and has to be written again.
+- [patch] `write_array` of an array with a dimension of zero stores nothing, where
+  it returned `UnexpectedLength`. The size that the dtype states for an element is
+  not allocated for it.
+- [patch] `read_array`, `write_array_selection`, and both directions of a sharded
+  array return `ChunkError::ChunkSizeOverflow` for a chunk shape that overflows
+  `usize`, and `ChunkError::ChunkOutOfBounds` for one with a zero or with another
+  number of dimensions than the array. They could panic. So could
+  `SelectionStep::end` for a step past `u64::MAX`.
+- [patch] Decoding or encoding a chunk that no codec changes does not copy it.
+- [patch] `write_zarr_json` leaves out the field `order` of an array in row-major
+  order. Zarr v3 does not have it, and `zarr-python` refused every document with it.
+- [patch] `consus_zarr::shard::write_shard` builds a shard in one buffer, where it
+  copied the chunks twice. `write_array` returns `ChunkError::AllocationFailed` for a
+  shard that there is no memory for, where the process ended.
+  `ShardingConfig::total_inner_chunks` is `usize::MAX` where it overflowed.
 
 ## [consus-mat 0.6.0] - Unreleased
 

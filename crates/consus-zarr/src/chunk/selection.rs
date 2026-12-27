@@ -22,9 +22,13 @@ impl SelectionStep {
         self.stride == 1
     }
 
-    /// Returns the exclusive end index of this step.
+    /// Returns the exclusive end index of this step, or `u64::MAX` if it is larger.
     pub fn end(&self) -> u64 {
-        self.start + (self.count.saturating_sub(1)) * self.stride + 1
+        self.count
+            .saturating_sub(1)
+            .saturating_mul(self.stride)
+            .saturating_add(self.start)
+            .saturating_add(1)
     }
 
     /// Returns an iterator over the indices covered by this step.
@@ -91,7 +95,10 @@ impl Selection {
             if step.count == 0 {
                 return Err(ChunkError::UnexpectedLength);
             }
-            if step.end() > extent as u64 {
+            let last = (step.count - 1)
+                .checked_mul(step.stride)
+                .and_then(|distance| distance.checked_add(step.start));
+            if last.is_none_or(|last| last >= extent as u64) {
                 return Err(ChunkError::ChunkOutOfBounds);
             }
         }
