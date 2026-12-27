@@ -38,7 +38,10 @@ impl Codec for ZstdCodec {
     }
 
     fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
-        *output = zrip::decompress_with_limit(input, limit).map_err(|error| match error {
+        output.clear();
+        let decoded =
+            zrip::DecompressContext::new().decompress_into_with_limit(input, output, limit);
+        decoded.map(drop).map_err(|error| match error {
             // The decoder does not say how much there is.
             zrip::DecompressError::OutputTooSmall => Error::ResourceLimit {
                 what: "decompressed output",
@@ -48,8 +51,7 @@ impl Codec for ZstdCodec {
             error => Error::CompressionError {
                 message: alloc::format!("zstd decompress failed: {error}"),
             },
-        })?;
-        Ok(())
+        })
     }
 }
 

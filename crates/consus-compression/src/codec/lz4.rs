@@ -30,7 +30,9 @@ impl Codec for Lz4Codec {
     }
 
     fn decompress(&self, input: &[u8], _expected_size: usize) -> Result<Vec<u8>> {
-        decompress_block(input, &ParseBudget::DEFAULT)
+        let mut output = Vec::new();
+        decompress_block(input, &ParseBudget::DEFAULT, &mut output)?;
+        Ok(output)
     }
 
     fn decompress_into(&self, input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result<()> {
@@ -39,8 +41,7 @@ impl Codec for Lz4Codec {
             ParseBudget::DEFAULT.max_elements,
             ParseBudget::DEFAULT.max_depth,
         );
-        *output = decompress_block(input, &budget)?;
-        Ok(())
+        decompress_block(input, &budget, output)
     }
 }
 
@@ -50,8 +51,8 @@ impl Codec for Lz4Codec {
 const MAX_EXPANSION: usize = 255;
 
 /// Decompress a block after its size, which has to be within `budget` and one that
-/// the block can produce.
-fn decompress_block(input: &[u8], budget: &ParseBudget) -> Result<Vec<u8>> {
+/// the block can produce, into the allocation that `output` has.
+fn decompress_block(input: &[u8], budget: &ParseBudget, output: &mut Vec<u8>) -> Result<()> {
     let malformed = |error: &dyn core::fmt::Display| Error::CompressionError {
         message: alloc::format!("lz4 decompress failed: {error}"),
     };
@@ -65,11 +66,18 @@ fn decompress_block(input: &[u8], budget: &ParseBudget) -> Result<Vec<u8>> {
             block.len()
         )));
     }
-    let mut output = budget.zeroed(declared, "decompressed output")?;
+    output
+        .try_reserve_exact(size.saturating_sub(output.len()))
+        .map_err(|_| Error::ResourceLimit {
+            what: "decompressed output",
+            requested: declared,
+            limit: budget.max_alloc_bytes as u64,
+        })?;
+    output.resize(size, 0);
     let written =
-        lz4_flex::block::decompress_into(block, &mut output).map_err(|error| malformed(&error))?;
+        lz4_flex::block::decompress_into(block, output).map_err(|error| malformed(&error))?;
     output.truncate(written);
-    Ok(output)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -217,6 +217,33 @@ mod decompress_into {
         }
     }
 
+    /// The codecs of the HDF5 filters keep the allocation of the buffer, so a caller
+    /// allocates once for many chunks.
+    #[test]
+    fn a_buffer_with_room_is_not_reallocated() {
+        let data: Vec<u8> = (0..50_000_u32).map(|index| (index % 251) as u8).collect();
+        let codecs: [&dyn Codec; 4] = [&DeflateCodec, &ZlibCodec, &ZstdCodec, &Lz4Codec];
+        for codec in codecs {
+            let name = codec.name();
+            let stream = codec
+                .compress(&data, CompressionLevel::default())
+                .expect(name);
+            let mut output = Vec::new();
+            codec
+                .decompress_into(&stream, data.len(), &mut output)
+                .expect(name);
+            let allocation = (output.as_ptr(), output.capacity());
+            for _ in 0..3 {
+                output.fill(0xAA);
+                codec
+                    .decompress_into(&stream, data.len(), &mut output)
+                    .expect(name);
+                assert!(output == data, "{name}");
+                assert_eq!((output.as_ptr(), output.capacity()), allocation, "{name}");
+            }
+        }
+    }
+
     /// A stream of 8 MiB of zeros allocates no more than the state of the decoder
     /// for a limit of 1,000 bytes.
     #[test]

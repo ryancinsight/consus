@@ -69,9 +69,9 @@ pub trait Codec: Send + Sync {
     /// Unlike the size that [`decompress`](Self::decompress) takes, `limit` is
     /// not a hint. It is for a caller that knows the size of the result, and
     /// whose input may expand to more. The codecs of this crate stop at the
-    /// limit, and `DeflateCodec` and `ZlibCodec` decode a zlib stream into the
-    /// allocation that `output` has, for a caller that decodes many in turn. The
-    /// provided method checks the length of what `decompress` returns.
+    /// limit. The `deflate`, `zlib`, `zstd` and `lz4` codecs decode into the
+    /// allocation that `output` has, for a caller that decodes many streams in
+    /// turn. The provided method checks the length of what `decompress` returns.
     ///
     /// The content of `output` is unspecified after an error.
     ///
