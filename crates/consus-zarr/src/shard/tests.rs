@@ -56,6 +56,17 @@ fn inner_linear_index_correctness() {
     assert_eq!(inner_linear_index(&[1, 0], &[2, 3]), 3);
 }
 
+/// A number that has no place in the index is left out, with its bytes.
+#[test]
+fn write_shard_leaves_out_a_number_past_the_last_one() {
+    let chunk = |byte| vec![byte; 3];
+    let inside = alloc::collections::BTreeMap::from([(0, chunk(1)), (1, chunk(2))]);
+    let mut all = inside.clone();
+    all.extend([(2, chunk(3)), (usize::MAX, chunk(4))]);
+    assert_eq!(write_shard(&all, 2), write_shard(&inside, 2));
+    assert_eq!(write_shard(&all, 2).len(), 2 * 3 + 2 * 16);
+}
+
 #[test]
 fn write_shard_and_read_inner_chunk() {
     let mut inner_chunks = alloc::collections::BTreeMap::new();
