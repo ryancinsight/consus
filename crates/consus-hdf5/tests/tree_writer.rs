@@ -214,3 +214,50 @@ fn a_failed_commit_keeps_the_last_file() {
         assert_eq!(names(&file, "/").len(), if allowed == 7 { 2 } else { 0 });
     }
 }
+
+/// Memory that takes no byte at or after `limit`.
+struct Limited {
+    memory: MemCursor,
+    limit: u64,
+}
+
+impl WriteAt for Limited {
+    fn write_at(&mut self, position: u64, data: &[u8]) -> Result<()> {
+        if position + data.len() as u64 > self.limit {
+            return Err(Error::Overflow);
+        }
+        self.memory.write_at(position, data)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.memory.flush()
+    }
+}
+
+#[test]
+fn a_dataset_that_was_not_written_takes_no_space() {
+    let sink = Limited {
+        memory: MemCursor::new(),
+        limit: 4000,
+    };
+    let mut tree = Hdf5TreeWriter::create(FileCreationProps::default(), sink).expect("create");
+    add(&mut tree, "first", &[1; 500]).expect("first");
+    let chunked = DatasetCreationProps {
+        layout: DatasetLayout::Chunked,
+        chunk_dims: Some(vec![1000]),
+        ..props()
+    };
+    // The first chunks fit, and the last does not.
+    let shape = Shape::fixed(&[5000]);
+    let failed = tree.add_dataset("large", &U8, &shape, Some(&[2; 5000]), &chunked);
+    assert!(failed.is_err());
+    assert!(add(&mut tree, "large", &[2; 5000]).is_err());
+    add(&mut tree, "second", &[3; 1500]).expect("second");
+    tree.commit().expect("commit");
+
+    let image = tree.sink().memory.as_bytes().to_vec();
+    let file = Hdf5File::open(MemCursor::from_bytes(image)).expect("open");
+    assert_eq!(names(&file, "/").len(), 2);
+    assert_eq!(data(&file, "first"), [1; 500]);
+    assert_eq!(data(&file, "second"), [3; 1500]);
+}

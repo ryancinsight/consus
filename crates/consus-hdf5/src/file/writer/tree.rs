@@ -158,7 +158,7 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
     /// - The errors of
     ///   [`Hdf5FileBuilder::add_dataset`](super::Hdf5FileBuilder::add_dataset).
     ///
-    /// The file is as before if there is an error, except for unused space.
+    /// The file is as before if there is an error.
     pub fn add_dataset(
         &mut self,
         path: &str,
@@ -211,7 +211,26 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
             .pop()
             .ok_or_else(|| Error::NotFound { path: path.into() })?;
         self.check_groups(groups.iter().copied())?;
-        let address = match data {
+        let before = self.state.eof;
+        let address = self
+            .write_object(datatype, shape, data, props)
+            .and_then(|address| self.state.check_end(self.state.eof).map(|()| address))
+            // The next object takes the space of one that was not written.
+            .inspect_err(|_| self.state.eof = before)?;
+        let group = self.group_for(groups.into_iter());
+        group.children.insert(name.into(), Node::Dataset(address));
+        Ok(address)
+    }
+
+    /// Write the data and the object header of a dataset, and return its address.
+    fn write_object(
+        &mut self,
+        datatype: &Datatype,
+        shape: &Shape,
+        data: Option<&[u8]>,
+        props: &DatasetCreationProps,
+    ) -> Result<u64> {
+        match data {
             Some(data) => write_dataset(
                 &mut self.sink,
                 &mut self.state,
@@ -220,13 +239,9 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
                 data,
                 props,
                 &[],
-            )?,
-            None => self.write_without_storage(datatype, shape, props)?,
-        };
-        self.state.check_end(self.state.eof)?;
-        let group = self.group_for(groups.into_iter());
-        group.children.insert(name.into(), Node::Dataset(address));
-        Ok(address)
+            ),
+            None => self.write_without_storage(datatype, shape, props),
+        }
     }
 
     fn write_without_storage(
