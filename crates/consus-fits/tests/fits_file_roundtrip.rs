@@ -1,6 +1,9 @@
 #![cfg(feature = "alloc")]
 
-use consus_core::{FileRead, FileWrite, Hyperslab, HyperslabDim, Selection, Shape};
+use consus_core::{
+    Compression, Error, FileRead, FileWrite, Hyperslab, HyperslabDim, NodeType, PointSelection,
+    Selection, Shape,
+};
 use consus_fits::FitsFile;
 use consus_io::MemCursor;
 
@@ -237,4 +240,99 @@ fn preserves_fits_block_padding_after_roundtrip_writes() {
 
     assert_eq!(reopened.io().as_bytes().len(), original_len);
     assert_eq!(reopened.io().as_bytes().len() % FITS_BLOCK_LEN, 0);
+}
+
+fn slab(dims: &[(usize, usize, usize, usize)]) -> Selection {
+    let dims: Vec<_> = dims
+        .iter()
+        .map(|&(start, stride, count, block)| HyperslabDim {
+            start,
+            stride,
+            count,
+            block,
+        })
+        .collect();
+    Selection::Hyperslab(Hyperslab::new(&dims))
+}
+
+/// The image has the elements (x, y) of 4 by 2 pixels, and x varies fastest.
+#[test]
+fn a_part_of_an_image_is_read_and_written() {
+    let cursor = MemCursor::from_bytes(primary_image_and_bintable_bytes());
+    let mut file = FitsFile::open_mut(cursor).expect("scan");
+    let read = |file: &FitsFile<MemCursor>, path, selection: &Selection, length| {
+        let mut buf = vec![0; length];
+        let bytes = file.read_dataset_raw(path, selection, &mut buf);
+        assert_eq!(bytes.expect(path), length);
+        buf
+    };
+    let columns = slab(&[(1, 2, 2, 1), (0, 1, 2, 1)]);
+    assert_eq!(read(&file, "/PRIMARY", &columns, 4), [2, 4, 6, 8]);
+    assert_eq!(
+        read(&file, "/PRIMARY", &slab(&[(1, 1, 3, 1), (1, 1, 1, 1)]), 3),
+        [6, 7, 8]
+    );
+    let points = Selection::Points(PointSelection {
+        rank: 2,
+        coords: [3, 0, 0, 1].as_slice().into(),
+    });
+    assert_eq!(read(&file, "/PRIMARY", &points, 2), [4, 5]);
+    let outside = slab(&[(0, 1, 2, 1), (0, 1, 3, 1)]);
+    assert!(matches!(
+        file.read_dataset_raw("/PRIMARY", &outside, &mut [0; 6]),
+        Err(Error::SelectionOutOfBounds)
+    ));
+
+    file.write_dataset_raw("/PRIMARY", &columns, &[20, 40, 60, 80])
+        .expect("write");
+    assert_eq!(
+        read(&file, "/PRIMARY", &Selection::All, 8),
+        [1, 20, 3, 40, 5, 60, 7, 80]
+    );
+
+    // An element of a table is a row.
+    let rows = slab(&[(0, 2, 2, 1)]);
+    let expected = [10, 11, 20, 21, 50, 51, 60, 61];
+    assert_eq!(read(&file, "/HDU/1", &rows, 8), expected);
+    file.write_dataset_raw("/HDU/1", &rows, &[0; 8])
+        .expect("write");
+    assert_eq!(
+        read(&file, "/HDU/1", &Selection::All, 12),
+        [0, 0, 0, 0, 30, 31, 40, 41, 0, 0, 0, 0]
+    );
+}
+
+#[test]
+fn a_part_of_random_groups_is_refused() {
+    let cursor = MemCursor::from_bytes(primary_random_groups_bytes());
+    let mut file = FitsFile::open_mut(cursor).expect("scan");
+    let part = slab(&[(0, 1, 0, 1), (0, 1, 1, 1), (0, 1, 1, 1)]);
+    let read = file.read_dataset_raw("/PRIMARY", &part, &mut [0; 28]);
+    assert!(matches!(read, Err(Error::UnsupportedFeature { .. })));
+    let write = file.write_dataset_raw("/PRIMARY", &part, &[0; 28]);
+    assert!(matches!(write, Err(Error::UnsupportedFeature { .. })));
+}
+
+#[test]
+fn the_hdus_are_the_children_of_the_root() {
+    let cursor = MemCursor::from_bytes(primary_image_and_bintable_bytes());
+    let file = FitsFile::open(cursor).expect("scan");
+    let mut paths = Vec::new();
+    file.for_each_child_at("/", &mut |name, kind| {
+        assert_eq!(kind, NodeType::Dataset);
+        paths.push(format!("/{name}"));
+        true
+    })
+    .expect("children");
+    assert_eq!(paths, ["/PRIMARY", "/HDU/1"]);
+    for path in &paths {
+        assert!(file.exists(path).expect(path));
+        assert_eq!(file.dataset_chunk_shape(path).expect(path), None);
+        assert_eq!(
+            file.dataset_compression(path).expect(path),
+            Compression::None
+        );
+    }
+    let below = file.for_each_child_at("/PRIMARY", &mut |_, _| true);
+    assert!(matches!(below, Err(Error::InvalidFormat { .. })));
 }

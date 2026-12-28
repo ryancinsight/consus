@@ -1,5 +1,5 @@
-use consus_core::{Error, FileWrite, Result, Selection};
-use consus_io::{Length, ReadAt, WriteAt};
+use consus_core::{Error, FileWrite, Result, Selection, Shape};
+use consus_io::{Length, ReadAt, StoredArray, WriteAt};
 
 use crate::datastructure::{FITS_LOGICAL_RECORD_LEN, FitsDataSpan};
 use crate::hdu::{FitsHdu, FitsHduPayload};
@@ -79,11 +79,7 @@ fn write_image_payload<IO: WriteAt>(
             io.write_at(span.offset(), &data[..logical_len])?;
             Ok(())
         }
-        Selection::None => Ok(()),
-        Selection::Hyperslab(_) | Selection::Points(_) => Err(Error::UnsupportedFeature {
-            #[cfg(feature = "alloc")]
-            feature: "FITS image partial write selection is not implemented".into(),
-        }),
+        _ => image.write_part(io, span, selection, data),
     }
 }
 
@@ -142,53 +138,16 @@ fn write_table_payload<IO: WriteAt>(
             Ok(())
         }
         Selection::None => Ok(()),
-        Selection::Points(_) => Err(Error::UnsupportedFeature {
+        _ if heap_size != 0 => Err(Error::UnsupportedFeature {
             #[cfg(feature = "alloc")]
-            feature: "FITS table point write selection is not implemented".into(),
+            feature: "FITS binary table heap partial write is not implemented".into(),
         }),
-        Selection::Hyperslab(hyperslab) => {
-            if heap_size != 0 {
-                return Err(Error::UnsupportedFeature {
-                    #[cfg(feature = "alloc")]
-                    feature: "FITS binary table heap partial write is not implemented".into(),
-                });
-            }
-
-            if hyperslab.rank() != 1 {
-                return Err(Error::UnsupportedFeature {
-                    #[cfg(feature = "alloc")]
-                    feature: "FITS table hyperslab rank must be 1".into(),
-                });
-            }
-
-            let dim = hyperslab.dims[0];
-            if dim.stride != 1 || dim.block != 1 {
-                return Err(Error::UnsupportedFeature {
-                    #[cfg(feature = "alloc")]
-                    feature: "FITS table hyperslab must be contiguous rows".into(),
-                });
-            }
-
-            if dim.start > rows || dim.count > rows.saturating_sub(dim.start) {
-                return Err(Error::SelectionOutOfBounds);
-            }
-
-            let byte_offset = dim.start.checked_mul(row_len).ok_or(Error::Overflow)?;
-            let byte_len = dim.count.checked_mul(row_len).ok_or(Error::Overflow)?;
-            if data.len() < byte_len {
-                return Err(Error::BufferTooSmall {
-                    required: byte_len,
-                    provided: data.len(),
-                });
-            }
-
-            let absolute_offset = span
-                .offset()
-                .checked_add(u64::try_from(byte_offset).map_err(|_| Error::Overflow)?)
-                .ok_or(Error::Overflow)?;
-            io.write_at(absolute_offset, &data[..byte_len])?;
-            Ok(())
+        _ => StoredArray {
+            position: span.offset(),
+            element_size: row_len,
+            shape: &Shape::fixed(&[rows]),
         }
+        .write(io, selection, data),
     }
 }
 
