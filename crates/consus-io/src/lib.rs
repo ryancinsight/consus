@@ -41,6 +41,8 @@
 extern crate alloc;
 
 pub mod io;
+#[cfg(all(feature = "staged", any(unix, windows)))]
+pub mod staged;
 
 // ── Convenience re-exports at crate root ───────────────────────────
 
