@@ -2,9 +2,12 @@
 //!
 //! ### Key Encoding
 //!
-//! - **v2**: dot-separated indices (e.g., `0.0.0`)
-//! - **v3 default**: slash-separated with `c/` prefix (e.g., `c/0/0/0`)
-//! - **v3 v2-compat**: dot-separated (e.g., `0.0.0`)
+//! - **v2**, and the v3 encoding `"v2"`: indices with a dot (`0.0.0`) or a slash
+//!   (`0/0/0`) between them
+//! - v3 encoding `"default"`: the same after a `c` (`c/0/0/0` or `c.0.0.0`)
+//!
+//! [`chunk_key`] has the usual one of each. The functions that read and write arrays take
+//! the encoding from the metadata.
 
 #[cfg(feature = "alloc")]
 use alloc::string::String;

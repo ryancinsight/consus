@@ -359,3 +359,69 @@ fn a_malformed_list_of_codecs_is_no_sharding() {
         }
     }
 }
+
+#[test]
+fn an_encoding_without_a_separator_has_its_own() {
+    for (encoding, key) in [
+        (json!("default"), "a/c/1"),
+        (json!("v2"), "a/1"),
+        (json!({"name": "default"}), "a/c/1"),
+        (json!({"name": "default", "configuration": {}}), "a/c/1"),
+        (
+            json!({"name": "default", "configuration": {"separator": "."}}),
+            "a/c.1",
+        ),
+        (json!({"name": "v2", "configuration": {}}), "a/1"),
+    ] {
+        let document = json!({
+            "node_type": "array",
+            "zarr_format": 3,
+            "shape": [4],
+            "data_type": "uint8",
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2]}},
+            "chunk_key_encoding": encoding,
+            "codecs": [{"name": "bytes"}],
+            "fill_value": 0,
+        });
+        let meta = parse(&document.to_string());
+        let separator = meta.chunk_key_encoding.separator;
+        let mut store = InMemoryStore::new();
+        write_array(&mut store, "a", &meta, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(store.get(key).unwrap(), [3, 4], "{encoding}");
+        assert_eq!(
+            separator,
+            if meta.chunk_key_encoding.name == "v2" || key == "a/c.1" {
+                '.'
+            } else {
+                '/'
+            }
+        );
+    }
+}
+
+#[test]
+fn an_unknown_encoding_or_separator_is_an_error() {
+    let document = |encoding: Value| {
+        json!({
+            "node_type": "array",
+            "zarr_format": 3,
+            "shape": [4],
+            "data_type": "uint8",
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2]}},
+            "chunk_key_encoding": encoding,
+            "codecs": [{"name": "bytes"}],
+            "fill_value": 0,
+        })
+        .to_string()
+    };
+    assert!(ZarrJson::parse(&document(json!("default"))).is_ok());
+    for encoding in [
+        json!("foo"),
+        json!({"name": "V2"}),
+        json!({"name": "default", "configuration": {"separator": "-"}}),
+        json!({"name": "v2", "configuration": {"separator": "//"}}),
+    ] {
+        let parsed = ZarrJson::parse(&document(encoding.clone()));
+        assert!(parsed.is_err(), "{encoding}");
+    }
+}

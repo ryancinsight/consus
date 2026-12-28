@@ -147,11 +147,11 @@ pub struct ChunkGridConfiguration {
 /// Chunk key encoding configuration for v3.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "ChunkKeyEncodingJson")]
 pub struct ChunkKeyEncodingV3 {
-    /// Encoding name: `"default"` (slash-separated) or `"v2"` (dot-separated).
+    /// Encoding name: `"default"` (`c/0/1`) or `"v2"` (`0.1`).
     pub name: String,
-    /// Separator and other configuration.
-    #[serde(default)]
+    /// The separator. A document without one has that of the encoding.
     pub configuration: Option<ChunkKeyEncodingConfiguration>,
 }
 
@@ -159,13 +159,65 @@ pub struct ChunkKeyEncodingV3 {
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkKeyEncodingConfiguration {
-    /// Separator character: `"/"` for default, `"."` for v2-compat.
-    #[serde(default = "default_separator")]
+    /// Separator character: `"/"` or `"."`.
+    #[serde(default = "slash")]
     pub separator: char,
 }
 
-fn default_separator() -> char {
+fn slash() -> char {
     '/'
+}
+
+/// The separator of an encoding that states none.
+fn default_separator(encoding: &str) -> char {
+    if encoding == "v2" { '.' } else { '/' }
+}
+
+/// A chunk key encoding as a document has it: an object, or its name alone.
+#[cfg(feature = "alloc")]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ChunkKeyEncodingJson {
+    Name(String),
+    Object {
+        name: String,
+        #[serde(default)]
+        configuration: Option<StatedSeparator>,
+    },
+}
+
+#[cfg(feature = "alloc")]
+#[derive(Deserialize)]
+struct StatedSeparator {
+    separator: Option<char>,
+}
+
+#[cfg(feature = "alloc")]
+impl TryFrom<ChunkKeyEncodingJson> for ChunkKeyEncodingV3 {
+    type Error = String;
+
+    /// Another encoding or separator is an error. Its chunks would not be found, and the
+    /// array would read as fill values.
+    fn try_from(json: ChunkKeyEncodingJson) -> Result<Self, String> {
+        let (name, separator) = match json {
+            ChunkKeyEncodingJson::Name(name) => (name, None),
+            ChunkKeyEncodingJson::Object {
+                name,
+                configuration,
+            } => (name, configuration.and_then(|stated| stated.separator)),
+        };
+        if !matches!(name.as_str(), "default" | "v2") {
+            return Err(alloc::format!("unknown chunk key encoding {name:?}"));
+        }
+        let separator = separator.unwrap_or_else(|| default_separator(&name));
+        if !matches!(separator, '/' | '.') {
+            return Err(alloc::format!("unknown chunk key separator {separator:?}"));
+        }
+        Ok(Self {
+            name,
+            configuration: Some(ChunkKeyEncodingConfiguration { separator }),
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -311,11 +363,10 @@ impl ZarrJson {
                     .map(|c| c.chunk_shape.clone())
                     .unwrap_or_else(|| shape.clone());
 
-                let separator = chunk_key_encoding
-                    .configuration
-                    .as_ref()
-                    .map(|c| c.separator)
-                    .unwrap_or('/');
+                let separator = chunk_key_encoding.configuration.as_ref().map_or_else(
+                    || default_separator(&chunk_key_encoding.name),
+                    |configuration| configuration.separator,
+                );
 
                 Some(ArrayMetadata {
                     version: ZarrVersion::V3,

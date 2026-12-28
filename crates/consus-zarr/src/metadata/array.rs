@@ -105,9 +105,8 @@ impl ArrayMetadata {
 pub struct ChunkKeyEncoding {
     /// Encoding name: `"default"` or `"v2"`.
     pub name: String,
-    /// Separator for the default encoding.
-    /// v2 default: `"/"` (produces keys like `"c/0/0/0"`).
-    /// v2 compat: `"."` (produces keys like `"0.0.0"`).
+    /// What is between the parts of a key, `/` or `.`: `c/0/1` or `c.0.1` with the
+    /// encoding `"default"`, and `0/1` or `0.1` with `"v2"`, which v2 arrays have.
     pub separator: char,
 }
 
