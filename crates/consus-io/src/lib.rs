@@ -24,6 +24,7 @@
 //! │   │   ├── stream   # Cursor-based sequential reader (StreamReader)
 //! │   │   ├── file     # std::fs::File positioned I/O implementation
 //! │   │   └── mmap     # Read-only memory-mapped file reader (MmapReader)
+//! │   └── selection    # Selections of an array in row-major order (StoredArray)
 //! ```
 //!
 //! ### Trait Hierarchy
@@ -45,6 +46,9 @@ pub mod io;
 
 // Sync traits
 pub use io::traits::{Length, RandomAccess, ReadAt, SeekFrom, Seekable, Truncate, WriteAt};
+
+#[cfg(feature = "alloc")]
+pub use io::selection::StoredArray;
 
 // Sync implementations
 #[cfg(all(feature = "std", feature = "alloc"))]
