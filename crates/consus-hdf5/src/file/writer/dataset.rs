@@ -4,9 +4,11 @@
 use super::{
     DatasetCreationProps, WriteState, check_message_sizes, dataset_filter_ids, encode_attribute_in,
     encode_compact, encode_contiguous, encode_dataset_layout, encode_dataspace_in, encode_datatype,
-    encode_filter_pipeline, encode_layout, virtual_layout, write_chunked_data,
-    write_object_header_v2,
+    encode_filter_pipeline, encode_layout, encode_messages, virtual_layout, write_chunked_data,
+    write_encoded_header, write_object_header_v2,
 };
+#[cfg(feature = "alloc")]
+use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
 use crate::constants::UNDEFINED_ADDRESS;
 #[cfg(feature = "alloc")]
@@ -111,6 +113,23 @@ pub(crate) fn write_dataset<W: WriteAt>(
     props: &DatasetCreationProps,
     attributes: &[(&str, &Datatype, &Shape, &[u8])],
 ) -> Result<u64> {
+    let (messages, layout) =
+        write_dataset_data(sink, state, datatype, shape, raw_data, props, attributes)?;
+    finish_dataset(sink, state, messages, layout)
+}
+
+/// Write the data of a dataset. Returns the messages of its object header and the
+/// layout message, which [`finish_dataset`] takes.
+#[cfg(feature = "alloc")]
+pub(super) fn write_dataset_data<W: WriteAt>(
+    sink: &mut super::builder::BuilderSink<W>,
+    state: &mut WriteState,
+    datatype: &Datatype,
+    shape: &Shape,
+    raw_data: &[u8],
+    props: &DatasetCreationProps,
+    attributes: &[(&str, &Datatype, &Shape, &[u8])],
+) -> Result<(Messages, Vec<u8>)> {
     let (messages, filter_ids) = prepare_dataset(state, datatype, shape, props, attributes)?;
     let ctx = state.ctx;
     let element_size = datatype.element_size();
@@ -141,11 +160,11 @@ pub(crate) fn write_dataset<W: WriteAt>(
         }
         DatasetLayout::Virtual => return Err(virtual_layout()),
     };
-    finish_dataset(sink, state, messages, layout_bytes)
+    Ok((messages, layout_bytes))
 }
 
 #[cfg(feature = "alloc")]
-type Messages = Vec<(u16, Vec<u8>)>;
+pub(super) type Messages = Vec<(u16, Vec<u8>)>;
 
 #[cfg(feature = "alloc")]
 pub(super) fn prepare_dataset(
@@ -227,16 +246,23 @@ pub(super) fn encode_fill_value(
 pub(super) fn finish_dataset(
     sink: &mut impl WriteAt,
     state: &mut WriteState,
-    mut messages: Messages,
+    messages: Messages,
     layout_bytes: Vec<u8>,
 ) -> Result<u64> {
-    messages.insert(2, (message_types::DATA_LAYOUT, layout_bytes));
+    let messages = encode_dataset(messages, layout_bytes, &state.ctx)?;
+    write_encoded_header(sink, state, &messages)
+}
 
-    let messages: Vec<(u16, &[u8])> = messages
-        .iter()
-        .map(|(kind, data)| (*kind, data.as_slice()))
-        .collect();
-    write_object_header_v2(sink, state, &messages)
+/// The messages of an object header of a dataset, encoded with its layout.
+#[cfg(feature = "alloc")]
+pub(super) fn encode_dataset(
+    mut messages: Messages,
+    layout_bytes: Vec<u8>,
+    ctx: &ParseContext,
+) -> Result<Vec<u8>> {
+    messages.insert(2, (message_types::DATA_LAYOUT, layout_bytes));
+    let messages = messages.iter().map(|(kind, data)| (*kind, data.as_slice()));
+    encode_messages(messages, ctx)
 }
 
 /// Check that `raw_data` has the elements of `shape`. libhdf5 does not open a

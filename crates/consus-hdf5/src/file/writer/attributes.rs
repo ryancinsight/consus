@@ -67,10 +67,65 @@ pub fn write_object_header_v2<W: WriteAt>(
     state: &mut WriteState,
     messages: &[(u16, &[u8])],
 ) -> Result<u64> {
-    check_message_sizes(messages.iter().copied())?;
-    let chunk_data_size: usize = messages.iter().map(|(_, d)| 4 + d.len()).sum();
-    // Minimum 4 bytes: a NIL message header (type:1 + size:2 + flags:1).
-    let effective_size = chunk_data_size.max(4);
+    let messages = encode_messages(messages.iter().copied(), &state.ctx)?;
+    write_encoded_header(sink, state, &messages)
+}
+
+/// Encode header messages one after another, each with its type and size.
+///
+/// An attribute info message goes before the first attribute, unless there is one.
+/// libhdf5 finds the attributes of a version 2 header without it, but counts none.
+///
+/// ## Errors
+///
+/// [`Error::CapacityExceeded`] for a message over 65,535 bytes.
+#[cfg(feature = "alloc")]
+pub(super) fn encode_messages<'a>(
+    messages: impl Iterator<Item = (u16, &'a [u8])> + Clone,
+    ctx: &ParseContext,
+) -> Result<Vec<u8>> {
+    check_message_sizes(messages.clone())?;
+    let info = encode_attribute_info(ctx);
+    let mut first_attribute = if messages
+        .clone()
+        .any(|(kind, _)| kind == message_types::ATTRIBUTE_INFO)
+    {
+        None
+    } else {
+        messages
+            .clone()
+            .position(|(kind, _)| kind == message_types::ATTRIBUTE)
+    };
+    let size: usize = messages.clone().map(|(_, data)| 4 + data.len()).sum();
+    let mut encoded = vec![0; size + first_attribute.map_or(0, |_| 4 + info.len())];
+    let mut pos = 0;
+    for (index, (kind, data)) in messages.enumerate() {
+        if first_attribute.take_if(|first| *first == index).is_some() {
+            pos += write_v2_message(&mut encoded, pos, message_types::ATTRIBUTE_INFO, 0, &info);
+        }
+        pos += write_v2_message(&mut encoded, pos, kind, 0, data);
+    }
+    Ok(encoded)
+}
+
+/// An attribute info message for attributes that are all in the header: version 0, no
+/// flags, and no address of a fractal heap or a name index.
+#[cfg(feature = "alloc")]
+fn encode_attribute_info(ctx: &ParseContext) -> Vec<u8> {
+    let mut message = vec![0xFF; 2 + 2 * ctx.offset_bytes()];
+    message[..2].fill(0);
+    message
+}
+
+/// Write a v2 object header with messages that [`encode_messages`] encoded.
+#[cfg(feature = "alloc")]
+pub(super) fn write_encoded_header<W: WriteAt>(
+    sink: &mut W,
+    state: &mut WriteState,
+    messages: &[u8],
+) -> Result<u64> {
+    // Without a message, a NIL message of zeros (type 0, size 0, flags 0) fills space.
+    let effective_size = messages.len().max(4);
     let (csf_width, csf_flags) = chunk_size_encoding(effective_size);
     let total = 4 + 1 + 1 + csf_width + effective_size + 4;
 
@@ -83,15 +138,8 @@ pub fn write_object_header_v2<W: WriteAt>(
     let mut pos = 6;
     write_chunk_size(&mut buf[pos..], csf_width, effective_size);
     pos += csf_width;
-
-    if messages.is_empty() {
-        // Write one NIL message (type=0, size=0, flags=0) to fill space.
-        pos += write_v2_message(&mut buf, pos, 0x0000, 0, &[]);
-    } else {
-        for (msg_type, data) in messages {
-            pos += write_v2_message(&mut buf, pos, *msg_type, 0, data);
-        }
-    }
+    buf[pos..pos + messages.len()].copy_from_slice(messages);
+    pos += effective_size;
 
     // Jenkins lookup3 checksum per HDF5 spec §IV.A.1.2 (Object Header v2)
     let checksum = consus_compression::Lookup3::compute(&buf[..pos]);

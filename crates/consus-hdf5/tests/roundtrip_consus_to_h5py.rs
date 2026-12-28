@@ -1032,6 +1032,20 @@ fn consus_tree_readable_by_h5py() {
         &many,
     )
     .unwrap();
+    let scalar = Shape::scalar();
+    for (path, name, value) in [
+        ("/", "level", 1_i32),
+        ("a/b", "level", 2),
+        ("values", "größe", 3),
+    ] {
+        tree.set_attribute(path, name, &i32::DATATYPE, &scalar, &value.to_le_bytes())
+            .unwrap();
+    }
+    for (name, tag) in [("blob", None), ("tagged", Some("8 bytes.".into()))] {
+        let opaque = Datatype::Opaque { size: 2, tag };
+        tree.set_attribute("sparse", name, &opaque, &scalar, &[0, 1])
+            .unwrap();
+    }
     tree.commit().unwrap();
     verify_with_h5py(tree.sink().as_bytes().to_vec(), "tree");
 }

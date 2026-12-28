@@ -3,12 +3,18 @@
 use super::{
     DatasetCreationProps, FileCreationProps, WriteState,
     builder::BuilderSink,
-    dataset::{encode_fill_value, finish_dataset, prepare_dataset},
-    encode_contiguous, encode_dataset_layout, encode_group_info, encode_hard_link,
-    encode_link_info, state, write_contiguous_data, write_dataset, write_object_header_v2,
+    check_message_sizes,
+    dataset::{
+        Messages, check_data_length, encode_dataset, encode_fill_value, payload_len,
+        prepare_dataset, write_dataset_data,
+    },
+    encode_attribute_in, encode_contiguous, encode_dataset_layout, encode_group_info,
+    encode_hard_link, encode_link_info, encode_messages, state, write_contiguous_data,
+    write_encoded_header,
 };
 use crate::{
-    constants::UNDEFINED_ADDRESS, object_header::message_types, property_list::DatasetLayout,
+    attribute::Hdf5Attribute, constants::UNDEFINED_ADDRESS, object_header::message_types,
+    property_list::DatasetLayout,
 };
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use consus_core::{Datatype, Error, NodeType, Result, Shape};
@@ -16,14 +22,14 @@ use consus_io::WriteAt;
 
 /// Writes groups and datasets by path to a positioned sink.
 ///
-/// The data of a dataset goes to the sink at once, so only the names and addresses are
-/// in memory. [`Self::commit`] writes the groups, and then the superblock that leads to
-/// them, so the sink always has the complete file of the last commit. More objects can
-/// follow. The groups that change are written again then, and their space from before
-/// stays unused, as that of a dataset that is replaced.
+/// The data of a dataset goes to the sink at once, so only the names, attributes and
+/// object headers are in memory. [`Self::commit`] writes the attributes and groups, and
+/// then the superblock that leads to them, so the sink always has the complete file of
+/// the last commit. More objects can follow. The groups and object headers that change
+/// are written again then, and their space from before stays unused, as that of a dataset
+/// that is replaced.
 ///
-/// [`Hdf5FileBuilder`](super::Hdf5FileBuilder) writes a file in one pass, and has
-/// attributes.
+/// [`Hdf5FileBuilder`](super::Hdf5FileBuilder) writes a file in one pass.
 pub struct Hdf5TreeWriter<W> {
     sink: BuilderSink<W>,
     state: WriteState,
@@ -33,15 +39,28 @@ pub struct Hdf5TreeWriter<W> {
 #[derive(Default)]
 struct Group {
     children: BTreeMap<String, Node>,
+    attributes: Attributes,
     /// The address of the object header, unless the group changed since.
     written: Option<u64>,
 }
 
 enum Node {
     Group(Group),
-    /// The address of the object header.
-    Dataset(u64),
+    Dataset(Dataset),
 }
+
+struct Dataset {
+    /// The address of the object header.
+    address: u64,
+    /// The messages of the header, encoded, without the attributes.
+    messages: Vec<u8>,
+    attributes: Attributes,
+    /// Whether `attributes` changed since the header was written.
+    changed: bool,
+}
+
+/// Attribute messages by name.
+type Attributes = BTreeMap<String, Vec<u8>>;
 
 /// Most bytes of a name, so that a link message has room for it.
 const LONGEST_NAME: usize = 65_000;
@@ -119,10 +138,11 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
 
     /// The object header address of the dataset at `path`, or `None` if there is none.
     ///
-    /// The header and the data are in the sink before the next commit.
+    /// The header and the data are in the sink before the next commit. The attributes
+    /// that were set since are not, and the commit that writes them gives another address.
     pub fn dataset_address(&self, path: &str) -> Option<u64> {
         match self.node(path)? {
-            Node::Dataset(address) => Some(*address),
+            Node::Dataset(dataset) => Some(dataset.address),
             Node::Group(_) => None,
         }
     }
@@ -176,7 +196,7 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
     }
 
     /// Put another dataset in the place of the one at `path`, as [`Self::add_dataset`]
-    /// adds it.
+    /// adds it. It keeps the attributes.
     ///
     /// # Errors
     ///
@@ -212,26 +232,118 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
             .ok_or_else(|| Error::NotFound { path: path.into() })?;
         self.check_groups(groups.iter().copied())?;
         let before = self.state.eof;
-        let address = self
+        let (address, messages) = self
             .write_object(datatype, shape, data, props)
-            .and_then(|address| self.state.check_end(self.state.eof).map(|()| address))
+            .and_then(|object| self.state.check_end(self.state.eof).map(|()| object))
             // The next object takes the space of one that was not written.
             .inspect_err(|_| self.state.eof = before)?;
         let group = self.group_for(groups.into_iter());
-        group.children.insert(name.into(), Node::Dataset(address));
+        let attributes = match group.children.remove(name) {
+            Some(Node::Dataset(replaced)) => replaced.attributes,
+            _ => Attributes::new(),
+        };
+        let dataset = Dataset {
+            address,
+            messages,
+            changed: !attributes.is_empty(),
+            attributes,
+        };
+        group.children.insert(name.into(), Node::Dataset(dataset));
         Ok(address)
     }
 
-    /// Write the data and the object header of a dataset, and return its address.
+    /// Set the attribute `name` of the group or dataset at `path`, in place of one with
+    /// that name.
+    ///
+    /// `data` has the elements in row-major order and as `datatype` encodes them.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::NotFound`] if there is no object at `path`.
+    /// - [`Error::UnsupportedFeature`] for an empty name, a name with a null byte, and a
+    ///   datatype of variable length.
+    /// - [`Error::ShapeError`] if `data` does not have the elements of `shape`.
+    /// - [`Error::CapacityExceeded`] for an attribute that needs more than 65,535 bytes.
+    pub fn set_attribute(
+        &mut self,
+        path: &str,
+        name: &str,
+        datatype: &Datatype,
+        shape: &Shape,
+        data: &[u8],
+    ) -> Result<()> {
+        if self.node_type(path).is_none() {
+            return Err(Error::NotFound { path: path.into() });
+        }
+        if name.is_empty() || name.contains('\0') {
+            return Err(Error::UnsupportedFeature {
+                feature: "HDF5 attribute with an empty name or one with a null byte".into(),
+            });
+        }
+        let element_size = datatype
+            .element_size()
+            .ok_or_else(|| Error::UnsupportedFeature {
+                feature: "attribute of elements of variable length".into(),
+            })?;
+        check_data_length(shape, element_size, data)?;
+        let message = encode_attribute_in(name, datatype, shape, data, &self.state.ctx)?;
+        check_message_sizes([(message_types::ATTRIBUTE, message.as_slice())])?;
+
+        let mut group = &mut self.root;
+        group.written = None;
+        let mut names = components(path);
+        let attributes = loop {
+            let Some(name) = names.next() else {
+                break &mut group.attributes;
+            };
+            match group.children.get_mut(name) {
+                Some(Node::Group(child)) => {
+                    child.written = None;
+                    group = child;
+                }
+                Some(Node::Dataset(dataset)) => {
+                    dataset.changed = true;
+                    break &mut dataset.attributes;
+                }
+                None => unreachable!("invariant: node_type found the object"),
+            }
+        };
+        attributes.insert(name.into(), message);
+        Ok(())
+    }
+
+    /// The attributes of the group or dataset at `path`, by name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] if there is no object at `path`.
+    pub fn attributes(&self, path: &str) -> Result<Vec<Hdf5Attribute>> {
+        let attributes = if components(path).next().is_none() {
+            &self.root.attributes
+        } else {
+            match self.node(path) {
+                Some(Node::Group(group)) => &group.attributes,
+                Some(Node::Dataset(dataset)) => &dataset.attributes,
+                None => return Err(Error::NotFound { path: path.into() }),
+            }
+        };
+        attributes
+            .values()
+            .map(|message| Hdf5Attribute::parse(message, &self.state.ctx))
+            .collect()
+    }
+
+    /// Write the data and the object header of a dataset. Returns the address of the
+    /// header, and its messages.
     fn write_object(
         &mut self,
         datatype: &Datatype,
         shape: &Shape,
         data: Option<&[u8]>,
         props: &DatasetCreationProps,
-    ) -> Result<u64> {
-        match data {
-            Some(data) => write_dataset(
+    ) -> Result<(u64, Vec<u8>)> {
+        let (messages, layout) = match data {
+            Some(data) => write_dataset_data(
                 &mut self.sink,
                 &mut self.state,
                 datatype,
@@ -239,17 +351,20 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
                 data,
                 props,
                 &[],
-            ),
-            None => self.write_without_storage(datatype, shape, props),
-        }
+            )?,
+            None => self.describe_without_storage(datatype, shape, props)?,
+        };
+        let messages = encode_dataset(messages, layout, &self.state.ctx)?;
+        let address = write_encoded_header(&mut self.sink, &mut self.state, &messages)?;
+        Ok((address, messages))
     }
 
-    fn write_without_storage(
-        &mut self,
+    fn describe_without_storage(
+        &self,
         datatype: &Datatype,
         shape: &Shape,
         props: &DatasetCreationProps,
-    ) -> Result<u64> {
+    ) -> Result<(Messages, Vec<u8>)> {
         let (mut messages, _) = prepare_dataset(&self.state, datatype, shape, props, &[])?;
         let element_size = datatype
             .element_size()
@@ -260,7 +375,7 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
             let message = encode_fill_value(props, Some(element_size))?;
             messages.push((message_types::FILL_VALUE, message));
         }
-        let bytes = super::dataset::payload_len(shape, element_size)?;
+        let bytes = payload_len(shape, element_size)?;
         let ctx = &self.state.ctx;
         let layout = match props.layout {
             DatasetLayout::Contiguous => encode_contiguous(UNDEFINED_ADDRESS, bytes as u64, ctx),
@@ -273,7 +388,7 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
                 });
             }
         };
-        finish_dataset(&mut self.sink, &mut self.state, messages, layout)
+        Ok((messages, layout))
     }
 
     /// Write the groups that changed, and make them the file.
@@ -351,7 +466,10 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
     }
 }
 
-/// Write the groups below `group` that changed, and then `group`.
+/// Write what changed below `group`, and then `group`.
+///
+/// This calls itself for each level, so its work is in other functions, which keep their
+/// variables off the stack of the levels above.
 fn write_group<W: WriteAt>(
     sink: &mut BuilderSink<W>,
     state: &mut WriteState,
@@ -360,6 +478,41 @@ fn write_group<W: WriteAt>(
     if let Some(address) = group.written {
         return Ok(address);
     }
+    for node in group.children.values_mut() {
+        match node {
+            Node::Group(child) => {
+                write_group(sink, state, child)?;
+            }
+            Node::Dataset(dataset) => write_attributes(sink, state, dataset)?,
+        }
+    }
+    write_group_header(sink, state, group)
+}
+
+/// Write the object header of a dataset again if its attributes changed.
+#[inline(never)]
+fn write_attributes<W: WriteAt>(
+    sink: &mut BuilderSink<W>,
+    state: &mut WriteState,
+    dataset: &mut Dataset,
+) -> Result<()> {
+    if dataset.changed {
+        let mut messages = dataset.messages.clone();
+        let attributes = attribute_messages(&dataset.attributes);
+        messages.extend(encode_messages(attributes, &state.ctx)?);
+        dataset.address = write_encoded_header(sink, state, &messages)?;
+        dataset.changed = false;
+    }
+    Ok(())
+}
+
+/// Write the object header of a group whose children are written.
+#[inline(never)]
+fn write_group_header<W: WriteAt>(
+    sink: &mut BuilderSink<W>,
+    state: &mut WriteState,
+    group: &mut Group,
+) -> Result<u64> {
     let mut messages = vec![
         (
             message_types::LINK_INFO,
@@ -367,21 +520,30 @@ fn write_group<W: WriteAt>(
         ),
         (message_types::GROUP_INFO, encode_group_info()),
     ];
-    for (name, node) in &mut group.children {
+    for (name, node) in &group.children {
         let address = match node {
-            Node::Group(child) => write_group(sink, state, child)?,
-            Node::Dataset(address) => *address,
+            Node::Group(child) => child
+                .written
+                .unwrap_or_else(|| unreachable!("invariant: the children are written first")),
+            Node::Dataset(dataset) => dataset.address,
         };
         let link = encode_hard_link(name, address, &state.ctx)?;
         messages.push((message_types::LINK, link));
     }
-    let messages: Vec<_> = messages
+    let messages = messages
         .iter()
         .map(|(kind, data)| (*kind, data.as_slice()))
-        .collect();
-    let address = write_object_header_v2(sink, state, &messages)?;
+        .chain(attribute_messages(&group.attributes));
+    let messages = encode_messages(messages, &state.ctx)?;
+    let address = write_encoded_header(sink, state, &messages)?;
     group.written = Some(address);
     Ok(address)
+}
+
+fn attribute_messages(attributes: &Attributes) -> impl Iterator<Item = (u16, &[u8])> + Clone {
+    attributes
+        .values()
+        .map(|message| (message_types::ATTRIBUTE, message.as_slice()))
 }
 
 impl Node {
