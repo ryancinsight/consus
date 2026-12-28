@@ -37,3 +37,44 @@ documented at the call site and in the module docs.
 - Documentation: <https://docs.rs/consus-io>
 
 Licensed under MIT OR Apache-2.0.
+
+## Staged publication on Unix and Windows
+
+Enable the optional `staged` feature. In an existing, trusted directory,
+pass a `staged::StagedWrite` by value to a positioned encoder. Finish the
+encoder, verify its returned sink through `view()`, then consume it with
+`commit()`. Propagate every encoder error. Drop removes the sibling on
+ordinary abandonment, subject to filesystem permissions. After abrupt
+termination a private `.consus-*` file may remain. It can contain sensitive
+data. Restrict directory access and remove orphans only after excluding
+active writers. No automatic replay or age-based deletion occurs.
+
+* `Mode::Create` uses no-clobber publication. A hard-link fallback may leave
+  the sibling linked to the complete output. `Mode::Replace` installs a new
+  regular file. It can create an absent destination and refuses a conflicting
+  late create. Readers with existing handles retain the previous generation.
+  Windows replacement requires a filesystem that supports POSIX rename
+  semantics for open files and handles that allow delete sharing. If the
+  rename fails, the old target stays in place and the operation returns an error.
+  Replacement does not inherit inode metadata, hard links, extended
+  attributes or custom ACLs. Use a protected directory, especially on Windows.
+* Open `Source` before decoding and read through its pinned `view()`.
+  Use `source.amend()` for the same path, or attach a source via `guard`
+  when publishing elsewhere. Open and commit each hash the source in
+  64 KiB blocks. The guard checks identity, size, modification time and
+  SHA-256. Concurrent publishers try to lock the old regular file and
+  recheck path identity while holding the lock through publication. Treat
+  contention as a refusal and reopen before editing again.
+* These guarantees require stable local directories, reliable file identity,
+  file locking and atomic same-directory publication. Exclude uncoordinated
+  writers. No portable filesystem compare-and-swap excludes external changes
+  between the final check and rename or transient changes restored before
+  recheck. A pinned handle is not isolation against in-place mutation.
+  This contract excludes hostile directory changes and network filesystems.
+* For process interruption protection alone, `commit_visible()` flushes,
+  checks guards and publishes without requesting either sync. This preserves
+  the return-time contract of streaming exporters.
+* Standard `commit()` publication follows flush and file sync. Unix also requests parent sync.
+  A successful commit returns `Published`, including a distinct outcome for
+  parent sync failure after visibility. Windows reports `FileOnly`.
+  Neither return value certifies storage hardware against power loss.
