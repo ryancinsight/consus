@@ -311,6 +311,10 @@ fn a_part_of_random_groups_is_refused() {
     assert!(matches!(read, Err(Error::UnsupportedFeature { .. })));
     let write = file.write_dataset_raw("/PRIMARY", &part, &[0; 28]);
     assert!(matches!(write, Err(Error::UnsupportedFeature { .. })));
+    let none = file.read_dataset_raw("/PRIMARY", &Selection::None, &mut []);
+    assert_eq!(none.expect("no elements"), 0);
+    file.write_dataset_raw("/PRIMARY", &Selection::None, &[])
+        .expect("no elements");
 }
 
 #[test]
