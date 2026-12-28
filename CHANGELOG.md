@@ -41,6 +41,11 @@
   `consus_core::Selection`, also points and blocks, and gives the elements in memory.
   `ArrayMetadata::datatype` is their datatype. `Store::list_dir` lists one directory, with
   a default for other stores.
+- [minor] `consus::File` opens, changes and creates Zarr hierarchies in a directory with the
+  feature `zarr`: `consus::backends::ZarrBackend`, which `default_backend_registry` has.
+  Groups, attributes, and any selection of a dataset can be read and written in v2 and v3.
+  New datasets are v3, with gzip or Zstandard, and the chunk shape of `zarr-python` if none
+  is given.
 
 ### Changed
 

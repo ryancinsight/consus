@@ -89,7 +89,7 @@ pub mod fits {
     }
 }
 
-#[cfg(all(feature = "std", any(feature = "hdf5", feature = "fits")))]
+#[cfg(all(feature = "std", any(feature = "hdf5", feature = "fits", feature = "zarr")))]
 pub mod backends;
 #[cfg(feature = "alloc")]
 pub mod builders;
@@ -129,7 +129,8 @@ pub use sync::{
 use alloc::sync::Arc;
 
 /// Returns a registry with the backends of this crate: `Hdf5Backend` with the
-/// feature `hdf5`, and `FitsBackend` with the feature `fits`.
+/// feature `hdf5`, `FitsBackend` with the feature `fits`, and `ZarrBackend` with the
+/// feature `zarr`.
 ///
 /// An application can [add](BackendRegistry::register) its own.
 #[cfg(all(feature = "alloc", feature = "std"))]
@@ -139,6 +140,8 @@ pub fn default_backend_registry() -> BackendRegistry {
     let registry = registry.register(backends::Hdf5Backend);
     #[cfg(feature = "fits")]
     let registry = registry.register(backends::FitsBackend);
+    #[cfg(feature = "zarr")]
+    let registry = registry.register(backends::ZarrBackend);
     registry
 }
 

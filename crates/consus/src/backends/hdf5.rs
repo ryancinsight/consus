@@ -1,6 +1,6 @@
 //! HDF5 files.
 
-use super::{create_file, has_extension};
+use super::{ChunkGuess, create_file, has_extension};
 use crate::highlevel::{
     BackendFactory, DatasetCreateSpec, FileOptions, UnifiedBackend, ZeroCopyBytes,
 };
@@ -489,7 +489,7 @@ fn creation_props(spec: &DatasetCreateSpec) -> Result<DatasetCreationProps> {
                     .ok_or_else(|| Error::UnsupportedFeature {
                         feature: "chunks of elements of variable length".into(),
                     })?;
-            guess_chunk(&spec.shape, element_size)
+            ChunkGuess::HDF5.shape(&spec.shape, element_size)
         }
         None => return Ok(DatasetCreationProps::default()),
     };
@@ -513,60 +513,4 @@ fn creation_props(spec: &DatasetCreateSpec) -> Result<DatasetCreationProps> {
         compression: spec.compression.clone(),
         ..DatasetCreationProps::default()
     })
-}
-
-/// The chunk shape that h5py takes if a caller gives none (`guess_chunk` in
-/// `h5py/_hl/filters.py`): from 8 KiB for a small dataset to 1 MiB for a large one.
-///
-/// The extents are halved in turn until a chunk is near that size.
-fn guess_chunk(shape: &Shape, element_size: usize) -> Vec<usize> {
-    const BASE: f64 = 16.0 * 1024.0;
-    const LEAST: f64 = 8.0 * 1024.0;
-    const MOST: f64 = 1024.0 * 1024.0;
-
-    // An unlimited dimension without elements is taken for one of 1024.
-    let mut dims: Vec<usize> = shape
-        .current_dims()
-        .iter()
-        .map(|&extent| if extent == 0 { 1024 } else { extent })
-        .collect();
-    let bytes = |dims: &[usize]| {
-        dims.iter()
-            .fold(element_size as f64, |bytes, &extent| bytes * extent as f64)
-    };
-    let target = (BASE * (bytes(&dims) / MOST).log10().exp2()).clamp(LEAST, MOST);
-    let rank = dims.len();
-    for axis in (0..rank).cycle() {
-        let size = bytes(&dims);
-        let near = size < target || (size - target).abs() / target < 0.5;
-        if (near && size < MOST) || dims.iter().all(|&extent| extent == 1) {
-            break;
-        }
-        dims[axis] = dims[axis].div_ceil(2);
-    }
-    dims
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use consus_core::Extent;
-
-    /// The values are those of `h5py._hl.filters.guess_chunk` in h5py 3.16.
-    #[test]
-    fn chunks_are_those_of_h5py() {
-        for (shape, element_size, expected) in [
-            (&[100][..], 8, &[100][..]),
-            (&[1_000_000], 8, &[3907]),
-            (&[1000, 1000], 8, &[63, 63]),
-            (&[100, 200, 300], 8, &[7, 25, 38]),
-            (&[], 8, &[]),
-            (&[1, 1, 1], 16, &[1, 1, 1]),
-        ] {
-            let chunk = guess_chunk(&Shape::fixed(shape), element_size);
-            assert_eq!(chunk, expected, "{shape:?}");
-        }
-        let growing = Shape::new(&[Extent::Unlimited { current: 0 }, Extent::Fixed(3)]);
-        assert_eq!(guess_chunk(&growing, 8), [512, 2]);
-    }
 }
