@@ -102,7 +102,7 @@ pub use header::{
     value::{ComplexValue, HeaderValue, IntegerValue, RealValue},
 };
 #[cfg(feature = "alloc")]
-pub use image::FitsImageDescriptor;
+pub use image::{FitsImageDescriptor, encode_image_header};
 #[cfg(feature = "alloc")]
 pub use table::{
     FitsAsciiTableDescriptor, FitsBinaryTableDescriptor, FitsColumnValue, FitsTableColumn,

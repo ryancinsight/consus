@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use crate::builders::dataset::DatasetBuilder;
 use crate::highlevel::dataset::Dataset;
 use crate::highlevel::group::Group;
-use crate::sync::Parallelism;
+use crate::sync::{Parallelism, selection_byte_len};
 use consus_core::{
     Compression, Datatype, Error, FileRead, FileWrite, NodeType, Result, Selection, Shape,
 };
@@ -185,6 +185,48 @@ pub trait UnifiedBackend: Send + Sync {
     fn write_dataset_raw(&self, _path: &str, _selection: &Selection, _data: &[u8]) -> Result<()> {
         Err(Error::ReadOnly)
     }
+
+    /// Create a dataset with all its data, which `spec.datatype` encodes.
+    ///
+    /// The default creates it and then writes the data. A backend overrides this if it
+    /// can do both at once.
+    fn create_dataset_with_data(&self, spec: &DatasetCreateSpec, data: &[u8]) -> Result<()> {
+        self.create_dataset(spec)?;
+        self.write_dataset_raw(&spec.path, &Selection::All, data)
+    }
+
+    /// Read the elements of `selection` into memory.
+    ///
+    /// The default tries [`Self::read_dataset_zero_copy`], and reads into a new buffer
+    /// if that is [`Error::UnsupportedFeature`]. A backend for files that it does not
+    /// trust overrides this, to check that the file has the data before it allocates.
+    fn read_dataset(&self, path: &str, selection: &Selection) -> Result<ZeroCopyBytes> {
+        match self.read_dataset_zero_copy(path, selection) {
+            Err(Error::UnsupportedFeature { .. }) => {}
+            other => return other,
+        }
+        let file = self.file_read();
+        let bytes = selection_byte_len(
+            &file.dataset_datatype(path)?,
+            &file.dataset_shape(path)?,
+            selection,
+        )?;
+        let mut buffer = zeroed(bytes)?;
+        file.read_dataset_raw(path, selection, &mut buffer)?;
+        Ok(ZeroCopyBytes::Owned(buffer))
+    }
+}
+
+/// A buffer of zeros, or an error where there is not as much memory.
+pub(crate) fn zeroed(bytes: usize) -> Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(bytes)
+        .map_err(|_| Error::CapacityExceeded {
+            message: format!("no memory for the {bytes} bytes of the selection"),
+        })?;
+    buffer.resize(bytes, 0);
+    Ok(buffer)
 }
 
 /// Backend factory.
@@ -237,6 +279,9 @@ impl BackendRegistry {
             }
         }
 
+        // A name that is not a file can still be one that a factory knows.
+        #[cfg(feature = "std")]
+        std::fs::metadata(path)?;
         Err(Error::UnsupportedFeature {
             feature: unsupported_backend_message("open", path),
         })
@@ -256,12 +301,28 @@ impl BackendRegistry {
 }
 
 impl File {
-    /// Open a file using the crate default registry.
+    /// Open a file for reading, with a backend of the
+    /// [default registry](crate::default_backend_registry).
+    ///
+    /// # Errors
+    ///
+    /// The error of the file system, or [`Error::UnsupportedFeature`] if no backend
+    /// knows the content.
     pub fn open(path: impl AsRef<str>) -> Result<Self> {
         Self::open_with_registry(path, &crate::default_backend_registry(), FileOptions::new())
     }
 
-    /// Create a file using the crate default registry.
+    /// Create a file, or replace an existing one, with a backend of the
+    /// [default registry](crate::default_backend_registry). The extension of the name
+    /// selects the format.
+    ///
+    /// The file is complete after [`Self::flush`], and after the last handle of it, its
+    /// groups and its datasets is dropped. Only `flush` returns an error.
+    ///
+    /// # Errors
+    ///
+    /// The error of the file system, or [`Error::UnsupportedFeature`] if no backend
+    /// knows the extension.
     pub fn create(path: impl AsRef<str>) -> Result<Self> {
         Self::create_with_registry(
             path,
@@ -397,18 +458,12 @@ impl File {
         spec: DatasetCreateSpec,
         data: &[u8],
     ) -> Result<Dataset> {
-        self.backend.create_dataset(&spec)?;
-        let dataset = Dataset::new(
+        self.backend.create_dataset_with_data(&spec, data)?;
+        Ok(Dataset::new(
             self.backend.clone_boxed(),
-            spec.path.clone(),
+            spec.path,
             self.parallelism.clone(),
-        );
-
-        // Write the data through the backend's interior-mutability path.
-        self.backend
-            .write_dataset_raw(&spec.path, &Selection::All, data)?;
-
-        Ok(dataset)
+        ))
     }
 
     /// Flush pending writes if the backend is writable.

@@ -4,6 +4,14 @@
 
 ### Added
 
+- [minor] `consus::File` opens and creates HDF5 and FITS files. `consus::backends` has
+  `Hdf5Backend` and `FitsBackend`, and `default_backend_registry` has those whose feature
+  is on. It was empty, so every `File::open` and `File::create` was `UnsupportedFeature`
+  ([#340](https://github.com/ryancinsight/consus/issues/340)).
+- [minor] `consus::Dataset::values` reads numbers, `Dataset::write_raw` writes to a
+  dataset that exists, and `Group::children` lists a group. `UnifiedBackend` has
+  `read_dataset` and `create_dataset_with_data`, with defaults for other backends.
+- [minor] `consus_fits::encode_image_header` is the header of a new image.
 - [minor] `consus-core`: `Selection::try_for_each_run` gives the runs of consecutive
   elements of a selection, and `HyperslabDim::elements_before` and `index_at` convert
   between indices and positions. `FileRead` has `for_each_child_at`,
@@ -23,6 +31,15 @@
 
 ### Fixed
 
+- [patch] `consus::Dataset::chunk_shape` and `compression` are those of the dataset. They
+  were always `None`. A backend that does not know them is `UnsupportedFeature`.
+- [patch] `consus::DatasetBuilder::write` refuses values of another type than the
+  configured datatype, and types that are neither numbers nor `bool`. It stored their
+  bytes, which could include uninitialized padding. Numbers are stored in the configured
+  byte order.
+- [patch] `consus::Dataset::read` returns the error of a backend, where it tried another
+  read for any error, and `read_parallel` does not copy the data a second time.
+  `File::open` returns the error of the file system for a file that does not exist.
 - [patch] Python binding: `attributes_at` returns the text of a variable-length
   string attribute, where it returned the reference to the global heap. An array
   of strings has a null byte between two of them. The bytes are those of the file,

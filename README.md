@@ -83,31 +83,40 @@ All eighteen crates above are `[workspace] members` of the root `Cargo.toml`;
 ## Quick Start
 
 ```rust
-use consus::core::Layout;
-use consus::hdf5::file::writer::{ArraySpec, FileCreationProps};
-use consus::hdf5::{Hdf5File, Hdf5FileBuilder};
-use consus::io::MemCursor;
+use consus::{Compression, File, Hyperslab, Result, Selection};
 
-fn main() -> consus::Result<()> {
-    let temperature = [1.0_f64, 2.0, 3.0, 4.0];
-    let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
-    builder.add_array(&ArraySpec::new("temperature", &[2, 2], &temperature))?;
-    // The bytes of the file, as `std::fs::write("experiment.h5", bytes)` takes them.
-    let bytes = builder.finish()?;
+fn main() -> Result<()> {
+    let folder = std::env::temp_dir().join(format!("consus-{}", std::process::id()));
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("experiment.h5").to_string_lossy().into_owned();
 
-    let file = Hdf5File::open(MemCursor::from_bytes(bytes))?;
-    let read = file.read_array::<f64>("temperature")?;
-    assert_eq!(read.dims(Layout::RowMajor)?, [2, 2]);
-    assert_eq!(read.values(), temperature);
+    let file = File::create(&path)?;
+    let group = file.create_group("/simulations/run_001")?;
+    group
+        .create_dataset("temperature")
+        .shape(&[2, 2])
+        .compression(Compression::Deflate { level: 6 })
+        .write(&[1.0_f64, 2.0, 3.0, 4.0])?;
+    file.flush()?;
+
+    let file = File::open(&path)?;
+    let temperature = file.dataset("/simulations/run_001/temperature")?;
+    assert_eq!(temperature.values::<f64>(&Selection::All)?, [1.0, 2.0, 3.0, 4.0]);
+    let column = Selection::Hyperslab(Hyperslab::contiguous(&[0, 1], &[2, 1]));
+    assert_eq!(temperature.values::<f64>(&column)?, [2.0, 4.0]);
+    std::fs::remove_dir_all(&folder)?;
     Ok(())
 }
 ```
 
-`consus::File`, with its groups and datasets, is an interface over backends that a
-program registers. No format crate has one yet, so without a backend of your own
-`File::open` and `File::create` return `UnsupportedFeature`
-([#340](https://github.com/ryancinsight/consus/issues/340)). Use the module of the
-format, as above.
+`File::open` knows HDF5 and FITS files by their content, and `File::create` takes the
+format from the extension: `h5`, `hdf5`, `hdf` and `he5`, or `fits`, `fit` and `fts`. A
+new HDF5 file takes groups and datasets until its last handle is dropped. An existing one
+is read only. An existing FITS file can be changed, with
+`FileBuilder::new().path(path).write(true).open()`.
+
+`File` has no attributes yet, and no other formats. The module of each format has all
+that Consus does with it, such as `consus::hdf5` and `consus::zarr`.
 
 ## Python Distribution
 

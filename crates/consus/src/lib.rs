@@ -89,6 +89,8 @@ pub mod fits {
     }
 }
 
+#[cfg(all(feature = "std", any(feature = "hdf5", feature = "fits")))]
+pub mod backends;
 #[cfg(feature = "alloc")]
 pub mod builders;
 #[cfg(feature = "alloc")]
@@ -123,20 +125,21 @@ pub use sync::{
 #[cfg(feature = "std")]
 use alloc::sync::Arc;
 
-/// Returns the process-wide default backend registry.
+/// Returns a registry with the backends of this crate: `Hdf5Backend` with the
+/// feature `hdf5`, and `FitsBackend` with the feature `fits`.
 ///
-/// This crate contains no format-specific dispatch logic. The default registry
-/// is intentionally empty until backend adapter crates or application code
-/// register factories explicitly.
+/// An application can [add](BackendRegistry::register) its own.
 #[cfg(all(feature = "alloc", feature = "std"))]
 pub fn default_backend_registry() -> BackendRegistry {
-    BackendRegistry::new()
+    let registry = BackendRegistry::new();
+    #[cfg(feature = "hdf5")]
+    let registry = registry.register(backends::Hdf5Backend);
+    #[cfg(feature = "fits")]
+    let registry = registry.register(backends::FitsBackend);
+    registry
 }
 
-/// Returns an empty shared backend registry handle.
-///
-/// This is the canonical entry point for applications that want to assemble
-/// their own registry once and share it across multiple `File` operations.
+/// Returns the [default registry](default_backend_registry) in a shared handle.
 #[cfg(all(feature = "alloc", feature = "std"))]
 pub fn shared_backend_registry() -> Arc<BackendRegistry> {
     Arc::new(default_backend_registry())

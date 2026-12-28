@@ -1,6 +1,8 @@
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::core::ByteOrder;
 use crate::highlevel::dataset::Dataset;
 use crate::highlevel::file::{DatasetCreateSpec, File};
 use crate::{Compression, Datatype, Error, Result, Shape};
@@ -163,17 +165,38 @@ impl<'a> DatasetBuilder<'a> {
         file.create_dataset_from_builder(create_spec)
     }
 
-    /// Creates the dataset and writes a typed contiguous payload.
+    /// Creates the dataset and writes its elements in row-major order.
     ///
-    /// If no datatype was configured explicitly, the builder infers one from
-    /// `T` using the canonical `consus-core` datatype model.
+    /// `T` is a number of 8 to 64 bits or `bool`. Without a configured datatype, the
+    /// dataset has that of `T` in the byte order of this processor. With one, `T` is
+    /// the same type of number, which is stored in the configured byte order, or `data`
+    /// are the bytes of the elements, for any datatype.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::UnsupportedFeature`] for another `T`, or if the backend cannot store
+    ///   the dataset.
+    /// - [`Error::DatatypeMismatch`] if the configured datatype is another type.
+    /// - [`Error::ShapeError`] if there is no shape, or `data` does not have its
+    ///   elements.
     pub fn write<T>(mut self, data: &[T]) -> Result<Dataset>
     where
         T: Copy + 'static,
     {
-        if self.datatype.is_none() {
-            self.datatype = Some(infer_datatype::<T>()?);
-        }
+        let native = infer_datatype::<T>()?;
+        let is_bytes = core::any::TypeId::of::<T>() == core::any::TypeId::of::<u8>();
+        let swapped = match &self.datatype {
+            None => false,
+            Some(datatype) if is_bytes || *datatype == native => false,
+            Some(datatype) if with_other_order(&native).as_ref() == Some(datatype) => true,
+            Some(datatype) => {
+                return Err(Error::DatatypeMismatch {
+                    expected: alloc::format!("{datatype:?}"),
+                    found: String::from(core::any::type_name::<T>()),
+                });
+            }
+        };
+        self.datatype.get_or_insert(native);
 
         let DatasetBuilder {
             file,
@@ -206,7 +229,10 @@ impl<'a> DatasetBuilder<'a> {
             });
         }
 
-        let bytes = typed_slice_as_bytes(data);
+        let mut bytes = Cow::Borrowed(typed_slice_as_bytes(data));
+        if swapped {
+            reverse_elements(bytes.to_mut(), element_size);
+        }
         let create_spec = DatasetCreateSpec {
             path,
             datatype,
@@ -215,7 +241,7 @@ impl<'a> DatasetBuilder<'a> {
             compression,
         };
 
-        file.create_dataset_and_write_from_builder(create_spec, bytes)
+        file.create_dataset_and_write_from_builder(create_spec, &bytes)
     }
 }
 
@@ -284,65 +310,69 @@ where
     use core::num::NonZeroUsize;
 
     let type_id = TypeId::of::<T>();
-    let little = crate::core::ByteOrder::LittleEndian;
+    let native = if cfg!(target_endian = "big") {
+        ByteOrder::BigEndian
+    } else {
+        ByteOrder::LittleEndian
+    };
 
     let datatype = if type_id == TypeId::of::<u8>() {
         Datatype::Integer {
             bits: NonZeroUsize::new(8).expect("8 is non-zero"),
-            byte_order: little,
+            byte_order: native,
             signed: false,
         }
     } else if type_id == TypeId::of::<i8>() {
         Datatype::Integer {
             bits: NonZeroUsize::new(8).expect("8 is non-zero"),
-            byte_order: little,
+            byte_order: native,
             signed: true,
         }
     } else if type_id == TypeId::of::<u16>() {
         Datatype::Integer {
             bits: NonZeroUsize::new(16).expect("16 is non-zero"),
-            byte_order: little,
+            byte_order: native,
             signed: false,
         }
     } else if type_id == TypeId::of::<i16>() {
         Datatype::Integer {
             bits: NonZeroUsize::new(16).expect("16 is non-zero"),
-            byte_order: little,
+            byte_order: native,
             signed: true,
         }
     } else if type_id == TypeId::of::<u32>() {
         Datatype::Integer {
             bits: NonZeroUsize::new(32).expect("32 is non-zero"),
-            byte_order: little,
+            byte_order: native,
             signed: false,
         }
     } else if type_id == TypeId::of::<i32>() {
         Datatype::Integer {
             bits: NonZeroUsize::new(32).expect("32 is non-zero"),
-            byte_order: little,
+            byte_order: native,
             signed: true,
         }
     } else if type_id == TypeId::of::<u64>() {
         Datatype::Integer {
             bits: NonZeroUsize::new(64).expect("64 is non-zero"),
-            byte_order: little,
+            byte_order: native,
             signed: false,
         }
     } else if type_id == TypeId::of::<i64>() {
         Datatype::Integer {
             bits: NonZeroUsize::new(64).expect("64 is non-zero"),
-            byte_order: little,
+            byte_order: native,
             signed: true,
         }
     } else if type_id == TypeId::of::<f32>() {
         Datatype::Float {
             bits: NonZeroUsize::new(32).expect("32 is non-zero"),
-            byte_order: little,
+            byte_order: native,
         }
     } else if type_id == TypeId::of::<f64>() {
         Datatype::Float {
             bits: NonZeroUsize::new(64).expect("64 is non-zero"),
-            byte_order: little,
+            byte_order: native,
         }
     } else if type_id == TypeId::of::<bool>() {
         Datatype::Boolean
@@ -359,6 +389,40 @@ where
     Ok(datatype)
 }
 
+/// The datatype of the same number in the other byte order, if it has one.
+fn with_other_order(datatype: &Datatype) -> Option<Datatype> {
+    let mut other = datatype.clone();
+    match &mut other {
+        Datatype::Integer { byte_order, .. } | Datatype::Float { byte_order, .. } => {
+            *byte_order = match byte_order {
+                ByteOrder::BigEndian => ByteOrder::LittleEndian,
+                ByteOrder::LittleEndian => ByteOrder::BigEndian,
+            };
+            Some(other)
+        }
+        _ => None,
+    }
+}
+
+/// Reverse the bytes of each element.
+pub(crate) fn reverse_elements(bytes: &mut [u8], element_size: usize) {
+    fn sized<const N: usize>(bytes: &mut [u8]) {
+        let (elements, _) = bytes.as_chunks_mut::<N>();
+        for element in elements {
+            element.reverse();
+        }
+    }
+    match element_size {
+        2 => sized::<2>(bytes),
+        4 => sized::<4>(bytes),
+        8 => sized::<8>(bytes),
+        size => bytes
+            .chunks_exact_mut(size.max(1))
+            .for_each(<[u8]>::reverse),
+    }
+}
+
+/// The bytes of values whose type [`infer_datatype`] has, none of which has padding.
 fn typed_slice_as_bytes<T>(data: &[T]) -> &[u8] {
     let len = core::mem::size_of_val(data);
     let ptr = data.as_ptr().cast::<u8>();

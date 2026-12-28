@@ -1,5 +1,6 @@
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use crate::Result;
 use crate::builders::GroupBuilder;
@@ -60,6 +61,26 @@ impl Group {
     /// Returns the number of direct children.
     pub fn num_children(&self) -> Result<usize> {
         self.backend.file_read().num_children_at(&self.path)
+    }
+
+    /// Returns the names and types of the direct children.
+    ///
+    /// A link that leads to no object is not among them, but
+    /// [`Self::num_children`] counts it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnsupportedFeature`](consus_core::Error::UnsupportedFeature) if the
+    /// backend does not list children.
+    pub fn children(&self) -> Result<Vec<(String, NodeType)>> {
+        let mut children = Vec::new();
+        self.backend
+            .file_read()
+            .for_each_child_at(&self.path, &mut |name, kind| {
+                children.push((name.to_string(), kind));
+                true
+            })?;
+        Ok(children)
     }
 
     /// Returns whether a direct child with `name` exists.
