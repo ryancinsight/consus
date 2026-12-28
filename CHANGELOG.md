@@ -93,6 +93,9 @@
   ([#426](https://github.com/ryancinsight/consus/issues/426)).
 - [patch] `consus-zarr` reads the metadata of complex arrays, whose fill value is a pair, and
   `write_zarr_json` writes them. The pair is its JSON in `FillValue::String`.
+- [patch] `consus-zarr`: `write_array_selection` writes to a part of a sharded array, which
+  was an error. It decodes the inner chunks that the selection has in part, and copies those
+  that it does not touch ([#424](https://github.com/ryancinsight/consus/issues/424)).
 
 ## [consus 0.7.0]
 

@@ -134,7 +134,13 @@ Consus. `write_array` pads such a chunk, and so does `write_array_selection` if 
 selection has every cell of the chunk that is in the array. A chunk that it changes
 in part stays clipped, and `zarr-python` cannot read it.
 
-Shards: `read_array` and `write_array` store the index of a shard as the
+Partial writes to shards: `write_array_selection` reads and writes every shard that the
+selection has a part of. It decodes the inner chunks that the selection has in part, and
+copies those that it does not touch as they are stored. A shard of which the selection has
+every element in the array is replaced without reading it. Entries of an index that
+overlap are an error for a partial write.
+
+Shards: `read_array` and the functions that write store the index of a shard as the
 `sharding_indexed` codec declares it. `index_codecs` can have a `bytes` codec of either
 byte order and then any number of `crc32c` checksums, which a read verifies, and
 `index_location` can be `start` or `end`. The defaults of `zarr-python` are among those.

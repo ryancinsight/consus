@@ -1,6 +1,6 @@
 //! The index of a shard: where it is, how it is encoded, and what it says.
 
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use core::ops::Range;
 
 use consus_core::{Error, Result};
@@ -138,10 +138,13 @@ impl ShardIndex {
         })
     }
 
-    /// A shard of the inner chunks that have a number below that of the chunks in a
-    /// shard, or `None` if there is no memory for it.
-    pub(crate) fn write(&self, inner_chunks: &BTreeMap<usize, Vec<u8>>) -> Option<Vec<u8>> {
-        let stored = || inner_chunks.range(..self.chunks);
+    /// A shard of `inner_chunks`, each with its number, which is below that of the chunks
+    /// in a shard. `None` if there is no memory for it.
+    pub(crate) fn write<'c>(
+        &self,
+        inner_chunks: impl Iterator<Item = (usize, &'c [u8])> + Clone,
+    ) -> Option<Vec<u8>> {
+        let stored = || inner_chunks.clone();
         let data_size = stored().map(|(_, chunk)| chunk.len()).sum::<usize>();
         let mut shard = Vec::new();
         shard
@@ -163,13 +166,13 @@ impl ShardIndex {
     fn append_index<'c>(
         &self,
         shard: &mut Vec<u8>,
-        chunks: impl Iterator<Item = (&'c usize, &'c Vec<u8>)>,
+        chunks: impl Iterator<Item = (usize, &'c [u8])>,
         mut offset: usize,
     ) {
         let start = shard.len();
         // An entry of ones is a chunk that is not in the shard.
         shard.resize(start + self.chunks * ENTRY, 0xFF);
-        for (&number, chunk) in chunks {
+        for (number, chunk) in chunks {
             let entry = &mut shard[start + number * ENTRY..][..ENTRY];
             let (position, length) = entry.split_at_mut(ENTRY / 2);
             position.copy_from_slice(&self.word(offset));
@@ -202,6 +205,23 @@ pub(crate) struct OpenShard<'s> {
 }
 
 impl<'s> OpenShard<'s> {
+    /// The size of what is not the index.
+    pub(crate) fn data_size(&self) -> usize {
+        self.data.len()
+    }
+
+    /// The stored bytes of every inner chunk in the shard, with their numbers.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::chunk`].
+    pub(crate) fn chunks(&self) -> impl Iterator<Item = Result<(usize, &'s [u8])>> + '_ {
+        (0..self.entries.len() / ENTRY).filter_map(|number| match self.chunk(number) {
+            Ok(chunk) => chunk.map(|chunk| Ok((number, chunk))),
+            Err(error) => Some(Err(error)),
+        })
+    }
+
     /// The stored bytes of inner chunk `number`, or `None` if it is not in the shard.
     ///
     /// # Errors

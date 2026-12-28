@@ -3,7 +3,9 @@
 
 use std::path::PathBuf;
 
-use consus_zarr::chunk::{ChunkError, Selection, SelectionStep, read_array, write_array};
+use consus_zarr::chunk::{
+    ChunkError, Selection, SelectionStep, read_array, write_array, write_array_selection,
+};
 use consus_zarr::metadata::{ArrayMetadata, ZarrJson};
 use consus_zarr::shard::extract_sharding_config;
 use consus_zarr::store::{FsStore, InMemoryStore, Store};
@@ -424,4 +426,90 @@ fn an_unknown_encoding_or_separator_is_an_error() {
         let parsed = ZarrJson::parse(&document(encoding.clone()));
         assert!(parsed.is_err(), "{encoding}");
     }
+}
+
+/// A selection of one element decodes the inner chunk that has it, and copies the others.
+#[test]
+fn a_write_copies_the_inner_chunks_that_it_does_not_touch() {
+    let meta = sharded(sharding(json!({
+        "codecs": [{"name": "bytes"}, {"name": "gzip", "configuration": {"level": 1}}],
+        "index_codecs": [
+            {"name": "bytes", "configuration": {"endian": "little"}},
+            {"name": "crc32c"},
+        ],
+    })));
+    let one = |start| {
+        Selection::from_steps(vec![SelectionStep {
+            start,
+            count: 1,
+            stride: 1,
+        }])
+    };
+    let all = Selection::full(1);
+    let mut store = InMemoryStore::new();
+    write_array(&mut store, "a", &meta, &[1, 2, 3, 4, 5]).unwrap();
+
+    // The second inner chunk is no gzip stream any more, which the copy does not notice.
+    let mut shard = store.get("a/c/0").unwrap();
+    let index = shard.len() - 36;
+    let word = |at: usize| u64::from_le_bytes(shard[index + at..][..8].try_into().unwrap());
+    let second = word(16) as usize..(word(16) + word(24)) as usize;
+    let bytes = shard[second.clone()].to_vec();
+    shard[second].fill(0xAB);
+    store.set("a/c/0", &shard).unwrap();
+    write_array_selection(&mut store, "a", &one(1), &meta, &[9]).unwrap();
+    let changed = store.get("a/c/0").unwrap();
+    assert!(
+        changed
+            .windows(bytes.len())
+            .any(|part| part == vec![0xAB; bytes.len()])
+    );
+    let first = Selection::from_steps(vec![SelectionStep {
+        start: 0,
+        count: 2,
+        stride: 1,
+    }]);
+    assert_eq!(read_array(&store, "a", &first, &meta).unwrap(), [1, 9]);
+    assert_eq!(
+        write_array_selection(&mut store, "a", &one(2), &meta, &[9]),
+        Err(ChunkError::DecompressFailed)
+    );
+    assert_eq!(store.get("a/c/0").unwrap(), changed);
+
+    // A selection with every element of the shard replaces it, whatever it is.
+    store.set("a/c/0", b"no shard").unwrap();
+    assert_eq!(
+        write_array_selection(&mut store, "a", &one(0), &meta, &[7]),
+        Err(ChunkError::DecompressFailed)
+    );
+    let four = Selection::from_steps(vec![SelectionStep {
+        start: 0,
+        count: 4,
+        stride: 1,
+    }]);
+    write_array_selection(&mut store, "a", &four, &meta, &[6, 7, 8, 9]).unwrap();
+    assert_eq!(
+        read_array(&store, "a", &all, &meta).unwrap(),
+        [6, 7, 8, 9, 5]
+    );
+}
+
+/// Each entry is copied, so a small shard with many entries for the same bytes would
+/// become a large one.
+#[test]
+fn a_write_refuses_entries_that_overlap() {
+    let meta = sharded(sharding(json!({
+        "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+    })));
+    let shard = [vec![1, 2, 3], entries([0, 2, 1, 2], u64::to_le_bytes)].concat();
+    let mut store = InMemoryStore::new();
+    store.set("a/c/0", &shard).unwrap();
+    let one = Selection::from_steps(vec![SelectionStep {
+        start: 0,
+        count: 1,
+        stride: 1,
+    }]);
+    let written = write_array_selection(&mut store, "a", &one, &meta, &[9]);
+    assert_eq!(written, Err(ChunkError::DecompressFailed));
+    assert_eq!(store.get("a/c/0").unwrap(), shard);
 }

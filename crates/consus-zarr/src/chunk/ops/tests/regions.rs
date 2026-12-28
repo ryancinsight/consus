@@ -328,6 +328,35 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn write_array_selection_changes_what_is_selected_of_a_shard(
+        case in case(),
+        inner in prop::array::uniform3(1usize..=3),
+        written in any::<bool>(),
+    ) {
+        let shards: Vec<usize> = case.chunks.iter().zip(inner).map(|(c, n)| c * n).collect();
+        let meta = sharded(&case.shape, &shards, &case.chunks, case.dtype);
+        let all = Selection::full(0);
+        let mut store = InMemoryStore::new();
+        let empty = read_array(&store, "a", &all, &meta).unwrap();
+        let mut data = empty.clone();
+        if written {
+            data = bytes(case.shape.iter().product(), case.size);
+            write_array(&mut store, "a", &meta, &data).unwrap();
+        }
+
+        let new: Vec<u8> = case.select(&data).iter().map(|byte| !byte).collect();
+        write_array_selection(&mut store, "a", &case.selection(), &meta, &new).unwrap();
+        let plain = case.meta();
+        let mut expected = InMemoryStore::new();
+        write_array(&mut expected, "a", &plain, &data).unwrap();
+        write_array_selection(&mut expected, "a", &case.selection(), &plain, &new).unwrap();
+        prop_assert_eq!(
+            read_array(&store, "a", &all, &meta).unwrap(),
+            read_array(&expected, "a", &all, &plain).unwrap()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

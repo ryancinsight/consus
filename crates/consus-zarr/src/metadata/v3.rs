@@ -106,7 +106,7 @@ pub enum ZarrJson {
 /// A `zarr.json` document, where the fill value can be a pair.
 #[cfg(feature = "alloc")]
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "node_type", rename_all = "snake_case")]
+#[serde(rename = "ZarrJson", tag = "node_type", rename_all = "snake_case")]
 enum Document {
     Array {
         zarr_format: u32,
