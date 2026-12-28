@@ -50,7 +50,7 @@ fn part(value: Value) -> Option<FillValue> {
 
 /// The fill value in a document: a pair, or what `T` reads and writes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, expecting = "unknown fill value")]
 pub(super) enum FillDocument<T> {
     Pair([Value; 2]),
     Fill(T),
@@ -89,7 +89,9 @@ impl<T> FillDocument<T> {
     /// The document of `fill`, whose text is `text` if it has one.
     pub(super) fn new(fill: T, dtype: &str, text: impl FnOnce(&T) -> Option<&str>) -> Self {
         let parts = if dtype_kind(dtype) == Some(DtypeKind::Complex) {
-            text(&fill).and_then(pair)
+            text(&fill)
+                .filter(|text| complex_parts(text).is_some())
+                .and_then(pair)
         } else {
             None
         };

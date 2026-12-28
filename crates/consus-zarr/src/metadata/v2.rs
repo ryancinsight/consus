@@ -106,6 +106,7 @@ pub struct ArrayMetadataV2 {
 /// A `.zarray` document, where the fill value can be a pair.
 #[cfg(feature = "alloc")]
 #[derive(Serialize, Deserialize)]
+#[serde(rename = "ArrayMetadataV2")]
 struct Document {
     zarr_format: u32,
     shape: Vec<usize>,
