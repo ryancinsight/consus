@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "consus-mat"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "consus-core",
  "consus-hdf5",
