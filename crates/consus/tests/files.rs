@@ -782,7 +782,7 @@ mod zarr {
             ("a/0.0", "chunk"),
             ("a/1/0", "chunk"),
         ] {
-            std::fs::write(folder.path("a.zarr").to_string() + "/" + name, text).unwrap();
+            std::fs::write(folder.path(&format!("a.zarr/{name}")), text).unwrap();
         }
         File::create(&path).expect("replace");
         assert_eq!(files(path.as_ref()).len(), 1);
