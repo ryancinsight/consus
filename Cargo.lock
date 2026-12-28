@@ -510,6 +510,7 @@ dependencies = [
  "consus-core",
  "consus-io",
  "criterion",
+ "eunomia",
  "proptest",
  "serde",
  "serde_json",

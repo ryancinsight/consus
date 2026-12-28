@@ -173,8 +173,7 @@ fn to_text(codecs: &[Codec]) -> String {
 ///
 /// # Errors
 ///
-/// For a value that the data type cannot have. Those of the complex types are pairs,
-/// which [`FillValue`] does not have.
+/// For a value that the data type cannot have.
 fn fill_value(value: &FillValue, dtype: &str) -> Result<FillValue, String> {
     let whole: Option<i128> = match value {
         FillValue::Default | FillValue::Null => Some(0),
@@ -224,10 +223,29 @@ fn fill_value(value: &FillValue, dtype: &str) -> Result<FillValue, String> {
             is_float_bits(text, dtype).then(|| value.clone())
         }
         ("float16" | "float32" | "float64", _) => whole.and_then(number),
-        ("complex64" | "complex128", _) => None,
+        ("complex64" | "complex128", value) => complex(value, dtype),
         _ => Some(value.clone()),
     };
     translated.ok_or_else(|| format!("the data type {dtype} cannot have the fill value {value:?}"))
+}
+
+/// The pair for a complex data type, as its JSON. A number is its real part.
+fn complex(value: &FillValue, dtype: &str) -> Option<FillValue> {
+    let parts = match value {
+        FillValue::String(text) => super::complex_parts(text)?,
+        real => [real.clone(), FillValue::Default],
+    };
+    let dtype = if dtype == "complex64" {
+        "float32"
+    } else {
+        "float64"
+    };
+    let mut texts = Vec::new();
+    for part in parts {
+        let json = super::v3::fill_value_to_json_v3(&fill_value(&part, dtype).ok()?);
+        texts.push(serde_json::to_string(&json).ok()?);
+    }
+    Some(FillValue::String(format!("[{}]", texts.join(","))))
 }
 
 /// Whether `text` is the bits of a number of the type `dtype`, as `"0x7fc00001"` is for

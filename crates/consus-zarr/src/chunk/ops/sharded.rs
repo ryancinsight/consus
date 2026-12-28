@@ -100,7 +100,10 @@ pub(crate) fn read_array_sharded<S: Store>(
         let key = chunk_key_for_array(array_key, &coords, &meta.chunk_key_encoding);
         let shard = match store.get(&key) {
             Ok(shard) => shard,
-            Err(consus_core::Error::NotFound { .. }) => continue,
+            Err(consus_core::Error::NotFound { .. }) => {
+                output.leave_unwritten()?;
+                continue;
+            }
             Err(error) => return Err(ChunkError::StoreError(error.to_string())),
         };
 
@@ -114,21 +117,23 @@ pub(crate) fn read_array_sharded<S: Store>(
                 .chunk(grid.number(spans))
                 .map_err(|_| ChunkError::DecompressFailed)?
             else {
+                output.leave_unwritten()?;
                 continue;
             };
             let chunk = codecs.decode(Cow::Borrowed(stored), chunk_bytes.clone()?)?;
             if chunk.is_empty() {
+                output.leave_unwritten()?;
                 continue;
             }
             let chunk_strides = layout.strides_in(chunk.len(), spans)?;
             region.gather(
                 spans,
                 (&chunk, chunk_strides),
-                (&mut output, &output_strides),
+                (&mut output.bytes, &output_strides),
             )?;
         }
     }
-    Ok(output)
+    Ok(output.bytes)
 }
 
 #[cfg(feature = "alloc")]
@@ -152,7 +157,7 @@ pub(crate) fn write_array_sharded<S: Store>(
     }
     let data_strides = strides(meta.shape.iter().copied(), 'C');
     let codecs = ChunkCodecs::new(&shard_cfg.inner_codecs, &meta.dtype);
-    let mut padded = PaddedChunk::new(&meta.fill_value, &layout);
+    let mut padded = PaddedChunk::new(meta, &layout);
     let mut region = RegionCopy::new(element_size);
     let mut coords: Vec<u64> = Vec::new();
 

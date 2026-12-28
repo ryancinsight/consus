@@ -1084,11 +1084,19 @@ fn a_fill_value_is_one_that_the_data_type_can_have() {
             assert!(fill(dtype, json!(other)).is_err(), "{dtype} {other}");
         }
     }
-    // The fill value of a complex number is a pair, which this crate cannot write yet.
-    for value in [json!(null), json!(0), json!(1.5)] {
-        assert!(fill("<c8", value.clone()).is_err(), "{value}");
-        assert!(fill("<c16", value).is_err());
+    // The fill value of a complex number is a pair, and a number is its real part.
+    for (value, pair) in [
+        (json!(null), json!([0, 0])),
+        (json!(3), json!([3, 0])),
+        (json!(1.5), json!([1.5, 0])),
+        (json!([1.0, "NaN"]), json!([1.0, "NaN"])),
+    ] {
+        assert_eq!(fill("<c8", value.clone()).unwrap(), pair, "{value}");
+        assert_eq!(fill("<c16", value).unwrap(), pair);
     }
+    let bits = json!(["0x7fc00001", 0]);
+    assert_eq!(fill("<c8", bits.clone()).unwrap(), bits);
+    assert!(fill("<c16", bits).is_err());
 }
 
 /// `"NaN"` in a document is a number, not text, which would be zeros in a chunk.

@@ -11,7 +11,8 @@
 //! ├── array.rs        # Array metadata, fill values, chunk-key encoding
 //! ├── group.rs        # Group metadata and attribute values
 //! ├── codec.rs        # Canonical codec representation
-//! ├── dtype.rs        # dtype_to_element_size utility
+//! ├── dtype.rs        # Size and kind of a dtype
+//! ├── fill_json.rs    # Text and pairs as fill values
 //! ├── v2.rs           # .zarray, .zgroup, .zattrs parse + serialize
 //! ├── v3.rs           # zarr.json parse + serialize
 //! ├── v3_translation.rs # What v3 calls that which a v2 array has
@@ -31,6 +32,8 @@ mod codec;
 mod consolidated;
 #[cfg(feature = "alloc")]
 mod dtype;
+#[cfg(feature = "alloc")]
+mod fill_json;
 #[cfg(feature = "alloc")]
 mod group;
 #[cfg(feature = "alloc")]
@@ -54,7 +57,9 @@ pub use consolidated::{
 #[cfg(feature = "alloc")]
 pub use dtype::dtype_to_element_size;
 #[cfg(feature = "alloc")]
-pub(crate) use dtype::dtype_to_order_width;
+pub(crate) use dtype::{DtypeKind, dtype_kind, dtype_to_order_width};
+#[cfg(feature = "alloc")]
+pub(crate) use fill_json::complex_parts;
 #[cfg(feature = "alloc")]
 pub use group::{AttributeValue, GroupMetadata};
 #[cfg(feature = "alloc")]

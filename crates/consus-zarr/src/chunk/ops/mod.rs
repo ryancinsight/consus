@@ -5,6 +5,8 @@ mod arrays;
 mod chunk_io;
 mod coords;
 mod fill;
+#[cfg(feature = "alloc")]
+mod fill_element;
 mod region;
 mod sharded;
 #[cfg(test)]
@@ -19,9 +21,10 @@ pub use chunk_io::{read_chunk, read_chunk_with_budget, write_chunk};
 pub(crate) use coords::{chunk_key_for_array, validate_chunk_coords};
 pub use fill::expand_fill_value;
 pub(crate) use fill::{
-    checked_chunk_bytes, chunk_elements, fill_element_bytes, fill_in_place, full_chunk_bytes,
-    try_expand_fill_value, try_filled_buffer,
+    checked_chunk_bytes, chunk_elements, fill_in_place, full_chunk_bytes, try_expand_fill_value,
+    try_filled_buffer,
 };
+pub(crate) use fill_element::fill_element_bytes;
 pub(crate) use region::{
     ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, check_extents, chunk_order,
     selected_elements, strides,

@@ -154,8 +154,8 @@ pub enum FillValueJson {
     /// untagged deserialization tries SpecialFillValue before falling through
     /// to the generic String variant (which matches any JSON string).
     Special(SpecialFillValue),
-    /// String fill value.
-    String(String),
+    /// String fill value, or the JSON of the pair of a complex number.
+    String(#[serde(with = "super::fill_json")] String),
 }
 
 /// Special floating-point fill values serialized as strings by zarr-python.

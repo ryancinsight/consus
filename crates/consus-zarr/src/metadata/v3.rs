@@ -267,8 +267,8 @@ pub enum FillValueJsonV3 {
     ///
     /// Before `String`, which takes every string that an earlier variant does not.
     Special(V3SpecialFillValue),
-    /// String fill value.
-    String(String),
+    /// String fill value, or the JSON of the pair of a complex number.
+    String(#[serde(with = "super::fill_json")] String),
 }
 
 /// Special floating-point fill values in Zarr v3.
@@ -552,7 +552,7 @@ fn attribute_value_to_json(value: &super::AttributeValue) -> serde_json::Value {
 
 /// Map a canonical FillValue to its Zarr v3 JSON representation.
 #[cfg(feature = "alloc")]
-fn fill_value_to_json_v3(fv: &FillValue) -> FillValueJsonV3 {
+pub(super) fn fill_value_to_json_v3(fv: &FillValue) -> FillValueJsonV3 {
     match fv {
         FillValue::Default => FillValueJsonV3::Default,
         FillValue::Null => FillValueJsonV3::Null,
@@ -626,8 +626,7 @@ fn config_json(text: &str) -> serde_json::Value {
 ///   `crc32c`, and no `index_codecs` for a shard. Other names of data types and codecs in
 ///   v3 metadata are written as they are, so what reads the array has to know them.
 /// - Returns WriteZarrJsonError::Serialize if serialization fails, or if there is no such
-///   translation: for a complex data type, whose fill value is a pair that FillValue does
-///   not have, for a fill value that the data type cannot have, and for a v2 array with
+///   translation: for a fill value that the data type cannot have, and for a v2 array with
 ///   its elements in Fortran order, a dtype that v3 does not name, or a codec other than
 ///   gzip, zstd and crc32c.
 /// - Returns WriteZarrJsonError::Store if the store write fails.

@@ -30,7 +30,9 @@ pub enum FillValue {
     Uint(u64),
     /// Float fill value stored as raw JSON representation.
     Float(String),
-    /// String fill value.
+    /// Text: a string, bytes in base64 for the dtypes `S` and `V`, the bits of a float
+    /// such as `0x7fc00000`, or for a complex dtype the JSON of a pair, such as
+    /// `[1.0,"NaN"]`.
     String(String),
     /// Byte array fill value.
     Bytes(Vec<u8>),

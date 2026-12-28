@@ -121,9 +121,14 @@ shape to the array's fill value. The Zarr v3 regular chunk grid recommends that
 padding and v2 leaves it undefined; `zarr-python` requires the full chunk shape when
 it reads. An inner chunk that has no cell in the array is not stored, and one that
 another writer left there, as `zarr-python` does when it shrinks an array, is not
-read. Two limits remain: the fill element of a big-endian v2 dtype is little-endian,
-not its stored byte order; and an integer fill value on a complex dtype fills the
-element with the integer's bytes, not with the real part and a zero imaginary part.
+read.
+
+Fill values are converted to the data type of the array, as in `zarr-python`: a whole
+number in a float, the real part of a complex number, base64 for `S` and `V`, the text of
+`U`, and the bits of a float such as `0x7fc00000`. Elements of a v2 dtype are in its byte
+order. A value that the data type cannot have, such as 300 in a `u1`, is
+`ChunkError::UnsupportedFillValue` where an element needs it.
+
 A store that earlier Consus versions wrote with clipped edge chunks stays readable by
 Consus. `write_array` pads such a chunk, and so does `write_array_selection` if the
 selection has every cell of the chunk that is in the array. A chunk that it changes
@@ -142,8 +147,7 @@ take data at the place of the index for entries.
 
 `write_zarr_json` writes the metadata of a v2 array in the terms of v3: `<f8` is
 `float64`, with its byte order in a `bytes` codec. Fortran order in more than one
-dimension, a data type that v3 does not name, the complex types, a fill value that the
-data type cannot have, and filters or compressors other than `gzip`, `zstd` and `crc32c`
+dimension, a data type that v3 does not name, a fill value that the data type cannot have, and filters or compressors other than `gzip`, `zstd` and `crc32c`
 are an error.
 
 Memory order: the chunks of a v2 array with `"order": "F"` are column-major. What

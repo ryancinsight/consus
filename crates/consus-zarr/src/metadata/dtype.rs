@@ -28,6 +28,53 @@ pub(crate) fn dtype_to_order_width(dtype: &str) -> usize {
     widths(dtype).map_or(1, |widths| widths.ordered)
 }
 
+/// What the elements of a dtype are.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DtypeKind {
+    Boolean,
+    Signed,
+    Unsigned,
+    Float,
+    /// `bfloat16`.
+    BrainFloat,
+    Complex,
+    /// A date or a time span, stored as a signed integer.
+    Time,
+    /// Bytes: `S` and `V`.
+    Bytes,
+    /// `U`, stored as UTF-32.
+    Text,
+}
+
+/// The kind of a dtype whose size [`dtype_to_element_size`] knows, if it is one of these.
+#[cfg(feature = "alloc")]
+pub(crate) fn dtype_kind(dtype: &str) -> Option<DtypeKind> {
+    dtype_to_element_size(dtype)?;
+    let dtype = dtype.trim();
+    match dtype.to_lowercase().as_str() {
+        "bool" | "bool_" | "bool8" => return Some(DtypeKind::Boolean),
+        "int8" | "int16" | "int32" | "int64" => return Some(DtypeKind::Signed),
+        "uint8" | "uint16" | "uint32" | "uint64" => return Some(DtypeKind::Unsigned),
+        "float16" | "float32" | "float64" => return Some(DtypeKind::Float),
+        "bfloat16" => return Some(DtypeKind::BrainFloat),
+        "complex64" | "complex128" => return Some(DtypeKind::Complex),
+        _ => {}
+    }
+    let kind = dtype.strip_prefix(['<', '>', '=', '|']).unwrap_or(dtype);
+    Some(match kind.chars().next()? {
+        'b' => DtypeKind::Boolean,
+        'i' => DtypeKind::Signed,
+        'u' => DtypeKind::Unsigned,
+        'f' | 'e' => DtypeKind::Float,
+        'c' => DtypeKind::Complex,
+        'M' | 'm' => DtypeKind::Time,
+        'S' | 'V' => DtypeKind::Bytes,
+        'U' => DtypeKind::Text,
+        _ => return None,
+    })
+}
+
 /// The size of an element, and of the parts of it that have a byte order.
 #[cfg(feature = "alloc")]
 struct Widths {
@@ -130,6 +177,7 @@ mod tests {
         ] {
             assert_eq!(dtype_to_element_size(dtype), Some(element), "{dtype}");
             assert_eq!(dtype_to_order_width(dtype), ordered, "{dtype}");
+            assert!(dtype_kind(dtype).is_some(), "{dtype}");
         }
         // A size that is not known is not guessed.
         for dtype in [
