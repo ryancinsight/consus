@@ -123,8 +123,8 @@ it reads. An inner chunk that has no cell in the array is not stored, and one th
 another writer left there, as `zarr-python` does when it shrinks an array, is not
 read.
 
-Fill values are converted to the data type of the array, as in `zarr-python`: a whole
-number in a float, the real part of a complex number, base64 for `S` and `V`, the text of
+Fill values are converted to the data type of the array: a whole number in a float, the
+real part of a complex number, base64 for `S` and `V`, the text of
 `U`, and the bits of a float such as `0x7fc00000`. Elements of a v2 dtype are in its byte
 order. A value that the data type cannot have, such as 300 in a `u1`, is
 `ChunkError::UnsupportedFillValue` where an element needs it.
@@ -147,8 +147,8 @@ take data at the place of the index for entries.
 
 `write_zarr_json` writes the metadata of a v2 array in the terms of v3: `<f8` is
 `float64`, with its byte order in a `bytes` codec. Fortran order in more than one
-dimension, a data type that v3 does not name, a fill value that the data type cannot have, and filters or compressors other than `gzip`, `zstd` and `crc32c`
-are an error.
+dimension, a data type that v3 does not name, a fill value that the data type cannot
+have, and filters or compressors other than `gzip`, `zstd` and `crc32c` are an error.
 
 Memory order: the chunks of a v2 array with `"order": "F"` are column-major. What
 `read_array` returns and `write_array` takes is row-major for both orders, and

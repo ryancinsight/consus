@@ -57,7 +57,8 @@ use serde::{Deserialize, Serialize};
 use super::codec::config_text;
 #[cfg(feature = "alloc")]
 use super::{
-    ArrayMetadata, AttributeValue, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, ZarrVersion,
+    ArrayMetadata, AttributeValue, ChunkKeyEncoding, Codec, DtypeKind, FillValue, GroupMetadata,
+    ZarrVersion, dtype_kind, fill_json,
 };
 
 // ---------------------------------------------------------------------------
@@ -69,6 +70,7 @@ use super::{
 /// Parsed from the `.zarray` JSON file in the array directory.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct ArrayMetadataV2 {
     /// Must be 2 for Zarr v2.
     pub zarr_format: u32,
@@ -107,6 +109,25 @@ pub struct ArrayMetadataV2 {
         deserialize_with = "dimension_separator"
     )]
     pub dimension_separator: String,
+}
+
+// `remote` makes functions of the type from the derived code, which these call.
+#[cfg(feature = "alloc")]
+impl Serialize for ArrayMetadataV2 {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if fill_json::is_complex(&self.dtype) {
+            fill_json::serialize_complex(serializer, |json| Self::serialize(self, json))
+        } else {
+            Self::serialize(self, serializer)
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<'de> Deserialize<'de> for ArrayMetadataV2 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fill_json::deserialize_array(deserializer, "dtype", Self::deserialize)
+    }
 }
 
 fn default_order() -> char {
@@ -155,7 +176,7 @@ pub enum FillValueJson {
     /// to the generic String variant (which matches any JSON string).
     Special(SpecialFillValue),
     /// String fill value, or the JSON of the pair of a complex number.
-    String(#[serde(with = "super::fill_json")] String),
+    String(#[serde(deserialize_with = "super::fill_json::text_or_pair")] String),
 }
 
 /// Special floating-point fill values serialized as strings by zarr-python.
@@ -334,7 +355,13 @@ impl ArrayMetadataV2 {
             shape: self.shape.clone(),
             chunks: self.chunks.clone(),
             dtype: self.dtype.clone(),
-            fill_value: self.fill_value.to_fill_value(),
+            fill_value: match self.fill_value {
+                // A date that was not written is "not a time", the least number.
+                FillValueJson::Null if dtype_kind(&self.dtype) == Some(DtypeKind::Time) => {
+                    FillValue::Int(i64::MIN)
+                }
+                _ => self.fill_value.to_fill_value(),
+            },
             order: self.order,
             codecs,
             chunk_key_encoding: ChunkKeyEncoding {

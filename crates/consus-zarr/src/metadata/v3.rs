@@ -53,7 +53,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "alloc")]
 use super::codec::config_text;
 #[cfg(feature = "alloc")]
-use super::{ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, ZarrVersion};
+use super::{
+    ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, ZarrVersion, fill_json,
+};
 
 // ---------------------------------------------------------------------------
 // Top-level zarr.json — array or group node
@@ -64,7 +66,7 @@ use super::{ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, Za
 /// Parsed from the `zarr.json` file in the array or group directory.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "node_type", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "node_type", rename_all = "snake_case")]
 pub enum ZarrJson {
     /// An N-dimensional array node.
     Array {
@@ -103,6 +105,26 @@ pub enum ZarrJson {
         #[serde(default)]
         attributes: Option<serde_json::Map<String, serde_json::Value>>,
     },
+}
+
+// `remote` makes functions of the type from the derived code, which these call.
+#[cfg(feature = "alloc")]
+impl Serialize for ZarrJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Array { data_type, .. } if fill_json::is_complex(data_type) => {
+                fill_json::serialize_complex(serializer, |json| Self::serialize(self, json))
+            }
+            _ => Self::serialize(self, serializer),
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<'de> Deserialize<'de> for ZarrJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fill_json::deserialize_array(deserializer, "data_type", Self::deserialize)
+    }
 }
 
 fn default_order() -> char {
@@ -268,7 +290,7 @@ pub enum FillValueJsonV3 {
     /// Before `String`, which takes every string that an earlier variant does not.
     Special(V3SpecialFillValue),
     /// String fill value, or the JSON of the pair of a complex number.
-    String(#[serde(with = "super::fill_json")] String),
+    String(#[serde(deserialize_with = "super::fill_json::text_or_pair")] String),
 }
 
 /// Special floating-point fill values in Zarr v3.
