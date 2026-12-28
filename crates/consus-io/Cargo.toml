@@ -1,6 +1,6 @@
 [package]
 name = "consus-io"
-version = "0.5.2"
+version = "0.5.3"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -16,11 +16,17 @@ categories = ["filesystem", "no-std"]
 default = ["std"]
 std = ["consus-core/std"]
 alloc = ["consus-core/alloc"]
+staged = ["std", "dep:tempfile", "dep:same-file", "dep:sha2"]
 mmap = ["dep:memmap2", "std"]
 
 [dependencies]
 consus-core = { workspace = true }
 memmap2 = { workspace = true, optional = true }
+
+[target.'cfg(any(unix, windows))'.dependencies]
+tempfile = { workspace = true, optional = true }
+same-file = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 consus-core = { workspace = true, features = ["test-util"] }
