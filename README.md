@@ -83,7 +83,7 @@ All eighteen crates above are `[workspace] members` of the root `Cargo.toml`;
 ## Quick Start
 
 ```rust
-use consus::{Compression, File, Hyperslab, Result, Selection};
+use consus::{AttributeValue, Compression, File, Hyperslab, Result, Selection};
 
 fn main() -> Result<()> {
     let folder = std::env::temp_dir().join(format!("consus-{}", std::process::id()));
@@ -97,6 +97,7 @@ fn main() -> Result<()> {
         .shape(&[2, 2])
         .compression(Compression::Deflate { level: 6 })
         .write(&[1.0_f64, 2.0, 3.0, 4.0])?;
+    group.attributes().set("duration", 1.5)?;
     file.flush()?;
 
     let file = File::open(&path)?;
@@ -104,6 +105,8 @@ fn main() -> Result<()> {
     assert_eq!(temperature.values::<f64>(&Selection::All)?, [1.0, 2.0, 3.0, 4.0]);
     let column = Selection::Hyperslab(Hyperslab::contiguous(&[0, 1], &[2, 1]));
     assert_eq!(temperature.values::<f64>(&column)?, [2.0, 4.0]);
+    let run = file.group("/simulations/run_001")?;
+    assert_eq!(run.attributes().get("duration")?, AttributeValue::Float(1.5));
     std::fs::remove_dir_all(&folder)?;
     Ok(())
 }
@@ -115,7 +118,9 @@ new HDF5 file takes groups and datasets until its last handle is dropped. An exi
 is read only. An existing FITS file can be changed, with
 `FileBuilder::new().path(path).write(true).open()`.
 
-`File` has no attributes yet, and no other formats. The module of each format has all
+The attributes of a FITS dataset are the keywords of its header, which are read only.
+
+`File` has no other formats yet. The module of each format has all
 that Consus does with it, such as `consus::hdf5` and `consus::zarr`.
 
 ## Python Distribution

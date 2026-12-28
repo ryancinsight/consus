@@ -100,9 +100,12 @@ pub mod hybrid;
 #[cfg(feature = "alloc")]
 pub mod sync;
 
+#[cfg(feature = "alloc")]
+pub use consus_core::Attribute;
 pub use consus_core::{
-    ByteOrder, ChunkShape, Compression, Datatype, Error, Extent, Hyperslab, HyperslabDim, Layout,
-    LinkType, NodeType, PointSelection, ReferenceType, Result, Selection, Shape, StringEncoding,
+    AttributeValue, ByteOrder, ChunkShape, Compression, Datatype, Error, Extent, Hyperslab,
+    HyperslabDim, Layout, LinkType, NodeType, PointSelection, ReferenceType, Result, Selection,
+    Shape, StringEncoding,
 };
 
 #[cfg(feature = "alloc")]
@@ -112,8 +115,8 @@ pub use builders::{
 
 #[cfg(feature = "alloc")]
 pub use highlevel::{
-    BackendFactory, BackendRegistry, Dataset, DatasetCreateSpec, File, FileOptions, Group,
-    UnifiedBackend, ZeroCopyBytes,
+    Attributes, BackendFactory, BackendRegistry, Dataset, DatasetCreateSpec, File, FileOptions,
+    Group, UnifiedBackend, ZeroCopyBytes,
 };
 
 #[cfg(feature = "alloc")]

@@ -7,10 +7,12 @@ use crate::highlevel::{
 };
 use alloc::{borrow::Cow, string::String, sync::Arc, vec::Vec};
 use consus_core::{
-    ByteOrder, ChunkShape, Compression, Datatype, Error, FileRead, FileWrite, HasAttributes,
-    NodeType, NumericElement, Result, Selection, Shape,
+    Attribute, AttributeValue, ByteOrder, ChunkShape, Compression, Datatype, Error, FileRead,
+    FileWrite, HasAttributes, NodeType, NumericElement, Result, Selection, Shape,
 };
-use consus_fits::{Bitpix, FitsFile, encode_image_header, hdu::FitsHduPayload};
+use consus_fits::{
+    Bitpix, FITS_CARD_LEN, FitsCard, FitsFile, FitsHeader, encode_image_header, hdu::FitsHduPayload,
+};
 use consus_io::{Length, ReadAt, StoredArray, WriteAt};
 use std::{
     fs::File,
@@ -27,6 +29,9 @@ use std::{
 /// last. Its elements are the stored numbers, to which `BSCALE` and `BZERO` are not
 /// applied. An element of a table is a row, and the heap of a table is not in the
 /// dataset. [`consus::fits`](crate::fits) decodes both.
+///
+/// The attributes of a dataset are the keywords of its header, as
+/// [`FitsHeader::attributes`] gives them, and cannot be changed. The root has none.
 ///
 /// A new dataset is an image of 8-bit unsigned integers, of signed integers of 16 to 64
 /// bits, or of floats. FITS stores numbers in big-endian order, so the dataset has a
@@ -63,6 +68,7 @@ impl BackendFactory for FitsBackend {
             .filter_map(|index| file.hdu(index))
             .map(|hdu| Hdu {
                 position: hdu.data_span().offset(),
+                header: Arc::new(hdu.header().clone()),
                 array: match hdu.payload() {
                     FitsHduPayload::Image(image) if image.is_random_groups() => None,
                     FitsHduPayload::Image(image) => {
@@ -135,8 +141,19 @@ fn write_empty_primary(io: &mut File) -> Result<Hdu> {
     io.set_len(header.len() as u64)?;
     Ok(Hdu {
         position: header.len() as u64,
+        header: parse(&header)?,
         array: Some((Bitpix::U8.to_datatype(), Shape::fixed(&[0]))),
     })
+}
+
+/// The cards of a header that [`encode_image_header`] made.
+fn parse(header: &[u8]) -> Result<Arc<FitsHeader>> {
+    header
+        .chunks_exact(FITS_CARD_LEN)
+        .map(FitsCard::parse)
+        .take_while(|card| !matches!(card, Ok(card) if card.is_end()))
+        .collect::<Result<_>>()
+        .map(|cards| Arc::new(FitsHeader::new(cards)))
 }
 
 #[derive(Clone)]
@@ -181,6 +198,7 @@ impl End {
 struct Hdu {
     /// Position of the data.
     position: u64,
+    header: Arc<FitsHeader>,
     /// The elements and the dimensions, or `None` for random groups.
     array: Option<(Datatype, Shape)>,
 }
@@ -259,6 +277,7 @@ impl OpenFile {
         }
         let start = if index == 0 { 0 } else { state.end.record };
         let header = encode_image_header(bitpix, &axes, index == 0)?;
+        let cards = parse(&header)?;
         let position = start + header.len() as u64;
         let end = End::of(position, bytes)?;
         let written = (|| {
@@ -285,6 +304,7 @@ impl OpenFile {
         state.hdus.truncate(index);
         state.hdus.push(Hdu {
             position,
+            header: cards,
             array: Some((bitpix.to_datatype(), spec.shape.clone())),
         });
         state.end = end;
@@ -373,6 +393,33 @@ impl UnifiedBackend for Backend {
     fn read_dataset_zero_copy(&self, _path: &str, _selection: &Selection) -> Result<ZeroCopyBytes> {
         Err(Error::UnsupportedFeature {
             feature: "FITS data without a copy".into(),
+        })
+    }
+
+    fn for_each_attribute_at(
+        &self,
+        path: &str,
+        visitor: &mut dyn FnMut(&str, Result<Attribute>) -> bool,
+    ) -> Result<()> {
+        if is_root(path) {
+            return Ok(());
+        }
+        let hdu = index_of(path).and_then(|index| self.0.state().hdus.get(index).cloned());
+        let hdu = hdu.ok_or_else(|| Error::NotFound { path: path.into() })?;
+        for attribute in hdu.header.attributes()? {
+            if !visitor(&attribute.name.clone(), Ok(attribute)) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_attribute(&self, _path: &str, _name: &str, _value: &AttributeValue) -> Result<()> {
+        if self.0.state().sink.is_none() {
+            return Err(Error::ReadOnly);
+        }
+        Err(Error::UnsupportedFeature {
+            feature: "change of a FITS header".into(),
         })
     }
 

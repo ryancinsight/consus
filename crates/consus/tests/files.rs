@@ -3,8 +3,8 @@
 //! `consus::File` with the backends of the default registry.
 
 use consus::{
-    Compression, Dataset, Datatype, Error, File, FileBuilder, FileOptions, Hyperslab, NodeType,
-    Result, Selection, Shape,
+    AttributeValue, Compression, Dataset, Datatype, Error, File, FileBuilder, FileOptions,
+    Hyperslab, NodeType, Result, Selection, Shape,
 };
 
 /// A folder for one test, and paths in it.
@@ -229,6 +229,78 @@ fn a_write_checks_the_type_of_its_values() {
 }
 
 #[test]
+fn an_hdf5_file_has_the_attributes_that_were_set() {
+    let folder = Folder::new();
+    let path = folder.path("attributes.h5");
+    let file = File::create(&path).expect("create");
+    let group = file.create_group("run").expect("group");
+    let dataset = group.create_dataset("data").shape(&[2]).write(&[1_u8, 2]);
+    let dataset = dataset.expect("dataset");
+    file.flush().expect("flush");
+    assert!(file.attributes().names().unwrap().is_empty());
+
+    let values: [(&str, AttributeValue); 10] = [
+        ("array", [1.5_f32, -2.5].into()),
+        ("bytes", AttributeValue::Bytes(vec![0, 1, 255])),
+        ("empty", "".into()),
+        ("float", f64::MIN_POSITIVE.into()),
+        ("int", i64::MIN.into()),
+        ("ints", [-1_i8, 2].into()),
+        ("none", AttributeValue::FloatArray(Vec::new())),
+        ("text", "größer".into()),
+        ("texts", ["a", "", "längst"].into()),
+        ("uint", u64::MAX.into()),
+    ];
+    for (name, value) in &values {
+        dataset.attributes().set(name, value.clone()).expect(name);
+    }
+    dataset.attributes().set("int", 0).expect("replace");
+    dataset.attributes().set("int", i64::MIN).expect("again");
+    file.attributes().set("title", "root").expect("root");
+    group.attributes().set("number", 7_u32).expect("group");
+    // Other data does not take them away.
+    dataset.write_raw(&Selection::All, &[3, 4]).expect("write");
+
+    let check = |file: &File| {
+        assert_eq!(file.attributes().get("title").unwrap(), "root".into());
+        let group = file.group("run").unwrap();
+        assert_eq!(group.attributes().get("number").unwrap(), 7_u64.into());
+        let dataset = group.dataset("data").unwrap();
+        assert_eq!(dataset.values::<u8>(&Selection::All).unwrap(), [3, 4]);
+        let read = dataset.attributes().read().unwrap();
+        let read: Vec<_> = read
+            .iter()
+            .map(|attribute| (attribute.name.as_str(), attribute.value.clone()))
+            .collect();
+        assert_eq!(read, values);
+        assert_eq!(
+            dataset.attributes().names().unwrap(),
+            values.each_ref().map(|(name, _)| *name)
+        );
+        assert!(matches!(
+            dataset.attributes().get("other"),
+            Err(Error::NotFound { .. })
+        ));
+    };
+    check(&file);
+    for (name, value) in [
+        ("", AttributeValue::Int(1)),
+        ("x", "a\0b".into()),
+        ("x", vec![0.0; 9000].into()),
+        ("x", AttributeValue::Bytes(Vec::new())),
+    ] {
+        assert!(dataset.attributes().set(name, value).is_err());
+    }
+    drop((file, group, dataset));
+    let file = File::open(&path).expect("open");
+    check(&file);
+    assert!(matches!(
+        file.attributes().set("title", "x"),
+        Err(Error::ReadOnly)
+    ));
+}
+
+#[test]
 fn what_cannot_be_opened_or_created_is_an_error() {
     let folder = Folder::new();
     let missing = File::open(folder.path("missing.h5"));
@@ -434,5 +506,42 @@ mod fits {
         assert!(matches!(append, Err(Error::InvalidFormat { .. })));
         drop(file);
         assert_eq!(std::fs::read(&path).unwrap(), cut);
+    }
+
+    #[test]
+    fn the_keywords_of_a_fits_header_are_attributes() {
+        let folder = Folder::new();
+        let path = folder.path("keywords.fits");
+        let file = File::create(&path).expect("create");
+        for name in ["/PRIMARY", "/HDU/1"] {
+            file.create_dataset(name)
+                .shape(&[2, 3])
+                .write(&[0_i16; 6])
+                .expect(name);
+        }
+        let check = |file: &File| {
+            assert!(file.attributes().names().unwrap().is_empty());
+            let primary = file.dataset("/PRIMARY").unwrap();
+            assert_eq!(
+                primary.attributes().names().unwrap(),
+                ["SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "EXTEND"]
+            );
+            let extension = file.dataset("/HDU/1").unwrap();
+            let get = |name| extension.attributes().get(name).unwrap();
+            assert_eq!(get("XTENSION"), "IMAGE".into());
+            assert_eq!(get("NAXIS1"), 3.into());
+            assert!(matches!(
+                extension.attributes().get("SIMPLE"),
+                Err(Error::NotFound { .. })
+            ));
+        };
+        check(&file);
+        let set = file.dataset("/HDU/1").unwrap().attributes().set("A", 1);
+        assert!(is_unsupported(&set));
+        drop(file);
+        let file = File::open(&path).expect("open");
+        check(&file);
+        let set = file.dataset("/HDU/1").unwrap().attributes().set("A", 1);
+        assert!(matches!(set, Err(Error::ReadOnly)));
     }
 }
