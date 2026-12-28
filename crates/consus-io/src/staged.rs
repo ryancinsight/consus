@@ -281,7 +281,21 @@ impl StagedWrite {
             if regular(&self.target)? != *old {
                 return Err(conflict());
             }
+            #[cfg(unix)]
             self.temp.persist(&self.target).map_err(|e| e.error)?;
+            #[cfg(windows)]
+            {
+                // MoveFileExW alone cannot replace the pinned destination.
+                // Keep normalizes the hidden attribute. std retries access
+                // denied with FileRenameInfoEx and POSIX rename semantics.
+                // Never close the old handles or unlink the destination.
+                let (file, path) = self.temp.keep().map_err(|e| e.error)?;
+                if let Err(error) = fs::rename(&path, &self.target) {
+                    drop(file);
+                    let _ = fs::remove_file(path);
+                    return Err(error);
+                }
+            }
         } else {
             // Even replace must not bypass another writer's lock by racing
             // a concurrent create between the missing-file check and rename.
@@ -381,6 +395,45 @@ mod tests {
             assert!(stage.commit().is_err());
             assert!(!target.exists());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_reader_keeps_the_previous_generation() -> io::Result<()> {
+        use std::io::Read;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("file");
+        fs::write(&path, b"first")?;
+        let mut reader = File::open(&path)?;
+        let mut stage = Source::open(&path)?.amend()?;
+        stage.write_at(0, b"second").map_err(io::Error::other)?;
+        let _published = stage.commit()?;
+        let mut old = Vec::new();
+        reader.read_to_end(&mut old)?;
+        assert_eq!(old, b"first");
+        assert_eq!(fs::read(&path)?, b"second");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            assert_eq!(path.metadata()?.file_attributes() & 2, 0);
+        }
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violation_preserves_target_and_cleans_stage() -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("file");
+        fs::write(&path, b"first")?;
+        // Permit reads and writes but deny delete sharing.
+        let _reader = File::options().read(true).share_mode(3).open(&path)?;
+        let stage = StagedWrite::new(&path, Mode::Replace)?;
+        assert!(stage.commit().is_err());
+        assert_eq!(fs::read(&path)?, b"first");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
     }
 

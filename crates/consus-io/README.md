@@ -53,6 +53,9 @@ active writers. No automatic replay or age-based deletion occurs.
   the sibling linked to the complete output. `Mode::Replace` installs a new
   regular file. It can create an absent destination and refuses a conflicting
   late create. Readers with existing handles retain the previous generation.
+  Windows replacement requires a filesystem that supports POSIX rename
+  semantics for open files and handles that allow delete sharing. If the
+  rename fails, the old target stays in place and the operation returns an error.
   Replacement does not inherit inode metadata, hard links, extended
   attributes or custom ACLs. Use a protected directory, especially on Windows.
 * Open `Source` before decoding and read through its pinned `view()`.
