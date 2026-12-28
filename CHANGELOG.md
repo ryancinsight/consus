@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- [minor] `consus-core`: `Selection::try_for_each_run` gives the runs of consecutive
+  elements of a selection, and `HyperslabDim::elements_before` and `index_at` convert
+  between indices and positions. `FileRead` has `for_each_child_at`,
+  `dataset_chunk_shape` and `dataset_compression`, which are `UnsupportedFeature` for an
+  implementation without them.
+- [minor] `consus_io::StoredArray` reads and writes a selection of an array that is
+  stored in row-major order. It reads runs that are near each other together.
+- [minor] `consus-hdf5`: `Hdf5File::read_selection` and `read_selection_into` read a part
+  of a dataset, and only the chunks that have it. `read_selection_into` reads chunked
+  datasets of any size. `Hdf5File` implements `FileRead`, and `compression_at` is the
+  compression of a dataset.
+- [minor] `consus_hdf5::file::writer::Hdf5TreeWriter` takes groups and datasets by path in
+  any order, and writes them to a file at once. Each commit makes the file complete.
+- [minor] `consus-fits` reads and writes any selection of the pixels of an image and of
+  the rows of a table, where it took contiguous rows of a table only.
+
 ### Fixed
 
 - [patch] Python binding: `attributes_at` returns the text of a variable-length
@@ -15,6 +33,13 @@
 - [patch] Python binding: `max_chunk_bytes` of `ZarrArray.from_store` is the most that
   a chunk may decode to, 64 MiB if it is not given
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
+- [patch] `consus-core`: `HyperslabDim` and `Hyperslab` do not overflow for any values.
+  `is_valid_for_extent` is false for blocks that overlap, are empty, or have a stride of
+  zero, as in libhdf5. A selection past `usize::MAX` was valid in a release build
+  ([#319](https://github.com/ryancinsight/consus/issues/319)).
+- [patch] `consus-hdf5` writes the fill value of `DatasetCreationProps` to the file, and
+  refuses one that is not one element in every layout. It filled the edge chunks with it
+  only. The level of Zstandard is written, too.
 
 ## [consus 0.7.0]
 
