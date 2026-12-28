@@ -105,6 +105,9 @@ pub fn read_inner_chunk_from_shard(
 #[cfg(feature = "alloc")]
 pub fn write_shard(inner_chunks: &BTreeMap<usize, Vec<u8>>, total_inner_chunks: usize) -> Vec<u8> {
     ShardIndex::raw(total_inner_chunks)
-        .and_then(|index| index.write(inner_chunks))
+        .and_then(|index| {
+            let stored = inner_chunks.range(..total_inner_chunks);
+            index.write(stored.map(|(&number, chunk)| (number, chunk.as_slice())))
+        })
         .expect("memory for the shard")
 }

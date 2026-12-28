@@ -412,15 +412,19 @@ fn a_caller_can_raise_and_lower_the_budget() {
             matches!(read(&tight), Err(ChunkError::StoreError(_))),
             "{name}"
         );
-        if is_sharded {
-            continue;
+        if !is_sharded {
+            let read = |budget| read_chunk_with_budget(&store, "a", &[0, 0], &meta, budget);
+            assert_eq!(read(&room).expect("chunk"), data, "{name}");
+            // A chunk without codecs is what the store has, and nothing expands.
+            assert_eq!(read(&tight).is_ok(), name.is_empty(), "{name}");
         }
 
-        let read = |budget| read_chunk_with_budget(&store, "a", &[0, 0], &meta, budget);
-        assert_eq!(read(&room).expect("chunk"), data, "{name}");
-        // A chunk without codecs is what the store has, and nothing expands.
-        assert_eq!(read(&tight).is_ok(), name.is_empty(), "{name}");
-
+        // The chunk that has the element is over the budget, also if it is not stored.
+        let mut empty = InMemoryStore::new();
+        let written =
+            write_array_selection_with_budget(&mut empty, "a", &one, &meta, &[99], &tight);
+        assert!(matches!(written, Err(ChunkError::StoreError(_))), "{name}");
+        assert!(empty.is_empty(), "{name}");
         let mut write =
             |budget| write_array_selection_with_budget(&mut store, "a", &one, &meta, &[99], budget);
         assert!(

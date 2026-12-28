@@ -16,13 +16,15 @@ use crate::shard::{ShardIndex, ShardingConfig};
 #[cfg(feature = "alloc")]
 use crate::store::Store;
 #[cfg(feature = "alloc")]
-use alloc::{borrow::Cow, collections::BTreeMap, string::ToString, vec::Vec};
+use alloc::{borrow::Cow, string::ToString, vec::Vec};
 #[cfg(feature = "alloc")]
 use consus_core::ParseBudget;
 
 /// The index of a shard, and where the inner chunks are in it.
 #[cfg(feature = "alloc")]
 struct InnerGrid {
+    /// The number of inner chunks in a shard.
+    chunks: usize,
     index: ShardIndex,
     strides: Vec<usize>,
 }
@@ -51,6 +53,7 @@ impl InnerGrid {
             .map_err(ChunkError::from_compression)?
             .ok_or(ChunkError::ChunkSizeOverflow)?;
         Ok(Self {
+            chunks: total,
             index,
             strides: strides(per_dim.into_iter(), 'C'),
         })
@@ -142,6 +145,8 @@ pub(crate) fn read_array_sharded<S: Store>(
 /// A shard of which the selection has every element in the array is replaced. Any other
 /// is read, and the inner chunks that the selection does not touch are copied as they are
 /// stored.
+///
+/// The caller checks the size of an inner chunk, if the metadata is not its own.
 #[cfg(feature = "alloc")]
 pub(crate) fn write_steps_sharded<S: Store>(
     store: &mut S,
@@ -150,7 +155,6 @@ pub(crate) fn write_steps_sharded<S: Store>(
     meta: &ArrayMetadata,
     shard_cfg: &ShardingConfig,
     data: &[u8],
-    budget: &ParseBudget,
 ) -> Result<(), ChunkError> {
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
     let mut layout = ChunkLayout::new(&shard_cfg.inner_chunk_shape, 'C', element_size)?;
@@ -179,12 +183,24 @@ pub(crate) fn write_steps_sharded<S: Store>(
                 Err(error) => return Err(ChunkError::StoreError(error.to_string())),
             }
         };
-        let mut inner_chunks: BTreeMap<usize, Cow<'_, [u8]>> = BTreeMap::new();
+        // The inner chunks by number, of which the index has as many.
+        let mut inner_chunks: Vec<Option<Cow<'_, [u8]>>> = Vec::new();
+        inner_chunks
+            .try_reserve_exact(grid.chunks)
+            .map_err(|_| ChunkError::AllocationFailed)?;
+        inner_chunks.resize(grid.chunks, None);
         if let Some(stored) = &stored {
             let shard = grid.index.open(stored);
-            for chunk in shard.map_err(|_| ChunkError::DecompressFailed)?.chunks() {
+            let shard = shard.map_err(|_| ChunkError::DecompressFailed)?;
+            // Entries that overlap would make the new shard larger than the stored one,
+            // up to its size for each entry.
+            let mut left = shard.data_size();
+            for chunk in shard.chunks() {
                 let (number, chunk) = chunk.map_err(|_| ChunkError::DecompressFailed)?;
-                inner_chunks.insert(number, Cow::Borrowed(chunk));
+                left = left
+                    .checked_sub(chunk.len())
+                    .ok_or(ChunkError::DecompressFailed)?;
+                inner_chunks[number] = Some(Cow::Borrowed(chunk));
             }
         }
 
@@ -193,10 +209,9 @@ pub(crate) fn write_steps_sharded<S: Store>(
         let mut inner = shards.inside(&shard_cfg.inner_chunk_shape)?;
         while let Some(spans) = inner.next() {
             let number = grid.number(spans);
-            let mut changed = match inner_chunks.get(&number) {
+            let mut changed = match &inner_chunks[number] {
                 Some(stored) if !spans.iter().all(Span::has_all) => {
-                    let bytes = checked_chunk_bytes(layout.elements(), element_size, budget)?;
-                    let chunk = codecs.decode(Cow::Borrowed(stored.as_ref()), bytes)?;
+                    let chunk = codecs.decode(Cow::Borrowed(stored.as_ref()), layout.bytes())?;
                     (!chunk.is_empty()).then(|| chunk.into_owned())
                 }
                 _ => None,
@@ -208,11 +223,12 @@ pub(crate) fn write_steps_sharded<S: Store>(
             let chunk_strides = layout.strides_in(chunk.len(), spans)?;
             region.scatter(spans, (data, &data_strides), (chunk, chunk_strides))?;
             let encoded = codecs.encode(chunk)?.into_owned();
-            inner_chunks.insert(number, Cow::Owned(encoded));
+            inner_chunks[number] = Some(Cow::Owned(encoded));
         }
+        let inner_chunks = inner_chunks.iter().enumerate();
         let shard = grid
             .index
-            .write(&inner_chunks)
+            .write(inner_chunks.filter_map(|(number, chunk)| Some((number, chunk.as_deref()?))))
             .ok_or(ChunkError::AllocationFailed)?;
         store
             .set(&key, &shard)

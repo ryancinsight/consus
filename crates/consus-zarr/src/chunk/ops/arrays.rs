@@ -3,7 +3,7 @@
 #[cfg(feature = "alloc")]
 use super::{
     ChunkCodecs, ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, checked_chunk_bytes,
-    chunk_key_for_array, chunk_order, read_array_sharded, read_chunk_with_budget,
+    chunk_key_for_array, chunk_order, full_chunk_bytes, read_array_sharded, read_chunk_with_budget,
     selected_elements, strides, try_expand_fill_value, write_steps_sharded,
 };
 #[cfg(feature = "alloc")]
@@ -204,7 +204,10 @@ pub fn write_array_selection_with_budget<S: Store>(
         return Err(ChunkError::UnexpectedLength);
     }
     if let Some(shard_cfg) = crate::shard::extract_sharding_config(&meta.codecs) {
-        return write_steps_sharded(store, array_key, &steps, meta, &shard_cfg, data, budget);
+        if elements > 0 {
+            full_chunk_bytes(&shard_cfg.inner_chunk_shape, element_size, budget)?;
+        }
+        return write_steps_sharded(store, array_key, &steps, meta, &shard_cfg, data);
     }
     let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     if elements > 0 {
@@ -246,10 +249,10 @@ pub fn write_array<S: Store>(
     }
     // The array replaces every chunk, so none is read under the budget, and the
     // writer's own chunk is no untrusted declaration.
-    let budget = ParseBudget::DEFAULT;
     if let Some(shard_cfg) = crate::shard::extract_sharding_config(&meta.codecs) {
-        return write_steps_sharded(store, array_key, &steps, meta, &shard_cfg, data, &budget);
+        return write_steps_sharded(store, array_key, &steps, meta, &shard_cfg, data);
     }
+    let budget = ParseBudget::DEFAULT;
     let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     write_steps(store, array_key, &steps, meta, layout, data, &budget)
 }

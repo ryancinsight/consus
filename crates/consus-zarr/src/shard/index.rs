@@ -1,6 +1,6 @@
 //! The index of a shard: where it is, how it is encoded, and what it says.
 
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use core::ops::Range;
 
 use consus_core::{Error, Result};
@@ -138,16 +138,13 @@ impl ShardIndex {
         })
     }
 
-    /// A shard of the inner chunks that have a number below that of the chunks in a
-    /// shard, or `None` if there is no memory for it.
-    pub(crate) fn write<C: AsRef<[u8]>>(
+    /// A shard of `inner_chunks`, each with its number, which is below that of the chunks
+    /// in a shard. `None` if there is no memory for it.
+    pub(crate) fn write<'c>(
         &self,
-        inner_chunks: &BTreeMap<usize, C>,
+        inner_chunks: impl Iterator<Item = (usize, &'c [u8])> + Clone,
     ) -> Option<Vec<u8>> {
-        let stored = || {
-            let chunks = inner_chunks.range(..self.chunks);
-            chunks.map(|(&number, chunk)| (number, chunk.as_ref()))
-        };
+        let stored = || inner_chunks.clone();
         let data_size = stored().map(|(_, chunk)| chunk.len()).sum::<usize>();
         let mut shard = Vec::new();
         shard
@@ -208,6 +205,11 @@ pub(crate) struct OpenShard<'s> {
 }
 
 impl<'s> OpenShard<'s> {
+    /// The size of what is not the index.
+    pub(crate) fn data_size(&self) -> usize {
+        self.data.len()
+    }
+
     /// The stored bytes of every inner chunk in the shard, with their numbers.
     ///
     /// # Errors

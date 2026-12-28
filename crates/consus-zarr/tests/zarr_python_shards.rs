@@ -493,3 +493,23 @@ fn a_write_copies_the_inner_chunks_that_it_does_not_touch() {
         [6, 7, 8, 9, 5]
     );
 }
+
+/// Each entry is copied, so a small shard with many entries for the same bytes would
+/// become a large one.
+#[test]
+fn a_write_refuses_entries_that_overlap() {
+    let meta = sharded(sharding(json!({
+        "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+    })));
+    let shard = [vec![1, 2, 3], entries([0, 2, 1, 2], u64::to_le_bytes)].concat();
+    let mut store = InMemoryStore::new();
+    store.set("a/c/0", &shard).unwrap();
+    let one = Selection::from_steps(vec![SelectionStep {
+        start: 0,
+        count: 1,
+        stride: 1,
+    }]);
+    let written = write_array_selection(&mut store, "a", &one, &meta, &[9]);
+    assert_eq!(written, Err(ChunkError::DecompressFailed));
+    assert_eq!(store.get("a/c/0").unwrap(), shard);
+}
