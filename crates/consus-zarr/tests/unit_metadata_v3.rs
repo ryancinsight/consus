@@ -19,6 +19,7 @@ use consus_zarr::chunk::{Selection, read_array, write_array};
 use consus_zarr::metadata::{ArrayMetadata, ArrayMetadataV2, FillValue, ZarrJson};
 use consus_zarr::store::{InMemoryStore, Store};
 use consus_zarr::write_zarr_json;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
@@ -1370,6 +1371,15 @@ fn only_a_complex_array_has_a_pair_as_its_fill_value() {
         assert_eq!(through_v2(v2("<U5", json!(text))), Some(json!(text)));
     }
     let pair = json!([1.0, "NaN"]);
+    // Also where the functions of the type are called, and not those of the trait.
+    assert!(ZarrJson::deserialize(v3("string", pair.clone())).is_err());
+    assert!(ArrayMetadataV2::deserialize(v2("<U5", pair.clone())).is_err());
+    let complex = ZarrJson::deserialize(v3("complex64", pair.clone())).unwrap();
+    let again = ZarrJson::serialize(&complex, serde_json::value::Serializer).unwrap();
+    assert_eq!(again["fill_value"], pair);
+    let complex = ArrayMetadataV2::deserialize(v2("<c8", pair.clone())).unwrap();
+    let again = ArrayMetadataV2::serialize(&complex, serde_json::value::Serializer).unwrap();
+    assert_eq!(again["fill_value"], pair);
     assert_eq!(through_v3(v3("string", pair.clone())), None);
     assert_eq!(through_v2(v2("<U5", pair.clone())), None);
     assert_eq!(

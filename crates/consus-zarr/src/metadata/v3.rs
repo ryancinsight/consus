@@ -54,7 +54,8 @@ use serde::{Deserialize, Serialize};
 use super::codec::config_text;
 #[cfg(feature = "alloc")]
 use super::{
-    ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, ZarrVersion, fill_json,
+    ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, ZarrVersion,
+    fill_json::FillDocument,
 };
 
 // ---------------------------------------------------------------------------
@@ -66,7 +67,7 @@ use super::{
 /// Parsed from the `zarr.json` file in the array or group directory.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(remote = "Self", tag = "node_type", rename_all = "snake_case")]
+#[serde(try_from = "Document", into = "Document")]
 pub enum ZarrJson {
     /// An N-dimensional array node.
     Array {
@@ -83,15 +84,12 @@ pub enum ZarrJson {
         /// Codec chain applied to each chunk.
         codecs: Vec<CodecSpec>,
         /// Fill value when regions are uninitialized.
-        #[serde(default)]
         fill_value: FillValueJsonV3,
         /// The memory order of the v2 array that the metadata is from. Zarr v3 has no
         /// such field, and `zarr-python` refuses a document that has it, so
         /// `"C"`, which is the order of every v3 chunk, is not written.
-        #[serde(default = "default_order", skip_serializing_if = "is_default_order")]
         order: char,
         /// Dimension names (optional, for CF conventions).
-        #[serde(default)]
         dimension_names: Option<Vec<String>>,
     },
     /// A group node.
@@ -99,31 +97,118 @@ pub enum ZarrJson {
         /// Must be 3 for Zarr v3.
         zarr_format: u32,
         /// Group codec chain (typically empty in current zarr-python).
-        #[serde(default)]
         codecs: Vec<CodecSpec>,
         /// Custom attributes.
+        attributes: Option<serde_json::Map<String, serde_json::Value>>,
+    },
+}
+
+/// A `zarr.json` document, where the fill value can be a pair.
+#[cfg(feature = "alloc")]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "node_type", rename_all = "snake_case")]
+enum Document {
+    Array {
+        zarr_format: u32,
+        shape: Vec<usize>,
+        data_type: String,
+        chunk_grid: ChunkGrid,
+        chunk_key_encoding: ChunkKeyEncodingV3,
+        codecs: Vec<CodecSpec>,
+        #[serde(default)]
+        fill_value: FillDocument<FillValueJsonV3>,
+        #[serde(default = "default_order", skip_serializing_if = "is_default_order")]
+        order: char,
+        #[serde(default)]
+        dimension_names: Option<Vec<String>>,
+    },
+    Group {
+        zarr_format: u32,
+        #[serde(default)]
+        codecs: Vec<CodecSpec>,
         #[serde(default)]
         attributes: Option<serde_json::Map<String, serde_json::Value>>,
     },
 }
 
-// `remote` makes functions of the type from the derived code, which these call.
 #[cfg(feature = "alloc")]
-impl Serialize for ZarrJson {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Array { data_type, .. } if fill_json::is_complex(data_type) => {
-                fill_json::serialize_complex(serializer, |json| Self::serialize(self, json))
-            }
-            _ => Self::serialize(self, serializer),
-        }
+impl TryFrom<Document> for ZarrJson {
+    type Error = String;
+
+    fn try_from(document: Document) -> Result<Self, String> {
+        Ok(match document {
+            Document::Array {
+                zarr_format,
+                shape,
+                data_type,
+                chunk_grid,
+                chunk_key_encoding,
+                codecs,
+                fill_value,
+                order,
+                dimension_names,
+            } => Self::Array {
+                fill_value: fill_value.into_fill(&data_type, FillValueJsonV3::String)?,
+                zarr_format,
+                shape,
+                data_type,
+                chunk_grid,
+                chunk_key_encoding,
+                codecs,
+                order,
+                dimension_names,
+            },
+            Document::Group {
+                zarr_format,
+                codecs,
+                attributes,
+            } => Self::Group {
+                zarr_format,
+                codecs,
+                attributes,
+            },
+        })
     }
 }
 
 #[cfg(feature = "alloc")]
-impl<'de> Deserialize<'de> for ZarrJson {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        fill_json::deserialize_array(deserializer, "data_type", Self::deserialize)
+impl From<ZarrJson> for Document {
+    fn from(json: ZarrJson) -> Self {
+        match json {
+            ZarrJson::Array {
+                zarr_format,
+                shape,
+                data_type,
+                chunk_grid,
+                chunk_key_encoding,
+                codecs,
+                fill_value,
+                order,
+                dimension_names,
+            } => Self::Array {
+                fill_value: FillDocument::new(fill_value, &data_type, |fill| match fill {
+                    FillValueJsonV3::String(text) => Some(text),
+                    _ => None,
+                }),
+                zarr_format,
+                shape,
+                data_type,
+                chunk_grid,
+                chunk_key_encoding,
+                codecs,
+                order,
+                dimension_names,
+            },
+            ZarrJson::Group {
+                zarr_format,
+                codecs,
+                attributes,
+            } => Self::Group {
+                zarr_format,
+                codecs,
+                attributes,
+            },
+        }
     }
 }
 
@@ -290,7 +375,7 @@ pub enum FillValueJsonV3 {
     /// Before `String`, which takes every string that an earlier variant does not.
     Special(V3SpecialFillValue),
     /// String fill value, or the JSON of the pair of a complex number.
-    String(#[serde(deserialize_with = "super::fill_json::text_or_pair")] String),
+    String(String),
 }
 
 /// Special floating-point fill values in Zarr v3.
