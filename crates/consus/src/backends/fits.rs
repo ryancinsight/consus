@@ -75,13 +75,26 @@ impl BackendFactory for FitsBackend {
                 },
             })
             .collect();
-        FitsBackend::backend(path, io, hdus, writable, false)
+        let last = file
+            .hdu_count()
+            .checked_sub(1)
+            .and_then(|last| file.hdu(last))
+            .ok_or_else(|| Error::InvalidFormat {
+                message: "FITS file without an HDU".into(),
+            })?
+            .data_span();
+        let end = End {
+            data: last.offset() + last.logical_len() as u64,
+            record: last.end_offset()?,
+        };
+        FitsBackend::backend(path, io, hdus, end, writable, false)
     }
 
     fn create(&self, path: &str, options: &FileOptions) -> Result<Arc<dyn UnifiedBackend>> {
         let mut io = create_file(path, options)?;
         let primary = write_empty_primary(&mut io)?;
-        FitsBackend::backend(path, io, vec![primary], true, true)
+        let end = End::of(primary.position, 0)?;
+        FitsBackend::backend(path, io, vec![primary], end, true, true)
     }
 }
 
@@ -90,12 +103,14 @@ impl FitsBackend {
         path: &str,
         io: File,
         hdus: Vec<Hdu>,
+        end: End,
         writable: bool,
         replaceable_primary: bool,
     ) -> Result<Arc<dyn UnifiedBackend>> {
         let state = State {
             sink: writable.then(|| io.try_clone()).transpose()?,
             hdus,
+            end,
             replaceable_primary,
         };
         Ok(Arc::new(Backend(Arc::new(OpenFile {
@@ -137,8 +152,29 @@ struct State {
     /// `None` if the file is open for reading.
     sink: Option<File>,
     hdus: Vec<Hdu>,
+    end: End,
     /// Whether the only HDU is the one that a new file starts with.
     replaceable_primary: bool,
+}
+
+/// Where the last HDU ends. A file can be longer, with zeros, or lack the padding.
+#[derive(Clone, Copy)]
+struct End {
+    /// The end of the data, with the heap of a table.
+    data: u64,
+    /// The end of the last record, where the next HDU starts.
+    record: u64,
+}
+
+impl End {
+    fn of(position: u64, bytes: usize) -> Result<Self> {
+        let data = position.checked_add(bytes as u64);
+        let record = data.and_then(|data| data.checked_next_multiple_of(RECORD as u64));
+        match (data, record) {
+            (Some(data), Some(record)) => Ok(Self { data, record }),
+            _ => Err(Error::Overflow),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -215,16 +251,20 @@ impl OpenFile {
                 ),
             });
         }
-        let start = if index == 0 { 0 } else { sink.len()? };
+        let length = sink.len()?;
+        if length < state.end.data {
+            return Err(Error::InvalidFormat {
+                message: "the last HDU of the FITS file is cut short".into(),
+            });
+        }
+        let start = if index == 0 { 0 } else { state.end.record };
         let header = encode_image_header(bitpix, &axes, index == 0)?;
         let position = start + header.len() as u64;
-        let end = position
-            .checked_add(bytes as u64)
-            .and_then(|end| end.checked_next_multiple_of(RECORD as u64))
-            .ok_or(Error::Overflow)?;
+        let end = End::of(position, bytes)?;
         let written = (|| {
-            // The end of the last record, and an image without data, are zeros.
-            sink.set_len(end)?;
+            // The end of the last record, and an image without data, are zeros, as are
+            // the bytes that a file can have after its last HDU.
+            sink.set_len(end.record)?;
             if let Some(data) = &data {
                 sink.write_at(position, data)?;
             }
@@ -235,7 +275,10 @@ impl OpenFile {
             let _ = if index == 0 {
                 write_empty_primary(sink).map(drop)
             } else {
-                sink.set_len(start).map_err(Error::from)
+                // As it was, with zeros after the last HDU.
+                sink.set_len(start.min(length))
+                    .and_then(|()| sink.set_len(length))
+                    .map_err(Error::from)
             };
             return Err(error);
         }
@@ -244,6 +287,7 @@ impl OpenFile {
             position,
             array: Some((bitpix.to_datatype(), spec.shape.clone())),
         });
+        state.end = end;
         state.replaceable_primary = false;
         Ok(())
     }

@@ -385,4 +385,54 @@ mod fits {
         assert_eq!(values(&image), [10.0, 2.0, 30.0, 40.0, 5.0, 60.0]);
         assert_eq!(values(&file.dataset("/HDU/2").unwrap()), [9.0]);
     }
+
+    #[test]
+    fn an_append_starts_where_the_last_hdu_ends() {
+        let folder = Folder::new();
+        let path = folder.path("ends.fits");
+        let file = File::create(&path).expect("create");
+        file.create_dataset("/PRIMARY")
+            .shape(&[3])
+            .write(&[1_i16, 2, 3])
+            .expect("primary");
+        drop(file);
+        let whole = std::fs::read(&path).expect("read");
+        let open = || FileBuilder::new().path(&path).write(true).open();
+        let data_end = 2880 + 6;
+        // Zeros after the last record, and a last record without all of its padding.
+        for length in [5760, 5860, 8640, 11_521, 20_000, data_end, 4000] {
+            let mut bytes = whole.clone();
+            bytes.resize(length, 0);
+            std::fs::write(&path, bytes).expect("write");
+            let file = open().expect("open");
+            // The second starts at the end of the first.
+            for (name, value) in [("/HDU/1", 7_u8), ("/HDU/2", 8)] {
+                file.create_dataset(name)
+                    .shape(&[2, 2])
+                    .write(&[value; 4])
+                    .expect("append");
+            }
+            drop(file);
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 5 * 2880 + 2880);
+            let file = File::open(&path).expect("open again");
+            assert_eq!(file.group("/").unwrap().num_children().unwrap(), 3);
+            for (name, expected) in [
+                ("/PRIMARY", &[1.0, 2.0, 3.0][..]),
+                ("/HDU/1", &[7.0; 4]),
+                ("/HDU/2", &[8.0; 4]),
+            ] {
+                let dataset = file.dataset(name).expect(name);
+                assert_eq!(values(&dataset), expected, "{length} {name}");
+            }
+        }
+
+        // An image whose data is cut short stays as it is.
+        let cut = &whole[..data_end - 1];
+        std::fs::write(&path, cut).expect("write");
+        let file = open().expect("open");
+        let append = file.create_dataset("/HDU/1").shape(&[1]).write(&[1_u8]);
+        assert!(matches!(append, Err(Error::InvalidFormat { .. })));
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), cut);
+    }
 }

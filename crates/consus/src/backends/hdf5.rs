@@ -32,6 +32,8 @@ use std::{
 /// A new dataset is contiguous, unless it has a chunk shape, compression or an unlimited
 /// dimension. The last two need chunks, whose shape is that which h5py would take. The
 /// whole of a dataset is written at once, and in place of what was written before.
+///
+/// HDF5 has no type for `bool`. It is stored, and read, as an unsigned integer of 8 bits.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Hdf5Backend;
 
