@@ -15,7 +15,7 @@
 //! The CRC-32/ISO-HDLC check value for the ASCII string `"123456789"` is
 //! `0xCBF43926`. This is verified in the unit tests below.
 
-use super::reflected::{fold, reflected_table};
+use super::reflected::{Tables, fold, reflected_tables};
 use super::traits::Checksum;
 
 /// IEEE 802.3 CRC-32 polynomial in reflected (bit-reversed) form.
@@ -27,8 +27,8 @@ const INIT: u32 = 0xFFFF_FFFF;
 /// XOR mask applied at finalization (all bits set, producing the complement).
 const XOROUT: u32 = 0xFFFF_FFFF;
 
-/// Compile-time CRC-32 lookup table (256 entries).
-const CRC_TABLE: [u32; 256] = reflected_table(POLYNOMIAL);
+/// Compile-time CRC-32 lookup tables.
+static CRC_TABLES: Tables = reflected_tables(POLYNOMIAL);
 
 /// CRC-32 checksum (IEEE 802.3 polynomial).
 ///
@@ -39,13 +39,13 @@ const CRC_TABLE: [u32; 256] = reflected_table(POLYNOMIAL);
 ///
 /// ## Algorithm
 ///
-/// Standard table-driven CRC-32 with byte-at-a-time processing.
-/// The lookup table is computed at compile time using const evaluation.
+/// Table-driven CRC-32 that processes 16 bytes at a time.
+/// The lookup tables are computed at compile time using const evaluation.
 ///
 /// ## State machine
 ///
 /// - **Initial state**: `0xFFFF_FFFF`
-/// - **Update rule**: `state = CRC_TABLE[((state ^ byte) & 0xFF) as usize] ^ (state >> 8)`
+/// - **Update rule**: `state = CRC_TABLES[0][((state ^ byte) & 0xFF) as usize] ^ (state >> 8)`
 /// - **Finalization**: `state ^ 0xFFFF_FFFF`
 ///
 /// The pre- and post-conditioning with `0xFFFF_FFFF` ensures that leading
@@ -89,13 +89,13 @@ impl Checksum for Crc32 {
     /// Feed `data` into the running CRC-32 computation.
     ///
     /// For each byte `b` in `data`:
-    ///   `state = CRC_TABLE[((state ^ b) & 0xFF) as usize] ^ (state >> 8)`
+    ///   `state = CRC_TABLES[0][((state ^ b) & 0xFF) as usize] ^ (state >> 8)`
     ///
     /// This is incremental: `update(a); update(b)` produces the same
     /// result as `update(a ++ b)`.
     #[inline]
     fn update(&mut self, data: &[u8]) {
-        self.state = fold(self.state, &CRC_TABLE, data);
+        self.state = fold(self.state, &CRC_TABLES, data);
     }
 
     /// Return the finalized CRC-32 value.
@@ -176,8 +176,8 @@ mod tests {
 
     /// Verify CRC table entries against the bit-at-a-time algorithm.
     ///
-    /// `CRC_TABLE[0]` must be 0 (zero input, 8 zero-bit shifts, no XOR).
-    /// `CRC_TABLE[i]` is the result of running 8 iterations of the
+    /// `CRC_TABLES[0][0]` must be 0 (zero input, 8 zero-bit shifts, no XOR).
+    /// `CRC_TABLES[0][i]` is the result of running 8 iterations of the
     /// reflected-polynomial division on byte value `i`.
     ///
     /// For i=1: the first iteration XORs with the polynomial, then 7
@@ -198,13 +198,13 @@ mod tests {
             v
         }
 
-        assert_eq!(CRC_TABLE[0], 0x0000_0000);
-        assert_eq!(CRC_TABLE[0], crc_entry(0x00));
-        // CRC_TABLE[1] = 0x77073096 (not the raw polynomial; the byte
+        assert_eq!(CRC_TABLES[0][0], 0x0000_0000);
+        assert_eq!(CRC_TABLES[0][0], crc_entry(0x00));
+        // CRC_TABLES[0][1] = 0x77073096 (not the raw polynomial; the byte
         // value 0x01 undergoes all 8 shift-and-XOR iterations).
-        assert_eq!(CRC_TABLE[1], 0x7707_3096);
-        assert_eq!(CRC_TABLE[1], crc_entry(0x01));
-        assert_eq!(CRC_TABLE[255], crc_entry(0xFF));
+        assert_eq!(CRC_TABLES[0][1], 0x7707_3096);
+        assert_eq!(CRC_TABLES[0][1], crc_entry(0x01));
+        assert_eq!(CRC_TABLES[0][255], crc_entry(0xFF));
     }
 
     /// Single-byte CRC values for boundary bytes 0x00 and 0xFF.
@@ -212,15 +212,15 @@ mod tests {
     fn single_byte_boundary() {
         // CRC of a single 0x00 byte:
         // state = INIT, index = (0xFFFFFFFF ^ 0) & 0xFF = 0xFF
-        // state = CRC_TABLE[0xFF] ^ (0xFFFFFFFF >> 8) = CRC_TABLE[255] ^ 0x00FFFFFF
+        // state = CRC_TABLES[0][0xFF] ^ (0xFFFFFFFF >> 8) = CRC_TABLES[0][255] ^ 0x00FFFFFF
         // finalize = state ^ 0xFFFFFFFF
         let crc_zero = Crc32::compute_slice(&[0x00]);
-        let expected_zero = (CRC_TABLE[255] ^ 0x00FF_FFFF) ^ XOROUT;
+        let expected_zero = (CRC_TABLES[0][255] ^ 0x00FF_FFFF) ^ XOROUT;
         assert_eq!(crc_zero, expected_zero);
 
         let crc_ff = Crc32::compute_slice(&[0xFF]);
         // index = (0xFFFFFFFF ^ 0xFF) & 0xFF = 0x00
-        // state = CRC_TABLE[0] ^ (0xFFFFFFFF >> 8) = 0 ^ 0x00FFFFFF = 0x00FFFFFF
+        // state = CRC_TABLES[0][0] ^ (0xFFFFFFFF >> 8) = 0 ^ 0x00FFFFFF = 0x00FFFFFF
         // finalize = 0x00FFFFFF ^ 0xFFFFFFFF = 0xFF000000
         assert_eq!(crc_ff, 0xFF00_0000);
     }

@@ -18,7 +18,7 @@
 //! `0xE3069283` (the standard vector, distinct from IEEE's `0xCBF43926`).
 //! Verified in the unit tests below.
 
-use super::reflected::{fold, reflected_table};
+use super::reflected::{Tables, fold, reflected_tables};
 use super::traits::Checksum;
 
 /// Castagnoli CRC-32C polynomial in reflected (bit-reversed) form.
@@ -30,15 +30,15 @@ const INIT: u32 = 0xFFFF_FFFF;
 /// XOR mask applied at finalization (all bits set, producing the complement).
 const XOROUT: u32 = 0xFFFF_FFFF;
 
-/// Compile-time CRC-32C lookup table (256 entries).
-const CRC_TABLE: [u32; 256] = reflected_table(POLYNOMIAL);
+/// Compile-time CRC-32C lookup tables.
+static CRC_TABLES: Tables = reflected_tables(POLYNOMIAL);
 
 /// CRC-32C checksum (Castagnoli polynomial).
 ///
 /// ## State machine
 ///
 /// - **Initial state**: `0xFFFF_FFFF`
-/// - **Update rule**: `state = CRC_TABLE[((state ^ byte) & 0xFF)] ^ (state >> 8)`
+/// - **Update rule**: `state = CRC_TABLES[0][((state ^ byte) & 0xFF)] ^ (state >> 8)`
 /// - **Finalization**: `state ^ 0xFFFF_FFFF`
 ///
 /// The pre- and post-conditioning ensures leading and trailing zero bytes
@@ -61,7 +61,7 @@ impl Crc32c {
     #[inline]
     #[must_use]
     pub fn compute_slice(data: &[u8]) -> u32 {
-        fold(INIT, &CRC_TABLE, data) ^ XOROUT
+        fold(INIT, &CRC_TABLES, data) ^ XOROUT
     }
 }
 
@@ -77,7 +77,7 @@ impl Checksum for Crc32c {
 
     #[inline]
     fn update(&mut self, data: &[u8]) {
-        self.state = fold(self.state, &CRC_TABLE, data);
+        self.state = fold(self.state, &CRC_TABLES, data);
     }
 
     #[inline]

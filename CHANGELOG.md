@@ -37,6 +37,12 @@
 - [minor] `consus_core::AttributeValue` is made from numbers, strings and arrays of them
   with `From`.
 
+### Changed
+
+- [patch] `Crc32` and `Crc32c` of `consus-compression` process 16 bytes at a time and not one,
+  which is about four times as fast. Zarr chunks and shard indexes with a `crc32c` codec use
+  the latter.
+
 ### Fixed
 
 - [patch] `consus::Dataset::chunk_shape` and `compression` are those of the dataset. They
