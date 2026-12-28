@@ -339,13 +339,24 @@ fn naxis_outside_the_standard_range_is_rejected_before_allocating() {
 
 #[test]
 fn an_encoded_header_is_that_of_the_image() {
-    for (primary, name) in [(true, "SIMPLE"), (false, "XTENSION")] {
-        for axes in [&[][..], &[3, 2], &[1, 2, 3, 4, 5, 6, 7, 8, 9]] {
-            let bytes = encode_image_header(Bitpix::F32, axes, primary).expect("header");
-            assert_eq!(bytes.len(), 2880);
-            assert!(bytes.starts_with(name.as_bytes()));
-            let header = crate::header::parser::parse_header_bytes(&bytes).expect("parse");
-            let image = FitsImageDescriptor::from_header(&header).expect("image");
+    use crate::{file::FitsFile, hdu::FitsHduPayload};
+
+    for axes in [&[][..], &[3, 2], &[1, 2, 1, 2, 1, 2, 1, 2, 1]] {
+        let mut file = Vec::new();
+        for primary in [true, false] {
+            let header = encode_image_header(Bitpix::F32, axes, primary).expect("header");
+            assert_eq!(header.len(), 2880);
+            file.extend(header);
+            if !axes.is_empty() {
+                file.extend([0; 2880]);
+            }
+        }
+        let file = FitsFile::open(consus_io::MemCursor::from_bytes(file)).expect("open");
+        assert_eq!(file.hdu_count(), 2);
+        for index in 0..2 {
+            let FitsHduPayload::Image(image) = file.hdu(index).expect("HDU").payload() else {
+                panic!("not an image");
+            };
             assert_eq!(image.bitpix(), Bitpix::F32);
             let expected = if axes.is_empty() { &[0][..] } else { axes };
             assert_eq!(image.shape().current_dims().as_slice(), expected);
