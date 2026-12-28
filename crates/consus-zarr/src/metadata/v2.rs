@@ -102,7 +102,10 @@ pub struct ArrayMetadataV2 {
     ///
     /// Zarr v2 commonly uses `"."` for keys like `"0.1"`, while some stores
     /// may use `"/"` for nested chunk paths.
-    #[serde(default = "default_dimension_separator")]
+    #[serde(
+        default = "default_dimension_separator",
+        deserialize_with = "dimension_separator"
+    )]
     pub dimension_separator: String,
 }
 
@@ -112,6 +115,19 @@ fn default_order() -> char {
 
 fn default_dimension_separator() -> String {
     ".".to_string()
+}
+
+/// Read a separator. The chunks of an array with another one than these would not be
+/// found, and it would read as fill values.
+fn dimension_separator<'de, D: serde::Deserializer<'de>>(json: D) -> Result<String, D::Error> {
+    let separator = String::deserialize(json)?;
+    if matches!(separator.as_str(), "." | "/") {
+        Ok(separator)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "unknown dimension separator {separator:?}"
+        )))
+    }
 }
 
 /// JSON representation of a fill value in `.zarray`.
@@ -908,6 +924,18 @@ mod tests {
         let canon = v2.to_canonical();
         assert_eq!(canon.chunk_key_encoding.name, "v2");
         assert_eq!(canon.chunk_key_encoding.separator, '/');
+    }
+
+    #[test]
+    fn an_unknown_dimension_separator_is_an_error() {
+        for separator in ["", "-", "//"] {
+            let json = format!(
+                r#"{{"zarr_format": 2, "shape": [1], "chunks": [1], "dtype": "|u1",
+                    "fill_value": 0, "order": "C", "compressor": null, "filters": null,
+                    "dimension_separator": "{separator}"}}"#
+            );
+            assert!(ArrayMetadataV2::parse(&json).is_err(), "{separator:?}");
+        }
     }
 
     #[test]

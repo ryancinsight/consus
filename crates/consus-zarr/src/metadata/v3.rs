@@ -147,7 +147,7 @@ pub struct ChunkGridConfiguration {
 /// Chunk key encoding configuration for v3.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "ChunkKeyEncodingJson")]
+#[serde(try_from = "ChunkKeyEncodingJson")]
 pub struct ChunkKeyEncodingV3 {
     /// Encoding name: `"default"` (`c/0/1`) or `"v2"` (`0.1`).
     pub name: String,
@@ -193,8 +193,12 @@ struct StatedSeparator {
 }
 
 #[cfg(feature = "alloc")]
-impl From<ChunkKeyEncodingJson> for ChunkKeyEncodingV3 {
-    fn from(json: ChunkKeyEncodingJson) -> Self {
+impl TryFrom<ChunkKeyEncodingJson> for ChunkKeyEncodingV3 {
+    type Error = String;
+
+    /// Another encoding or separator is an error. Its chunks would not be found, and the
+    /// array would read as fill values.
+    fn try_from(json: ChunkKeyEncodingJson) -> Result<Self, String> {
         let (name, separator) = match json {
             ChunkKeyEncodingJson::Name(name) => (name, None),
             ChunkKeyEncodingJson::Object {
@@ -202,11 +206,17 @@ impl From<ChunkKeyEncodingJson> for ChunkKeyEncodingV3 {
                 configuration,
             } => (name, configuration.and_then(|stated| stated.separator)),
         };
+        if !matches!(name.as_str(), "default" | "v2") {
+            return Err(alloc::format!("unknown chunk key encoding {name:?}"));
+        }
         let separator = separator.unwrap_or_else(|| default_separator(&name));
-        Self {
+        if !matches!(separator, '/' | '.') {
+            return Err(alloc::format!("unknown chunk key separator {separator:?}"));
+        }
+        Ok(Self {
             name,
             configuration: Some(ChunkKeyEncodingConfiguration { separator }),
-        }
+        })
     }
 }
 

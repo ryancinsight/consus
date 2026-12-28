@@ -398,3 +398,30 @@ fn an_encoding_without_a_separator_has_its_own() {
         );
     }
 }
+
+#[test]
+fn an_unknown_encoding_or_separator_is_an_error() {
+    let document = |encoding: Value| {
+        json!({
+            "node_type": "array",
+            "zarr_format": 3,
+            "shape": [4],
+            "data_type": "uint8",
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2]}},
+            "chunk_key_encoding": encoding,
+            "codecs": [{"name": "bytes"}],
+            "fill_value": 0,
+        })
+        .to_string()
+    };
+    assert!(ZarrJson::parse(&document(json!("default"))).is_ok());
+    for encoding in [
+        json!("foo"),
+        json!({"name": "V2"}),
+        json!({"name": "default", "configuration": {"separator": "-"}}),
+        json!({"name": "v2", "configuration": {"separator": "//"}}),
+    ] {
+        let parsed = ZarrJson::parse(&document(encoding.clone()));
+        assert!(parsed.is_err(), "{encoding}");
+    }
+}
