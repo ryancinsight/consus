@@ -59,6 +59,9 @@ and nothing is removed.
 
 The attributes of a FITS dataset are the keywords of its header, which are read only.
 
+The feature `blosc` reads HDF5 datasets with the Blosc filter. Zarr has it without that
+feature.
+
 `File` has no other formats yet. The module of each format has all
 that Consus does with it, such as `consus::hdf5` and `consus::netcdf`.
 
