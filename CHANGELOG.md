@@ -13,7 +13,8 @@
   stored in row-major order. It reads runs that are near each other together.
 - [minor] `consus-hdf5`: `Hdf5File::read_selection` and `read_selection_into` read a part
   of a dataset, and only the chunks that have it. `read_selection_into` reads chunked
-  datasets of any size. `Hdf5File` implements `FileRead`, and `compression_at` is the
+  datasets of any size, and the chunk index is read once for reads of the same dataset.
+  `Hdf5File` implements `FileRead`, and `compression_at` is the
   compression of a dataset.
 - [minor] `consus_hdf5::file::writer::Hdf5TreeWriter` takes groups and datasets by path in
   any order, and writes them to a file at once. Each commit makes the file complete.
@@ -39,7 +40,8 @@
   ([#319](https://github.com/ryancinsight/consus/issues/319)).
 - [patch] `consus-hdf5` writes the fill value of `DatasetCreationProps` to the file, and
   refuses one that is not one element in every layout. It filled the edge chunks with it
-  only. The level of Zstandard is written, too.
+  only. The level of Zstandard is written, too, and link names that are not ASCII are
+  marked as UTF-8.
 
 ## [consus 0.7.0]
 
