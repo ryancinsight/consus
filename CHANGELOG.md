@@ -13,6 +13,16 @@
   a chunk may decode to, 64 MiB if it is not given
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
 
+## [consus-npy 0.6.0]
+
+### Fixed
+
+- [major] `NpzReader::by_name` and `NpzWriter::add_array` take the name of an array as NumPy
+  has it, and add `.npy` for the archive member in every case. A name that ended in `.npy`
+  was the member itself, so `by_name("x.npy")` read the array `x`. **Take the suffix off
+  such a name: `by_name("x")`.** An archive that an earlier version wrote with the name
+  `x.npy` has the array `x`.
+
 ## [consus-mat 0.6.1]
 
 ### Added
