@@ -30,6 +30,7 @@
 //! ```text
 //! header/
 //! ├── access.rs    # typed keyword lookups for descriptors
+//! ├── attributes.rs # cards as attributes
 //! ├── card.rs      # 80-character card image model
 //! ├── keyword.rs   # canonical keyword normalization and classification
 //! ├── value.rs     # typed FITS header value model
@@ -45,6 +46,8 @@
 
 #[cfg(feature = "alloc")]
 mod access;
+#[cfg(feature = "alloc")]
+mod attributes;
 pub mod card;
 pub mod keyword;
 pub mod parser;

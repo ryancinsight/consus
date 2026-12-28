@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use crate::Result;
 use crate::builders::GroupBuilder;
+use crate::highlevel::attributes::Attributes;
 use crate::highlevel::dataset::Dataset;
 use crate::highlevel::file::UnifiedBackend;
 use consus_core::NodeType;
@@ -51,6 +52,11 @@ impl Group {
     /// Returns the backend format identifier.
     pub fn format(&self) -> &str {
         self.backend.format()
+    }
+
+    /// Returns the attributes of this group.
+    pub fn attributes(&self) -> Attributes<'_> {
+        Attributes::new(&*self.backend, &self.path)
     }
 
     /// Returns the configured parallelism policy.

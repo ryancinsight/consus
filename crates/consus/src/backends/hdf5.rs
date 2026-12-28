@@ -6,14 +6,15 @@ use crate::highlevel::{
 };
 use alloc::{string::String, sync::Arc, vec::Vec};
 use consus_core::{
-    ChunkShape, Compression, Datatype, Error, FileRead, FileWrite, HasAttributes, NodeType, Result,
-    Selection, Shape,
+    Attribute, AttributeValue, ChunkShape, Compression, Datatype, Error, FileRead, FileWrite,
+    HasAttributes, NodeType, NumericElement, Result, Selection, Shape, encode_elements,
 };
 use consus_hdf5::{
     Hdf5File,
+    attribute::Hdf5Attribute,
     constants::HDF5_MAGIC,
     dataset::Hdf5Dataset,
-    file::writer::{DatasetCreationProps, FileCreationProps, Hdf5TreeWriter},
+    file::writer::{DatasetCreationProps, FileCreationProps, Hdf5TreeWriter, encode_fixed_strings},
     property_list::DatasetLayout,
 };
 use consus_io::{Length, ReadAt};
@@ -32,6 +33,11 @@ use std::{
 /// A new dataset is contiguous, unless it has a chunk shape, compression or an unlimited
 /// dimension. The last two need chunks, whose shape is that which h5py would take. The
 /// whole of a dataset is written at once, and in place of what was written before.
+///
+/// A number in an attribute has 64 bits, and a string has a fixed length, which h5py
+/// reads as `numpy.bytes_`. An attribute has at most 65,535 bytes with its name. The
+/// attributes of a dataset that change after a flush are written with a new object
+/// header, whose old space stays unused.
 ///
 /// HDF5 has no type for `bool`. It is stored, and read, as an unsigned integer of 8 bits.
 #[derive(Debug, Clone, Copy, Default)]
@@ -130,6 +136,16 @@ impl UnifiedBackend for Reader {
         Err(no_zero_copy())
     }
 
+    fn for_each_attribute_at(
+        &self,
+        path: &str,
+        visitor: &mut dyn FnMut(&str, Result<Attribute>) -> bool,
+    ) -> Result<()> {
+        let file = &self.0.1;
+        visit(file.attributes_at(file.open_path(path)?)?, visitor);
+        Ok(())
+    }
+
     fn read_dataset(&self, path: &str, selection: &Selection) -> Result<ZeroCopyBytes> {
         let file = &self.0.1;
         let dataset = file.dataset_at(file.open_path(path)?)?;
@@ -140,6 +156,55 @@ impl UnifiedBackend for Reader {
     fn clone_boxed(&self) -> Arc<dyn UnifiedBackend> {
         Arc::new(self.clone())
     }
+}
+
+fn visit(attributes: Vec<Hdf5Attribute>, visitor: &mut dyn FnMut(&str, Result<Attribute>) -> bool) {
+    for attribute in attributes {
+        let value = attribute.decode_value();
+        let Hdf5Attribute { name, datatype, .. } = attribute;
+        let attribute = value.map(|value| Attribute {
+            name: name.clone(),
+            datatype,
+            value,
+        });
+        if !visitor(&name, attribute) {
+            break;
+        }
+    }
+}
+
+/// The datatype, dimensions and bytes of a value.
+fn encode(value: &AttributeValue) -> Result<(Datatype, Shape, Vec<u8>)> {
+    fn numbers<T: NumericElement>(values: &[T], shape: Shape) -> (Datatype, Shape, Vec<u8>) {
+        (T::DATATYPE, shape, encode_elements(values).into_owned())
+    }
+    fn array<T: NumericElement>(values: &[T]) -> (Datatype, Shape, Vec<u8>) {
+        numbers(values, Shape::fixed(&[values.len()]))
+    }
+
+    Ok(match value {
+        AttributeValue::Int(value) => numbers(&[*value], Shape::scalar()),
+        AttributeValue::Uint(value) => numbers(&[*value], Shape::scalar()),
+        AttributeValue::Float(value) => numbers(&[*value], Shape::scalar()),
+        AttributeValue::IntArray(values) => array(values),
+        AttributeValue::UintArray(values) => array(values),
+        AttributeValue::FloatArray(values) => array(values),
+        AttributeValue::String(text) => {
+            let (datatype, data) = encode_fixed_strings(&[text])?;
+            (datatype, Shape::scalar(), data)
+        }
+        AttributeValue::StringArray(texts) => {
+            let (datatype, data) = encode_fixed_strings(texts)?;
+            (datatype, Shape::fixed(&[texts.len()]), data)
+        }
+        AttributeValue::Bytes(bytes) => {
+            let datatype = Datatype::Opaque {
+                size: bytes.len(),
+                tag: None,
+            };
+            (datatype, Shape::scalar(), bytes.clone())
+        }
+    })
 }
 
 /// A file that this process creates.
@@ -222,6 +287,23 @@ impl UnifiedBackend for Writer {
         Err(no_zero_copy())
     }
 
+    fn for_each_attribute_at(
+        &self,
+        path: &str,
+        visitor: &mut dyn FnMut(&str, Result<Attribute>) -> bool,
+    ) -> Result<()> {
+        // The visitor can use the file, so the lock is not held for it.
+        let attributes = self.0.tree().attributes(path)?;
+        visit(attributes, visitor);
+        Ok(())
+    }
+
+    fn set_attribute(&self, path: &str, name: &str, value: &AttributeValue) -> Result<()> {
+        let (datatype, shape, data) = encode(value)?;
+        let mut tree = self.0.tree();
+        tree.set_attribute(path, name, &datatype, &shape, &data)
+    }
+
     fn read_dataset(&self, path: &str, selection: &Selection) -> Result<ZeroCopyBytes> {
         let dataset = self.0.dataset(path)?;
         self.0
@@ -270,25 +352,53 @@ impl UnifiedBackend for Writer {
     }
 }
 
-/// The root of a new file has no attributes.
+impl NewFile {
+    fn root_attribute(&self, name: &str) -> Result<Hdf5Attribute> {
+        let attributes = self.tree().attributes("/")?;
+        attributes
+            .into_iter()
+            .find(|attribute| attribute.name == name)
+            .ok_or_else(|| Error::NotFound { path: name.into() })
+    }
+}
+
+/// The attributes of the root group.
 impl HasAttributes for NewFile {
     fn num_attributes(&self) -> Result<usize> {
-        Ok(0)
+        Ok(self.tree().attributes("/")?.len())
     }
 
-    fn has_attribute(&self, _name: &str) -> Result<bool> {
-        Ok(false)
+    fn has_attribute(&self, name: &str) -> Result<bool> {
+        match self.root_attribute(name) {
+            Ok(_) => Ok(true),
+            Err(Error::NotFound { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn attribute_datatype(&self, name: &str) -> Result<Datatype> {
-        Err(Error::NotFound { path: name.into() })
+        Ok(self.root_attribute(name)?.datatype)
     }
 
-    fn read_attribute_raw(&self, name: &str, _buf: &mut [u8]) -> Result<usize> {
-        Err(Error::NotFound { path: name.into() })
+    fn read_attribute_raw(&self, name: &str, buf: &mut [u8]) -> Result<usize> {
+        let value = self.root_attribute(name)?.raw_data;
+        let provided = buf.len();
+        buf.get_mut(..value.len())
+            .ok_or(Error::BufferTooSmall {
+                required: value.len(),
+                provided,
+            })?
+            .copy_from_slice(&value);
+        Ok(value.len())
     }
 
-    fn for_each_attribute(&self, _visitor: &mut dyn FnMut(&str) -> bool) -> Result<()> {
+    fn for_each_attribute(&self, visitor: &mut dyn FnMut(&str) -> bool) -> Result<()> {
+        let attributes = self.tree().attributes("/")?;
+        for attribute in attributes {
+            if !visitor(&attribute.name) {
+                break;
+            }
+        }
         Ok(())
     }
 }

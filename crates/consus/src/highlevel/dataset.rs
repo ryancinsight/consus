@@ -2,6 +2,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::highlevel::attributes::Attributes;
 use crate::highlevel::file::{UnifiedBackend, ZeroCopyBytes};
 use crate::sync::{IoRange, selection_byte_len};
 use consus_core::{
@@ -128,6 +129,11 @@ impl Dataset {
     /// Returns the backend format identifier.
     pub fn format(&self) -> &str {
         self.backend.format()
+    }
+
+    /// Returns the attributes of this dataset.
+    pub fn attributes(&self) -> Attributes<'_> {
+        Attributes::new(&*self.backend, &self.path)
     }
 
     /// Returns the configured parallelism policy.

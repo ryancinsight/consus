@@ -28,6 +28,14 @@
   any order, and writes them to a file at once. Each commit makes the file complete.
 - [minor] `consus-fits` reads and writes any selection of the pixels of an image and of
   the rows of a table, where it took contiguous rows of a table only.
+- [minor] `File`, `Group` and `Dataset` of `consus` have `attributes`, to list, read and
+  set them. HDF5 has both, and FITS gives the keywords of a header. `UnifiedBackend` has
+  `for_each_attribute_at` and `set_attribute`, with defaults for other backends.
+- [minor] `consus_hdf5::file::writer::Hdf5TreeWriter` has `set_attribute` and
+  `attributes`, and the writers take opaque datatypes.
+- [minor] `consus_fits::FitsHeader::attributes` gives the cards of a header as attributes.
+- [minor] `consus_core::AttributeValue` is made from numbers, strings and arrays of them
+  with `From`.
 
 ### Fixed
 
@@ -59,6 +67,12 @@
   refuses one that is not one element in every layout. It filled the edge chunks with it
   only. The level of Zstandard is written, too, and link names that are not ASCII are
   marked as UTF-8.
+- [patch] `consus-hdf5` reads compound datatypes that have an opaque member without a
+  tag, such as NumPy's `V8`. It took the first bytes of the next member for the tag, so
+  the dataset was an error.
+- [patch] libhdf5 counts the attributes in files of `consus-hdf5`. The object headers had
+  no attribute info message, so `len(dataset.attrs)` was 0 in h5py, although each
+  attribute could be read.
 
 ## [consus 0.7.0]
 

@@ -61,6 +61,8 @@ pub(crate) use attributes::write_group_node;
 #[cfg(feature = "alloc")]
 pub use attributes::{encode_attribute, encode_attribute_in, write_object_header_v2};
 #[cfg(feature = "alloc")]
+use attributes::{encode_messages, write_encoded_header};
+#[cfg(feature = "alloc")]
 pub use builder::Hdf5FileBuilder;
 #[cfg(feature = "alloc")]
 pub use builder_specs::{ChildDatasetSpec, ChildGroupSpec};

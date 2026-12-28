@@ -1,7 +1,7 @@
 //! HDF5 datatype message encoding from canonical `Datatype` values.
 
 #[cfg(feature = "alloc")]
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 #[cfg(feature = "alloc")]
 use byteorder::{ByteOrder, LittleEndian};
 #[cfg(feature = "alloc")]
@@ -21,12 +21,35 @@ use consus_core::{Datatype, Error, Result};
 /// | `Integer` | 0 (fixed-point) | Matching width/sign/order |
 /// | `Float` | 1 (floating-point) | IEEE 754 f32 or f64 |
 /// | `FixedString` | 3 (string) | Null-padded fixed-length |
+/// | `Opaque` | 5 (opaque) | Size and tag |
 ///
 /// Returns `Error::UnsupportedFeature` for types not yet supported
 /// in the write path.
 #[cfg(feature = "alloc")]
 pub fn encode_datatype(dt: &Datatype) -> Result<Vec<u8>> {
     match dt {
+        Datatype::Opaque { size, tag } => {
+            /// The most bytes of the tag whose size, a multiple of 8, fits in a byte.
+            const LONGEST_TAG: usize = 248;
+
+            let tag = tag.as_deref().unwrap_or("").as_bytes();
+            let size = u32::try_from(*size).map_err(|_| Error::Overflow)?;
+            if size == 0 || tag.len() > LONGEST_TAG || tag.contains(&0) {
+                return Err(Error::UnsupportedFeature {
+                    feature: String::from(
+                        "opaque HDF5 datatype without bytes, or with a tag that has a null \
+                         byte or more than 248 bytes",
+                    ),
+                });
+            }
+            let padded = tag.len().next_multiple_of(8);
+            let mut buf = vec![0u8; 8 + padded];
+            buf[0] = 0x15; // class=5 (opaque), version=1
+            buf[1] = padded as u8;
+            LittleEndian::write_u32(&mut buf[4..8], size);
+            buf[8..8 + tag.len()].copy_from_slice(tag);
+            Ok(buf)
+        }
         Datatype::Boolean => {
             // 1-byte unsigned integer
             let mut buf = vec![0u8; 12]; // header(8) + properties(4)

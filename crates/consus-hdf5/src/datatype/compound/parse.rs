@@ -75,7 +75,7 @@ pub(crate) fn parse_datatype_inner(
         }
         STRING => parse_string(size, flags)?,
         BITFIELD => parse_bitfield(size, flags, props)?,
-        OPAQUE => parse_opaque(size, props)?,
+        OPAQUE => parse_opaque(size, flags, props)?,
         COMPOUND => parse_compound(size, flags, props, version, budget, depth)?,
         REFERENCE => parse_reference(flags)?,
         ENUM => parse_enum(flags, props, version, budget, depth)?,

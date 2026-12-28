@@ -118,6 +118,8 @@ def _verify_dataset_with_attr(f: h5py.File) -> None:
     assert "answer" in ds.attrs, f"attribute 'answer' missing; attrs={list(ds.attrs)}"
     attr_val = int(ds.attrs["answer"])
     assert attr_val == 99, f"attribute 'answer' value: {attr_val}"
+    # The count comes from the attribute info message, and not from the attributes.
+    assert len(ds.attrs) == 1, f"number of attributes: {len(ds.attrs)}"
 
 
 def _verify_group_nested_dataset(f: h5py.File) -> None:
@@ -327,6 +329,11 @@ def _verify_tree(f: h5py.File) -> None:
     assert f["sparse"].chunks == (2, 3) and f["sparse"].compression == "gzip"
     assert not f["sparse"][...].any() and f["sparse"].id.get_storage_size() == 0
     assert f["filled"].fillvalue == 9 and f["filled"][...].tolist() == [9, 9]
+    for path, name, value in [("/", "level", 1), ("a/b", "level", 2), ("values", "größe", 3)]:
+        assert len(f[path].attrs) == 1 and f[path].attrs[name] == value, path
+    assert len(f["sparse"].attrs) == 2
+    assert f["sparse"].attrs["blob"].tobytes() == b"\x00\x01"
+    assert f["sparse"].attrs.get_id("tagged").get_type().get_tag() == b"8 bytes."
     # More chunks than the index of layout version 3 has.
     assert f["chunks"].chunks == (1,)
     assert f["chunks"][...].tolist() == list(range(100))

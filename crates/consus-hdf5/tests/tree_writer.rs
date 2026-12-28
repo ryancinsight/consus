@@ -2,7 +2,10 @@
 
 //! `Hdf5TreeWriter`: objects by path, and the file of each commit.
 
-use consus_core::{Datatype, Error, FileRead, NodeType, NumericElement, Result, Selection, Shape};
+use consus_core::{
+    AttributeValue, Datatype, Error, FileRead, NodeType, NumericElement, Result, Selection, Shape,
+};
+use consus_hdf5::attribute::Hdf5Attribute;
 use consus_hdf5::file::Hdf5File;
 use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps, Hdf5TreeWriter};
 use consus_hdf5::property_list::DatasetLayout;
@@ -260,4 +263,84 @@ fn a_dataset_that_was_not_written_takes_no_space() {
     assert_eq!(names(&file, "/").len(), 2);
     assert_eq!(data(&file, "first"), [1; 500]);
     assert_eq!(data(&file, "second"), [3; 1500]);
+}
+
+/// The attributes of the object at `path`, in the file and in the writer.
+fn attributes(tree: &Hdf5TreeWriter<MemCursor>, path: &str) -> Vec<(String, AttributeValue)> {
+    let values = |attributes: Vec<Hdf5Attribute>| -> Vec<_> {
+        attributes
+            .into_iter()
+            .map(|attribute| (attribute.name.clone(), attribute.decode_value().unwrap()))
+            .collect()
+    };
+    let image = tree.sink().as_bytes().to_vec();
+    let file = Hdf5File::open(MemCursor::from_bytes(image)).expect("open");
+    let address = file.open_path(path).expect(path);
+    let stored = values(file.attributes_at(address).expect(path));
+    assert_eq!(values(tree.attributes(path).expect(path)), stored);
+    stored
+}
+
+#[test]
+fn attributes_can_change_until_a_commit() {
+    let mut tree = tree();
+    tree.create_group("/a/b").expect("group");
+    add(&mut tree, "/a/data", &[1, 2, 3]).expect("dataset");
+    tree.commit().expect("commit");
+
+    let set = |tree: &mut Hdf5TreeWriter<MemCursor>, path: &str, name: &str, value: i64| {
+        let raw = value.to_le_bytes();
+        tree.set_attribute(path, name, &i64::DATATYPE, &Shape::scalar(), &raw)
+    };
+    let int = |name: &str, value| (name.to_string(), AttributeValue::Int(value));
+    for (path, value) in [("/", 1), ("/a", 2), ("/a/b", 3), ("/a/data", 4)] {
+        set(&mut tree, path, "level", value).expect(path);
+    }
+    let check = |tree: &mut Hdf5TreeWriter<MemCursor>, expected: &[_]| {
+        tree.commit().expect("commit");
+        assert_eq!(attributes(tree, "/"), [int("level", 1)]);
+        assert_eq!(attributes(tree, "/a"), [int("level", 2)]);
+        assert_eq!(attributes(tree, "/a/b"), [int("level", 3)]);
+        assert_eq!(attributes(tree, "/a/data"), expected);
+    };
+    check(&mut tree, &[int("level", 4)]);
+    set(&mut tree, "/a/data", "level", 5).expect("replace");
+    set(&mut tree, "/a/data", "größe", 6).expect("add");
+    check(&mut tree, &[int("größe", 6), int("level", 5)]);
+
+    // Other data does not take the attributes away.
+    let shape = Shape::fixed(&[2]);
+    tree.replace_dataset("/a/data", &U8, &shape, Some(&[8, 9]), &props())
+        .expect("replace");
+    check(&mut tree, &[int("größe", 6), int("level", 5)]);
+    let image = tree.sink().as_bytes().to_vec();
+    let file = Hdf5File::open(MemCursor::from_bytes(image)).expect("open");
+    assert_eq!(data(&file, "/a/data"), [8, 9]);
+
+    // What is refused changes nothing.
+    let mut raw = |path: &str, name: &str, datatype: &Datatype, shape: &[usize], bytes: usize| {
+        tree.set_attribute(path, name, datatype, &Shape::fixed(shape), &vec![1; bytes])
+    };
+    assert!(matches!(
+        raw("/a/none", "x", &U8, &[1], 1),
+        Err(Error::NotFound { .. })
+    ));
+    let text = Datatype::VariableString {
+        encoding: consus_core::StringEncoding::Utf8,
+    };
+    for (name, datatype) in [("", &U8), ("a\0b", &U8), ("x", &text)] {
+        assert!(matches!(
+            raw("/a", name, datatype, &[1], 1),
+            Err(Error::UnsupportedFeature { .. })
+        ));
+    }
+    assert!(matches!(
+        raw("/a", "x", &U8, &[2], 1),
+        Err(Error::ShapeError { .. })
+    ));
+    assert!(matches!(
+        raw("/a", "x", &U8, &[65_535], 65_535),
+        Err(Error::CapacityExceeded { .. })
+    ));
+    check(&mut tree, &[int("größe", 6), int("level", 5)]);
 }

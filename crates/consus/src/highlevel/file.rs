@@ -3,11 +3,13 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::builders::dataset::DatasetBuilder;
+use crate::highlevel::attributes::Attributes;
 use crate::highlevel::dataset::Dataset;
 use crate::highlevel::group::Group;
 use crate::sync::{Parallelism, selection_byte_len};
 use consus_core::{
-    Compression, Datatype, Error, FileRead, FileWrite, NodeType, Result, Selection, Shape,
+    Attribute, AttributeValue, Compression, Datatype, Error, FileRead, FileWrite, NodeType, Result,
+    Selection, Shape,
 };
 
 /// Unified high-level file facade.
@@ -195,6 +197,29 @@ pub trait UnifiedBackend: Send + Sync {
         self.write_dataset_raw(&spec.path, &Selection::All, data)
     }
 
+    /// Visit the attributes of the group or dataset at `path`, with their names. The
+    /// visitor returns `false` to stop.
+    ///
+    /// It gets an error for an attribute whose value [`AttributeValue`] cannot have, so
+    /// the others can be read. The default is [`Error::UnsupportedFeature`].
+    fn for_each_attribute_at(
+        &self,
+        _path: &str,
+        _visitor: &mut dyn FnMut(&str, Result<Attribute>) -> bool,
+    ) -> Result<()> {
+        Err(Error::UnsupportedFeature {
+            feature: format!("attributes with the {} backend", self.format()),
+        })
+    }
+
+    /// Set an attribute of the group or dataset at `path`, or replace it.
+    ///
+    /// Concrete backends that support writes must override this. The default
+    /// returns [`Error::ReadOnly`].
+    fn set_attribute(&self, _path: &str, _name: &str, _value: &AttributeValue) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
+
     /// Read the elements of `selection` into memory.
     ///
     /// The default tries [`Self::read_dataset_zero_copy`], and reads into a new buffer
@@ -373,6 +398,11 @@ impl File {
     /// Return the underlying path.
     pub fn path(&self) -> &str {
         self.backend.path()
+    }
+
+    /// Return the attributes of the root group.
+    pub fn attributes(&self) -> Attributes<'_> {
+        Attributes::new(&*self.backend, "/")
     }
 
     /// Return the configured parallelism policy.

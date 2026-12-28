@@ -50,6 +50,77 @@ pub enum AttributeValue {
     StringArray(Vec<String>),
 }
 
+/// Conversions from a number, and from arrays of numbers.
+macro_rules! from_numbers {
+    ($wide:ty: $scalar:ident, $array:ident: $($number:ty),*) => {$(
+        impl From<$number> for AttributeValue {
+            fn from(value: $number) -> Self {
+                Self::$scalar(<$wide>::from(value))
+            }
+        }
+
+        #[cfg(feature = "alloc")]
+        impl From<&[$number]> for AttributeValue {
+            fn from(values: &[$number]) -> Self {
+                Self::$array(values.iter().copied().map(<$wide>::from).collect())
+            }
+        }
+
+        #[cfg(feature = "alloc")]
+        impl<const N: usize> From<[$number; N]> for AttributeValue {
+            fn from(values: [$number; N]) -> Self {
+                Self::from(values.as_slice())
+            }
+        }
+
+        #[cfg(feature = "alloc")]
+        impl From<Vec<$number>> for AttributeValue {
+            fn from(values: Vec<$number>) -> Self {
+                Self::$array(values.into_iter().map(<$wide>::from).collect())
+            }
+        }
+    )*};
+}
+
+from_numbers!(i64: Int, IntArray: i8, i16, i32, i64);
+from_numbers!(u64: Uint, UintArray: u8, u16, u32, u64);
+from_numbers!(f64: Float, FloatArray: f32, f64);
+
+#[cfg(feature = "alloc")]
+impl From<&str> for AttributeValue {
+    fn from(text: &str) -> Self {
+        Self::String(text.into())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<String> for AttributeValue {
+    fn from(text: String) -> Self {
+        Self::String(text)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<&[&str]> for AttributeValue {
+    fn from(texts: &[&str]) -> Self {
+        Self::StringArray(texts.iter().map(|&text| text.into()).collect())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<const N: usize> From<[&str; N]> for AttributeValue {
+    fn from(texts: [&str; N]) -> Self {
+        Self::from(texts.as_slice())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<Vec<String>> for AttributeValue {
+    fn from(texts: Vec<String>) -> Self {
+        Self::StringArray(texts)
+    }
+}
+
 /// A named, typed attribute attached to a node.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq)]
@@ -71,4 +142,33 @@ pub struct Attribute {
 pub struct UserMetadata {
     /// Ordered key-value entries.
     pub entries: Vec<(String, AttributeValue)>,
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::AttributeValue;
+    use alloc::{string::String, vec};
+
+    #[test]
+    fn a_value_has_the_kind_of_what_it_is_made_of() {
+        assert_eq!(AttributeValue::from(-3_i8), AttributeValue::Int(-3));
+        assert_eq!(AttributeValue::from(3_u16), AttributeValue::Uint(3));
+        assert_eq!(AttributeValue::from(0.5_f32), AttributeValue::Float(0.5));
+        assert_eq!(
+            AttributeValue::from([1_u8, 2]),
+            AttributeValue::UintArray(vec![1, 2])
+        );
+        assert_eq!(
+            AttributeValue::from(vec![-1_i32]),
+            AttributeValue::IntArray(vec![-1])
+        );
+        assert_eq!(
+            AttributeValue::from(["a", "b"]),
+            AttributeValue::from(vec![String::from("a"), String::from("b")])
+        );
+        assert_eq!(
+            AttributeValue::from("a"),
+            AttributeValue::from(String::from("a"))
+        );
+    }
 }
