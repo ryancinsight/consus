@@ -8,11 +8,12 @@ use consus_core::{
     ParseBudget, PointSelection, Selection, Shape,
 };
 use consus_hdf5::Hdf5FileBuilder;
-use consus_hdf5::dataset::Hdf5Dataset;
+use consus_hdf5::dataset::{Hdf5Dataset, StorageLayout};
 use consus_hdf5::file::Hdf5File;
 use consus_hdf5::file::writer::{DatasetCreationProps, FileCreationProps};
 use consus_hdf5::property_list::DatasetLayout;
-use consus_io::SliceReader;
+use consus_io::{ReadAt, SliceReader};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 type File<'a> = Hdf5File<SliceReader<'a>>;
 
@@ -172,6 +173,47 @@ fn image() -> Vec<u8> {
             .expect(name);
     }
     builder.finish().expect("image")
+}
+
+/// Counts the reads of its bytes.
+struct Counted<'a>(&'a [u8], AtomicUsize);
+
+impl ReadAt for Counted<'_> {
+    fn read_at(&self, pos: u64, buf: &mut [u8]) -> consus_core::Result<()> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        SliceReader::new(self.0).read_at(pos, buf)
+    }
+}
+
+/// The second read of a dataset does not read its index, and has its chunk only.
+#[cfg(feature = "std")]
+#[test]
+fn the_index_of_a_dataset_is_read_once() {
+    let image = include_bytes!("data/chunk_index_latest.h5");
+    let file = Hdf5File::open(Counted(image, AtomicUsize::new(0))).expect("open");
+    let mut compared = 0;
+    for (name, address, _) in file.list_root_group().expect("root") {
+        let Ok(dataset) = file.dataset_at(address) else {
+            continue;
+        };
+        if dataset.layout != StorageLayout::Chunked || dataset.shape.current_dims().contains(&0) {
+            continue;
+        }
+        let one = Selection::Hyperslab(Hyperslab::contiguous(
+            &vec![0; dataset.shape.rank()],
+            &vec![1; dataset.shape.rank()],
+        ));
+        let reads = || {
+            let before = file.source().1.load(Ordering::Relaxed);
+            let data = file.read_selection(&dataset, &one).expect(&name);
+            (data, file.source().1.load(Ordering::Relaxed) - before)
+        };
+        let ((first, all), (second, without_index)) = (reads(), reads());
+        assert_eq!(first, second, "{name}");
+        assert!(without_index <= all, "{name}");
+        compared += usize::from(without_index < all);
+    }
+    assert!(compared > 5, "{compared}");
 }
 
 /// Only what the file may not have is within the budget.

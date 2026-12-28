@@ -2,6 +2,7 @@
 
 use super::{
     Hdf5File,
+    chunk_index::ChunkList,
     chunk_selection::{ChunkSelection, variable_elements},
     chunked_read::{ChunkedRead, resize},
     dataset_io::confirm_region,
@@ -10,7 +11,7 @@ use crate::{
     constants::UNDEFINED_ADDRESS,
     dataset::{Hdf5Dataset, StorageLayout},
 };
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, sync::Arc, vec::Vec};
 use consus_core::{Error, Result, Selection};
 use consus_io::{ReadAt, SliceReader, StoredArray};
 
@@ -25,6 +26,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// hyperslab, and in the byte order of the file. Only the chunks that have
     /// selected elements are read. Elements without storage have the fill value of
     /// the dataset, or are zero.
+    ///
+    /// The file keeps the chunk index of the last dataset, so a source that changes
+    /// while it is open can have other chunks than those that are read.
     ///
     /// `buf` may be larger than the [budget](Self::open_with_budget), which limits one
     /// chunk and the index only, so this reads chunked datasets of any size.
@@ -82,7 +86,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     /// Those of [`Self::read_selection_into`]. [`Error::ResourceLimit`] if the
     /// selection has more bytes than the [budget](Self::open_with_budget) allows, and
     /// the file does not have as many, or in chunks, less than one for each 1032,
-    /// which is the most that DEFLATE compresses. Such a size can be a false one.
+    /// which is the most that DEFLATE compresses. Such a size can be a false one. Very
+    /// regular data in Zstandard can be smaller, and [`Self::read_selection_into`] reads
+    /// it.
     pub fn read_selection(&self, dataset: &Hdf5Dataset, selection: &Selection) -> Result<Vec<u8>> {
         let array = stored_array(dataset)?;
         let bytes = array.byte_len(selection)?;
@@ -111,7 +117,8 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
                 let header = self.dataset_header(dataset.object_header_address)?;
                 let registry = consus_compression::DefaultCodecRegistry::new();
                 let plan = ChunkedRead::for_selection(&header, &self.ctx, &registry)?;
-                let chunks = self.chunk_list(&plan)?.records;
+                let list = self.sorted_chunks(dataset.object_header_address, &plan)?;
+                let chunks = &list.records;
                 // Chunks can state any size, but not more than the file has together.
                 let stated = chunks
                     .iter()
@@ -129,6 +136,35 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         }
     }
 
+    /// The chunks of the dataset at `address`, in the order of their cells.
+    ///
+    /// The last list is kept, since an index can be far larger than what a selection
+    /// has, and the next one is often of the same dataset.
+    fn sorted_chunks(&self, address: u64, plan: &ChunkedRead<'_>) -> Result<Arc<ChunkList>> {
+        #[cfg(feature = "std")]
+        let kept = || {
+            self.chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        #[cfg(feature = "std")]
+        if let Some((of, chunks)) = &*kept()
+            && *of == address
+        {
+            return Ok(Arc::clone(chunks));
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = address;
+        let mut chunks = self.chunk_list(plan)?;
+        chunks.records.sort_by_key(|chunk| chunk.cell);
+        let chunks = Arc::new(chunks);
+        #[cfg(feature = "std")]
+        {
+            *kept() = Some((address, Arc::clone(&chunks)));
+        }
+        Ok(chunks)
+    }
+
     fn read_chunked_selection(
         &self,
         dataset: &Hdf5Dataset,
@@ -138,7 +174,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         let header = self.dataset_header(dataset.object_header_address)?;
         let registry = consus_compression::DefaultCodecRegistry::new();
         let plan = ChunkedRead::for_selection(&header, &self.ctx, &registry)?;
-        let mut chunks = self.chunk_list(&plan)?;
+        let chunks = self.sorted_chunks(dataset.object_header_address, &plan)?;
         if !chunks.complete {
             out.fill(0);
             plan.fill_missing(&chunks, out)?;
@@ -146,10 +182,8 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         let Some(selected) = ChunkSelection::new(selection, plan.grid())? else {
             return self.read_chunks(&plan, &chunks, out);
         };
-        chunks
-            .records
-            .retain(|chunk| selected.touches(plan.grid(), chunk.cell));
-        self.visit_chunks(&plan, &chunks.records, |chunk, data| {
+        let records = selected.records(plan.grid(), &chunks.records);
+        self.visit_chunks(&plan, &records, |chunk, data| {
             selected.copy(plan.grid(), chunk.cell, data, out)
         })
     }

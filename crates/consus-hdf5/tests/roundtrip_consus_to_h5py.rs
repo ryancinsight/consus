@@ -1012,6 +1012,7 @@ fn consus_tree_readable_by_h5py() {
     tree.add_dataset("filled", &u8::DATATYPE, &Shape::fixed(&[2]), None, &filled)
         .unwrap();
     tree.create_group("a/b").unwrap();
+    tree.create_group("\u{b5}").unwrap();
     tree.commit().unwrap();
 
     let three = Shape::fixed(&[3]);
