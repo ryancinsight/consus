@@ -21,6 +21,14 @@
   a stream. Empty fixed-parameter vectors retain their zero-by-one shape for
   ITK interchange ([#453](https://github.com/ryancinsight/consus/pull/453)).
 
+## [consus-hdf5 0.7.4]
+
+### Added
+
+- `Hdf5File::read_variable_text` and `SubGroupBuilder::add_variable_ascii` read
+  and write the one-element variable-length string datasets used for ITK
+  transform names ([#453](https://github.com/ryancinsight/consus/pull/453)).
+
 ## [consus 0.7.1]
 
 ### Added
@@ -110,10 +118,6 @@
 ## [consus-hdf5 0.7.3]
 
 ### Added
-
-- `Hdf5File::read_variable_text` and `SubGroupBuilder::add_variable_ascii` read
-  and write the one-element variable-length string datasets used for ITK
-  transform names ([#453](https://github.com/ryancinsight/consus/pull/453)).
 
 - [minor] `consus-hdf5`: `Hdf5File::read_selection` and `read_selection_into` read a part
   of a dataset, and only the chunks that have it. `read_selection_into` reads chunked
