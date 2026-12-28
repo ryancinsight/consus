@@ -57,8 +57,9 @@ use crate::store::Store;
 ///
 /// [`set`](Store::set) writes a new file and gives it the name of the key when it is
 /// complete. If that fails, or the program ends before, the key has the value that it had.
-/// Symbolic links are followed, also out of the root, and one to a directory above it
-/// makes a tree without end.
+/// Another hard link of the old file keeps the old value, and a symbolic link that leads
+/// nowhere is replaced. Other symbolic links are followed, also out of the root, and one to
+/// a directory above it makes a tree without end.
 #[cfg(feature = "std")]
 #[derive(Debug)]
 pub struct FsStore {
@@ -209,24 +210,27 @@ fn replace_file(mut path: PathBuf, value: &[u8]) -> std::io::Result<()> {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
     }
-    let name = format!(
-        ".consus-{}-{}.tmp",
-        std::process::id(),
-        NUMBER.fetch_add(1, Ordering::Relaxed)
-    );
-    let new = path.with_file_name(name);
-    let write = || {
-        let mut options = fs::File::options();
-        let options = options.write(true).create_new(true);
-        let mut file = match options.open(&new) {
+    // Another process can have the same number, such as in another container, or have ended
+    // before it could remove its file.
+    let (mut file, new) = loop {
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let new = path.with_file_name(format!(".consus-{}-{number}.tmp", std::process::id()));
+        let create = || fs::File::options().write(true).create_new(true).open(&new);
+        let created = match create() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(parent) = new.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                options.open(&new)?
+                create()
             }
-            file => file?,
+            created => created,
         };
+        match created {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            created => break (created?, new),
+        }
+    };
+    let write = || {
         file.write_all(value)?;
         if let Some(permissions) = permissions {
             file.set_permissions(permissions)?;
@@ -309,6 +313,25 @@ mod tests {
         // No file is left over.
         assert_eq!(store.list("").unwrap(), ["a/b"]);
         assert_eq!(store.list_dir("").unwrap(), ["a"]);
+    }
+
+    /// Files of another process with the same number are not touched.
+    #[test]
+    fn a_name_that_is_taken_is_not_used() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = FsStore::create(tmp.path()).unwrap();
+        let taken: Vec<_> = (0..200)
+            .map(|number| format!(".consus-{}-{number}.tmp", std::process::id()))
+            .collect();
+        for name in &taken {
+            fs::write(tmp.path().join(name), "other").unwrap();
+        }
+        store.set("key", b"value").unwrap();
+        assert_eq!(store.get("key").unwrap(), b"value");
+        for name in &taken {
+            assert_eq!(store.get(name).unwrap(), b"other");
+        }
+        assert_eq!(store.list("").unwrap().len(), 201);
     }
 
     #[cfg(unix)]

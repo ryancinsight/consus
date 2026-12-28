@@ -354,10 +354,21 @@ impl From<CompressorNamed> for CompressorNamedDocument {
             level,
         } = compressor;
         let mut members = BTreeMap::new();
-        // The pairs of `elements` have no other form, and two levels stay two.
+        // Beside `id`, a member cannot have the name of another one, and a level is an
+        // `i32`. The pairs of `elements` have no other form.
+        let has_place = |(name, value): (&String, &serde_json::Value)| match name.as_str() {
+            "id" | "configuration" => false,
+            "level" => {
+                level.is_none()
+                    && value
+                        .as_i64()
+                        .is_some_and(|value| i32::try_from(value).is_ok())
+            }
+            _ => true,
+        };
         if let Some(settings) = &mut configuration
             && settings.elements.is_empty()
-            && !(level.is_some() && settings.members.contains_key("level"))
+            && settings.members.iter().all(has_place)
         {
             members = core::mem::take(&mut settings.members);
             configuration = None;
@@ -999,6 +1010,14 @@ mod tests {
             (
                 r#"{"id":"zlib","configuration":{"elements":[["level","1"]]}}"#,
                 r#"{"id":"zlib","configuration":{"elements":[["level","1"]]}}"#,
+            ),
+            (
+                r#"{"id":"zlib","configuration":{"level":"1"}}"#,
+                r#"{"id":"zlib","configuration":{"elements":[],"level":"1"}}"#,
+            ),
+            (
+                r#"{"id":"zlib","configuration":{"id":"x"}}"#,
+                r#"{"id":"zlib","configuration":{"elements":[],"id":"x"}}"#,
             ),
             (r#"{"id":32015,"configuration":null}"#, r#"{"id":32015}"#),
         ] {

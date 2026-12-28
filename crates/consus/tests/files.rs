@@ -545,3 +545,314 @@ mod fits {
         assert!(matches!(set, Err(Error::ReadOnly)));
     }
 }
+
+#[cfg(feature = "zarr")]
+mod zarr {
+    use super::*;
+
+    fn open_to_write(path: &str) -> Result<File> {
+        FileBuilder::new().path(path).write(true).open()
+    }
+
+    #[test]
+    fn a_new_zarr_hierarchy_is_read_and_changed() {
+        let folder = Folder::new();
+        let path = folder.path("new.zarr");
+        let file = File::create(&path).expect("create");
+        assert_eq!(file.format(), "zarr");
+        let group = file.create_group("simulations/run").expect("group");
+        let data: Vec<f32> = (0..600_u16).map(f32::from).collect();
+        let dataset = group
+            .create_dataset("pressure")
+            .shape(&[20, 30])
+            .chunks(&[7, 4])
+            .compression(Compression::Zstd { level: 3 })
+            .write(&data)
+            .expect("write");
+        dataset.attributes().set("unit", "Pa").expect("attribute");
+        file.attributes().set("title", "root").expect("attribute");
+
+        // It is on the disk without a flush.
+        let read = File::open(&path).expect("open");
+        assert_eq!(read.attributes().get("title").unwrap(), "root".into());
+        let group = read.group("simulations/run").expect("group");
+        assert_eq!(
+            group.children().unwrap(),
+            [("pressure".into(), NodeType::Dataset)]
+        );
+        let pressure = group.dataset("pressure").expect("dataset");
+        assert_eq!(pressure.attributes().get("unit").unwrap(), "Pa".into());
+        assert_eq!(pressure.values::<f32>(&Selection::All).unwrap(), data);
+        let metadata = pressure.metadata().expect("metadata");
+        assert_eq!(metadata.chunk_shape.unwrap().dims(), [7, 4]);
+        assert_eq!(metadata.compression, Compression::Zstd { level: 3 });
+        let column = Selection::Hyperslab(Hyperslab::contiguous(&[0, 29], &[20, 1]));
+        let expected: Vec<f32> = data[29..].iter().step_by(30).copied().collect();
+        assert_eq!(pressure.values::<f32>(&column).unwrap(), expected);
+        assert!(matches!(read.create_group("a"), Err(Error::ReadOnly)));
+        assert!(matches!(
+            read.create_dataset("a").shape(&[1]).write(&[1_u8]),
+            Err(Error::ReadOnly)
+        ));
+        assert!(matches!(
+            pressure.write_raw(&column, &[0; 80]),
+            Err(Error::ReadOnly)
+        ));
+        assert!(matches!(read.flush(), Err(Error::ReadOnly)));
+
+        // An existing hierarchy can be changed, also in part.
+        let file = open_to_write(&path).expect("open");
+        let pressure = file.dataset("simulations/run/pressure").expect("dataset");
+        pressure.write_raw(&column, &[0; 80]).expect("write");
+        let count = file.create_dataset("count").shape(&[]).write(&[7_u16]);
+        count.expect("scalar");
+        file.flush().expect("flush");
+        assert_eq!(
+            read.dataset("count")
+                .unwrap()
+                .values::<u16>(&Selection::All)
+                .unwrap(),
+            [7]
+        );
+        assert_eq!(
+            group
+                .dataset("pressure")
+                .unwrap()
+                .values::<f32>(&column)
+                .unwrap(),
+            [0.0; 20]
+        );
+        assert_eq!(values(&pressure)[1], 1.0);
+    }
+
+    #[test]
+    fn elements_have_the_order_of_their_type() {
+        let folder = Folder::new();
+        let file = File::create(folder.path("types.zarr")).expect("create");
+        let big = Datatype::Integer {
+            bits: 32.try_into().unwrap(),
+            byte_order: consus::ByteOrder::BigEndian,
+            signed: true,
+        };
+        let numbers = [1_i32, -2, 300_000];
+        let written = file
+            .create_dataset("big")
+            .shape(&[3])
+            .datatype(big)
+            .write(&numbers);
+        assert_eq!(
+            written.unwrap().values::<i32>(&Selection::All).unwrap(),
+            numbers
+        );
+        let stored = std::fs::read(folder.path("types.zarr/big/c/0")).unwrap();
+        assert_eq!(stored, numbers.map(i32::to_be_bytes).concat());
+        let flags = file
+            .create_dataset("flags")
+            .shape(&[2])
+            .write(&[true, false])
+            .unwrap();
+        assert_eq!(flags.datatype().unwrap(), Datatype::Boolean);
+        assert_eq!(flags.read(&Selection::All).unwrap().as_slice(), [1, 0]);
+    }
+
+    #[test]
+    fn what_zarr_does_not_have_is_an_error_and_makes_no_dataset() {
+        let folder = Folder::new();
+        let file = File::create(folder.path("a.zarr")).expect("create");
+        let new = || file.create_dataset("a").shape(&[4]);
+        assert!(is_unsupported(
+            &new().compression(Compression::Lz4).write(&[1_u8; 4])
+        ));
+        let level = Compression::Gzip { level: 10 };
+        assert!(is_unsupported(&new().compression(level).write(&[1_u8; 4])));
+        assert!(new().chunks(&[2, 2]).write(&[1_u8; 4]).is_err());
+        assert!(new().chunks(&[0]).write(&[1_u8; 4]).is_err());
+        assert!(!file.exists("a").unwrap());
+        new().write(&[1_u8; 4]).expect("write");
+        assert!(new().write(&[1_u8; 4]).is_err());
+        assert!(
+            file.create_dataset("a/b")
+                .shape(&[4])
+                .write(&[1_u8; 4])
+                .is_err()
+        );
+    }
+
+    /// A hierarchy replaces another one, and no other files.
+    #[test]
+    fn a_directory_with_other_files_is_not_replaced() {
+        let folder = Folder::new();
+        let path = folder.path("a.zarr");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(folder.path("a.zarr/notes.txt"), "notes").unwrap();
+        assert!(matches!(
+            File::create(&path),
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+        assert!(is_unsupported(&File::open(&path)));
+        assert_eq!(
+            std::fs::read(folder.path("a.zarr/notes.txt")).unwrap(),
+            b"notes"
+        );
+
+        let path = folder.path("b.zarr");
+        std::fs::create_dir(folder.path("outside")).unwrap();
+        std::fs::write(folder.path("outside/file"), "").unwrap();
+        let file = File::create(&path).expect("an empty path");
+        file.create_dataset("old")
+            .shape(&[1])
+            .write(&[1_u8])
+            .expect("write");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.path("outside"), folder.path("b.zarr/link")).unwrap();
+        let options = FileOptions::new().create(true).write(true);
+        let registry = consus::default_backend_registry();
+        assert!(File::create_with_registry(&path, &registry, options).is_err());
+        let file = File::create(&path).expect("replace");
+        assert!(file.group("/").unwrap().children().unwrap().is_empty());
+        assert!(!std::fs::exists(folder.path("b.zarr/old")).unwrap());
+        assert!(std::fs::exists(folder.path("outside/file")).unwrap());
+    }
+
+    /// Every file under `path`, with its content.
+    fn files(path: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(self::files(&path));
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn nothing_that_is_not_zarr_is_removed() {
+        for other in [
+            "notes.txt",
+            "data/thesis.tex",
+            "group/notes.txt",
+            "group/array/notes.txt",
+            "group/array/c/0/notes",
+            "group/array/cover",
+        ] {
+            let folder = Folder::new();
+            let path = folder.path("a.zarr");
+            let file = File::create(&path).expect("create");
+            let array = file.create_dataset("group/array").shape(&[4]).chunks(&[2]);
+            array.write(&[1_u8; 4]).expect("write");
+            let other = std::path::Path::new(&path).join(other);
+            if other.parent().unwrap().is_file() {
+                std::fs::remove_file(other.parent().unwrap()).unwrap();
+            }
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            std::fs::write(&other, "mine").unwrap();
+            let before = files(path.as_ref());
+            assert!(File::create(&path).is_err(), "{other:?}");
+            assert_eq!(files(path.as_ref()), before);
+            std::fs::remove_file(&other).unwrap();
+            assert!(File::create(&path).is_ok(), "{other:?}");
+            assert_eq!(files(path.as_ref()).len(), 1);
+        }
+        // A file with the name of a document is not enough.
+        for document in [r#"{"name": "settings of a tool"}"#, "text"] {
+            let folder = Folder::new();
+            let path = folder.path("a.zarr");
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(folder.path("a.zarr/zarr.json"), document).unwrap();
+            assert!(File::create(&path).is_err());
+            let left = std::fs::read(folder.path("a.zarr/zarr.json")).unwrap();
+            assert_eq!(left, document.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_v2_hierarchy_is_replaced() {
+        let folder = Folder::new();
+        let path = folder.path("a.zarr");
+        std::fs::create_dir_all(folder.path("a.zarr/a/1")).unwrap();
+        for (name, text) in [
+            (".zgroup", r#"{"zarr_format": 2}"#),
+            (".zattrs", "{}"),
+            (".zmetadata", "{}"),
+            ("a/.zarray", "{}"),
+            ("a/.zattrs", "{}"),
+            ("a/0.0", "chunk"),
+            ("a/1/0", "chunk"),
+        ] {
+            std::fs::write(folder.path(&format!("a.zarr/{name}")), text).unwrap();
+        }
+        File::create(&path).expect("replace");
+        assert_eq!(files(path.as_ref()).len(), 1);
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_no_dataset() {
+        let folder = Folder::new();
+        let file = File::create(folder.path("a.zarr")).expect("create");
+        // A file is where the directory of the second chunk has to be. What the directory of
+        // the dataset had before stays, also if a link leads to it.
+        let before = |name: &str| {
+            std::fs::create_dir_all(folder.path(&format!("{name}/c"))).unwrap();
+            std::fs::write(folder.path(&format!("{name}/c/1")), "mine").unwrap();
+        };
+        before("a.zarr/a");
+        before("outside");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.path("outside"), folder.path("a.zarr/link")).unwrap();
+        for (name, directory) in [("a", "a.zarr/a"), ("link", "outside")] {
+            if !std::fs::exists(folder.path(&format!("a.zarr/{name}"))).unwrap() {
+                continue;
+            }
+            let new = || file.create_dataset(name).shape(&[2, 2]).chunks(&[1, 2]);
+            assert!(new().write(&[1_u8; 4]).is_err());
+            assert!(!file.exists(name).unwrap());
+            let mine = folder.path(&format!("{directory}/c/1"));
+            assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+            std::fs::remove_file(&mine).unwrap();
+            assert_eq!(values(&new().write(&[1_u8; 4]).expect("again")), [1.0; 4]);
+        }
+        // A chunk of more than 1 GiB.
+        let huge = file.create_dataset("b").shape(&[4]).chunks(&[1 << 31]);
+        assert!(huge.write(&[1_u8; 4]).is_err());
+        assert!(!std::fs::exists(folder.path("a.zarr/b")).unwrap());
+        let level = Compression::Zstd { level: 23 };
+        let new = file.create_dataset("b").shape(&[4]).compression(level);
+        assert!(is_unsupported(&new.write(&[1_u8; 4])));
+    }
+
+    #[test]
+    fn a_v2_hierarchy_can_be_changed_and_a_damaged_child_is_an_error() {
+        let folder = Folder::new();
+        let path = folder.path("old");
+        for name in ["old", "old/a", "old/b"] {
+            std::fs::create_dir(folder.path(name)).unwrap();
+        }
+        std::fs::write(folder.path("old/.zgroup"), r#"{"zarr_format": 2}"#).unwrap();
+        std::fs::write(
+            folder.path("old/a/.zarray"),
+            r#"{"zarr_format": 2, "shape": [4], "chunks": [3], "dtype": ">i2", "order": "C",
+                "fill_value": 5, "filters": null, "compressor": {"id": "zlib", "level": 1}}"#,
+        )
+        .unwrap();
+        let file = open_to_write(&path).expect("open");
+        let dataset = file.dataset("a").expect("dataset");
+        assert_eq!(values(&dataset), [5.0; 4]);
+        let compression = dataset.metadata().unwrap().compression;
+        assert_eq!(compression, Compression::Deflate { level: 1 });
+        let last = Selection::Hyperslab(Hyperslab::contiguous(&[3], &[1]));
+        dataset.write_raw(&last, &[1, 0]).expect("write");
+        assert_eq!(values(&dataset), [5.0, 5.0, 5.0, 256.0]);
+        file.attributes().set("n", 1).expect("attribute");
+        file.create_group("c").expect("group");
+        assert!(is_unsupported(
+            &file.create_dataset("d").shape(&[1]).write(&[1_u8])
+        ));
+
+        std::fs::write(folder.path("old/b/.zgroup"), [0xFF]).unwrap();
+        assert!(file.group("/").unwrap().children().is_err());
+        assert_eq!(values(&file.dataset("a").unwrap())[0], 5.0);
+    }
+}

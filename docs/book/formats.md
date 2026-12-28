@@ -70,7 +70,7 @@ consus = { version = "0.7", features = ["hdf5", "zarr", "netcdf"] }
 | `hdf5` | yes | HDF5 backend |
 | `fits` | yes | FITS backend |
 | `deflate` | yes | DEFLATE compression |
-| `zarr` | no | Zarr v2/v3 backend |
+| `zarr` | no | Zarr v2/v3 backend, also of `File` |
 | `netcdf` | no | netCDF-4 backend |
 | `parquet` | no | Parquet backend |
 | `arrow` | no | Arrow backend |

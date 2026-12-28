@@ -41,6 +41,11 @@
   `consus_core::Selection`, also points and blocks, and gives the elements in memory.
   `ArrayMetadata::datatype` is their datatype. `Store::list_dir` lists one directory, with
   a default for other stores.
+- [minor] `consus::File` opens, changes and creates Zarr hierarchies in a directory with the
+  feature `zarr`: `consus::backends::ZarrBackend`, which `default_backend_registry` has.
+  Groups, attributes, and any selection of a dataset can be read and written in v2 and v3.
+  New datasets are v3, with gzip or Zstandard, and the chunk shape of `zarr-python` if none
+  is given.
 - [minor] `BloscCodec` of `consus-compression` writes compressed blocks, with LZ4, zlib or
   Zstandard inside, and shuffles bytes or bits: `with_compressor`, `with_shuffle` and
   `with_block_size`. `consus-hdf5` and `consus` have the feature `blosc`.
@@ -130,8 +135,8 @@
   version wrote with `do_shuffle` has to be written again.**
 - [patch] The settings that a Zarr v2 compressor has beside its `id`, such as `cname`, are
   in its `CompressorNamed::configuration`. They were dropped.
-- [patch] `ArrayMetadataV2::to_json` writes the settings of a compressor beside its `id`, and no
-  empty `configuration` of a compressor or filter. `zarr-python` refused the document.
+- [patch] `ArrayMetadataV2::to_json` writes the settings of a compressor beside its `id`,
+  and no empty `configuration`. `zarr-python` refused the document.
 
 ## [consus 0.7.0]
 

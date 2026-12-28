@@ -118,10 +118,16 @@ new HDF5 file takes groups and datasets until its last handle is dropped. An exi
 is read only. An existing FITS file can be changed, with
 `FileBuilder::new().path(path).write(true).open()`.
 
+With the feature `zarr`, it also opens a directory that is a Zarr hierarchy, v2 or v3, and
+creates one of v3 for the extension `zarr`. Each change is on the disk at once, and an
+existing hierarchy can be changed in the same way as a FITS file. `File::create` replaces
+an existing hierarchy. If the directory has any other file, at any depth, that is an error
+and nothing is removed.
+
 The attributes of a FITS dataset are the keywords of its header, which are read only.
 
 `File` has no other formats yet. The module of each format has all
-that Consus does with it, such as `consus::hdf5` and `consus::zarr`.
+that Consus does with it, such as `consus::hdf5` and `consus::netcdf`.
 
 ## Python Distribution
 
