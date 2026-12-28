@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "consus-hdf5"
-version = "0.7.3"
+version = "0.7.2"
 dependencies = [
  "byteorder",
  "consus-compression",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "consus-mat"
-version = "0.6.1"
+version = "0.6.0"
 dependencies = [
  "consus-core",
  "consus-hdf5",
