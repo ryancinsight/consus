@@ -21,13 +21,17 @@
 use smallvec::SmallVec;
 
 use super::dimension::Shape;
+use crate::core::error::{Error, Result};
 
 /// Hyperslab parameters for a single dimension.
 ///
 /// ## Invariants
 ///
-/// - `stride >= 1`
+/// The fields are public, so [`Self::is_valid_for_extent`] checks these, as libhdf5
+/// does:
+///
 /// - `block >= 1`
+/// - `stride >= block` if `count > 1`, so that the blocks do not overlap
 /// - `count >= 0` (0 selects nothing along this dimension)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HyperslabDim {
@@ -55,30 +59,102 @@ impl HyperslabDim {
     }
 
     /// Number of elements selected along this dimension: `count × block`.
+    ///
+    /// It is `usize::MAX` where the product is larger, which no extent has.
     pub fn num_elements(&self) -> usize {
-        self.count * self.block
+        self.count.saturating_mul(self.block)
     }
 
     /// The maximum index touched by this selection along this dimension.
     ///
     /// Returns `None` if `count == 0`.
     ///
-    /// `max_index = start + (count - 1) × stride + block - 1`
+    /// `max_index = start + (count - 1) × stride + block - 1`, or `usize::MAX` where
+    /// that is larger.
     pub fn max_index(&self) -> Option<usize> {
-        if self.count == 0 {
-            return None;
-        }
-        Some(self.start + (self.count - 1) * self.stride + self.block - 1)
+        let last_block = self.count.checked_sub(1)?.saturating_mul(self.stride);
+        Some(
+            self.start
+                .saturating_add(last_block)
+                .saturating_add(self.block.saturating_sub(1)),
+        )
     }
 
     /// Whether this selection is valid for a dimension of the given size.
     ///
-    /// Valid iff `max_index() < extent` or `count == 0`.
+    /// Valid iff `count == 0`, or the blocks have elements, do not overlap, and
+    /// `max_index() < extent`.
     pub fn is_valid_for_extent(&self, extent: usize) -> bool {
-        match self.max_index() {
-            None => true,
-            Some(max) => max < extent,
+        self.max_index().is_none_or(|max| {
+            max < extent && self.block > 0 && (self.count == 1 || self.stride >= self.block)
+        })
+    }
+
+    /// How many of the selected indices are less than `index`.
+    ///
+    /// The selected indices from `start` to before `end` are those at the positions
+    /// `elements_before(start)..elements_before(end)`, which [`Self::index_at`] gives.
+    /// It is right for a [valid](Self::is_valid_for_extent) selection.
+    pub fn elements_before(&self, index: usize) -> usize {
+        let Some(past) = index.checked_sub(self.start) else {
+            return 0;
+        };
+        if self.count <= 1 || self.stride == 0 {
+            return past.min(self.num_elements());
         }
+        let blocks = past / self.stride;
+        if blocks >= self.count {
+            return self.num_elements();
+        }
+        blocks * self.block + (past % self.stride).min(self.block)
+    }
+
+    /// The selected index at `position`, which counts from the lowest, or `None` if
+    /// there are not as many.
+    ///
+    /// It is right for a [valid](Self::is_valid_for_extent) selection.
+    pub fn index_at(&self, position: usize) -> Option<usize> {
+        (position < self.num_elements())
+            .then(|| self.start + position / self.block * self.stride + position % self.block)
+    }
+
+    /// The selection as segments of consecutive indices.
+    fn segments(&self) -> Segments {
+        if self.count == 1 || self.stride == self.block {
+            Segments {
+                start: self.start,
+                count: 1,
+                step: 0,
+                length: self.num_elements(),
+            }
+        } else {
+            Segments {
+                start: self.start,
+                count: self.count,
+                step: self.stride,
+                length: self.block,
+            }
+        }
+    }
+}
+
+/// Segments of consecutive indices along one dimension, without adjacent ones.
+#[derive(Debug, Clone, Copy, Default)]
+struct Segments {
+    start: usize,
+    count: usize,
+    step: usize,
+    length: usize,
+}
+
+impl Segments {
+    /// The index that the selection has at `position`.
+    fn index(&self, position: usize) -> usize {
+        self.start + position / self.length * self.step + position % self.length
+    }
+
+    fn positions(&self) -> usize {
+        self.count * self.length
     }
 }
 
@@ -113,12 +189,67 @@ impl Hyperslab {
 
     /// Total number of elements in this selection.
     ///
-    /// `∏_i count[i] × block[i]`
+    /// `∏_i count[i] × block[i]`, or `usize::MAX` where that is larger.
     pub fn num_elements(&self) -> usize {
         if self.dims.is_empty() {
             return 0;
         }
-        self.dims.iter().map(|d| d.num_elements()).product()
+        self.dims
+            .iter()
+            .map(HyperslabDim::num_elements)
+            .fold(1, usize::saturating_mul)
+    }
+
+    /// Call `visit` with the first element and the length of each run.
+    fn try_for_each_run(
+        &self,
+        dims: &[usize],
+        mut visit: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        if self.num_elements() == 0 {
+            return Ok(());
+        }
+        // Dimensions that are selected completely join the one before them.
+        let mut axis = self.dims.len() - 1;
+        let mut inner = 1;
+        while axis > 0 && self.dims[axis].segments().length == dims[axis] {
+            inner *= dims[axis];
+            axis -= 1;
+        }
+        let run = self.dims[axis].segments();
+
+        // Position, index and stride of each dimension before that.
+        let mut outer: SmallVec<[(Segments, usize, usize); 8]> = SmallVec::new();
+        let mut stride = inner * dims[axis];
+        for (dim, &extent) in self.dims[..axis].iter().zip(dims).rev() {
+            outer.push((dim.segments(), 0, stride));
+            stride *= extent;
+        }
+        let mut base: usize = outer.iter().map(|(dim, _, by)| dim.start * by).sum();
+        loop {
+            for segment in 0..run.count {
+                visit(
+                    base + (run.start + segment * run.step) * inner,
+                    run.length * inner,
+                )?;
+            }
+            let mut advanced = false;
+            for (dim, position, by) in &mut outer {
+                base -= dim.index(*position) * *by;
+                *position += 1;
+                advanced = *position < dim.positions();
+                if !advanced {
+                    *position = 0;
+                }
+                base += dim.index(*position) * *by;
+                if advanced {
+                    break;
+                }
+            }
+            if !advanced {
+                return Ok(());
+            }
+        }
     }
 
     /// Rank of the selection.
@@ -215,6 +346,53 @@ impl Selection {
         }
     }
 
+    /// Call `visit` with the first element and the length of each run of consecutive
+    /// elements, in the order that a read has the elements.
+    ///
+    /// Elements are numbered in row-major order. A complete selection is one run, and
+    /// a point is always a run of its own.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::SelectionOutOfBounds`] if the selection is not
+    ///   [valid](Self::is_valid_for_shape) for `shape`.
+    /// - [`Error::Overflow`] if `shape` has more elements than `usize` holds.
+    /// - The first error of `visit`.
+    pub fn try_for_each_run(
+        &self,
+        shape: &Shape,
+        mut visit: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        if !self.is_valid_for_shape(shape) {
+            return Err(Error::SelectionOutOfBounds);
+        }
+        if shape.is_null() {
+            return Ok(());
+        }
+        let dims = shape.current_dims();
+        let elements = dims
+            .iter()
+            .try_fold(1usize, |elements, &extent| elements.checked_mul(extent))
+            .ok_or(Error::Overflow)?;
+        match self {
+            Self::None => Ok(()),
+            Self::All if elements == 0 => Ok(()),
+            Self::All => visit(0, elements),
+            Self::Hyperslab(hyperslab) => hyperslab.try_for_each_run(&dims, visit),
+            Self::Points(points) if points.rank == 0 => Ok(()),
+            Self::Points(points) => points
+                .coords
+                .chunks_exact(points.rank)
+                .try_for_each(|point| {
+                    let element = point
+                        .iter()
+                        .zip(&dims)
+                        .fold(0, |element, (&index, &extent)| element * extent + index);
+                    visit(element, 1)
+                }),
+        }
+    }
+
     /// Whether this selection is valid for the given shape.
     pub fn is_valid_for_shape(&self, shape: &Shape) -> bool {
         match self {
@@ -224,3 +402,6 @@ impl Selection {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -30,7 +30,7 @@
 //! └── SelectionOps (standalone)
 //! ```
 
-use super::error::Result;
+use super::error::{Error, Result};
 use crate::types::{ChunkShape, Compression, Datatype, LinkType, NodeType, Selection, Shape};
 
 // ---------------------------------------------------------------------------
@@ -308,6 +308,23 @@ pub trait FileRead: HasAttributes {
     /// - `Error::InvalidFormat` if the node is not a group.
     fn num_children_at(&self, path: &str) -> Result<usize>;
 
+    /// Visit each direct child of the group at the given path.
+    ///
+    /// The visitor receives `(name, node_type)` and returns `true`
+    /// to continue, `false` to stop early.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::num_children_at`]. `Error::UnsupportedFeature` if the
+    /// implementation does not list children, which is what the default does.
+    fn for_each_child_at(
+        &self,
+        _path: &str,
+        _visitor: &mut dyn FnMut(&str, NodeType) -> bool,
+    ) -> Result<()> {
+        Err(not_provided("a list of the children of a group"))
+    }
+
     /// Datatype of the dataset at the given path.
     ///
     /// # Errors
@@ -324,10 +341,44 @@ pub trait FileRead: HasAttributes {
     /// - `Error::InvalidFormat` if the node is not a dataset.
     fn dataset_shape(&self, path: &str) -> Result<Shape>;
 
+    /// Chunk shape of the dataset at the given path, or `None` if its storage is not
+    /// chunked.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::dataset_shape`]. `Error::UnsupportedFeature` if the
+    /// implementation does not know, which is what the default does.
+    fn dataset_chunk_shape(&self, _path: &str) -> Result<Option<ChunkShape>> {
+        Err(not_provided("the chunk shape of a dataset"))
+    }
+
+    /// Compression of the dataset at the given path.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::dataset_shape`]. `Error::UnsupportedFeature` if the
+    /// compression has no [`Compression`], or if the implementation does not know it,
+    /// which is what the default does.
+    fn dataset_compression(&self, _path: &str) -> Result<Compression> {
+        Err(not_provided("the compression of a dataset"))
+    }
+
     /// Read raw bytes from a dataset at the given path.
     ///
     /// Returns the number of bytes written to `buf`.
     fn read_dataset_raw(&self, path: &str, selection: &Selection, buf: &mut [u8]) -> Result<usize>;
+}
+
+/// The error of the methods that an implementation need not have.
+#[cfg_attr(
+    not(feature = "alloc"),
+    expect(unused_variables, reason = "the error has no text")
+)]
+fn not_provided(what: &str) -> Error {
+    Error::UnsupportedFeature {
+        #[cfg(feature = "alloc")]
+        feature: alloc::format!("{what}, from this format"),
+    }
 }
 
 /// Write access to a storage container (file).

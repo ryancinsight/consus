@@ -905,7 +905,7 @@ proptest! {
         prop_assert_eq!(dim.num_elements(), 0);
     }
 
-    // ----- is_valid_for_extent: valid iff max_index < extent (or count == 0) -----
+    // ----- is_valid_for_extent: valid iff count == 0, or max_index < extent and no overlap -----
 
     #[test]
     fn prop_hyperslab_dim_validity(
@@ -919,7 +919,7 @@ proptest! {
         let is_valid = dim.is_valid_for_extent(extent);
         let expected = match dim.max_index() {
             None => true, // count == 0
-            Some(max) => max < extent,
+            Some(max) => max < extent && (count == 1 || stride >= block),
         };
         prop_assert_eq!(is_valid, expected,
             "is_valid_for_extent({}) = {}, expected {} for dim {:?}",
@@ -1730,7 +1730,7 @@ fn test_selection_hyperslab_strided_exact_count() {
     let slab = Hyperslab::new(&[
         HyperslabDim {
             start: 0,
-            stride: 2,
+            stride: 4,
             count: 5,
             block: 3,
         },
