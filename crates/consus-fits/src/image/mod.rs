@@ -45,8 +45,6 @@ mod types;
 #[cfg(feature = "alloc")]
 pub use encode::encode_image_header;
 #[cfg(feature = "alloc")]
-use types::MAX_NAXIS;
-#[cfg(feature = "alloc")]
 pub use types::{FitsImageData, FitsImageDescriptor};
 pub use types::{FitsImageScaling, FitsRandomGroups};
 

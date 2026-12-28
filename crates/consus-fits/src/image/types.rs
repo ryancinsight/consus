@@ -15,7 +15,7 @@ pub use crate::unit::FitsImageScaling;
 
 /// The largest `NAXIS` that FITS 4.0 section 4.4.1.1 allows.
 #[cfg(feature = "alloc")]
-pub(super) const MAX_NAXIS: usize = 999;
+const MAX_NAXIS: usize = 999;
 
 /// Random-groups metadata for legacy FITS image payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

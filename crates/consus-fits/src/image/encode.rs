@@ -14,11 +14,14 @@ use consus_core::{Error, Result};
 ///
 /// # Errors
 ///
-/// [`Error::UnsupportedFeature`] for more than 999 axes, which FITS does not have.
+/// [`Error::UnsupportedFeature`] for more than 9 axes, which
+/// [`FitsImageDescriptor`](super::FitsImageDescriptor) does not read.
 pub fn encode_image_header(bitpix: Bitpix, axes: &[usize], primary: bool) -> Result<Vec<u8>> {
-    if axes.len() > super::MAX_NAXIS {
+    const MOST_AXES: usize = 9;
+
+    if axes.len() > MOST_AXES {
         return Err(Error::UnsupportedFeature {
-            feature: "FITS image of more than 999 axes".into(),
+            feature: "FITS image of more than 9 axes".into(),
         });
     }
     let mut header = Vec::new();

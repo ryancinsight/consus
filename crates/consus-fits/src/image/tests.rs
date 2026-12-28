@@ -340,10 +340,9 @@ fn naxis_outside_the_standard_range_is_rejected_before_allocating() {
 #[test]
 fn an_encoded_header_is_that_of_the_image() {
     for (primary, name) in [(true, "SIMPLE"), (false, "XTENSION")] {
-        // 40 axes take more than one record.
-        for axes in [&[][..], &[3, 2], &[1; 40]] {
+        for axes in [&[][..], &[3, 2], &[1, 2, 3, 4, 5, 6, 7, 8, 9]] {
             let bytes = encode_image_header(Bitpix::F32, axes, primary).expect("header");
-            assert_eq!(bytes.len(), if axes.len() == 40 { 5760 } else { 2880 });
+            assert_eq!(bytes.len(), 2880);
             assert!(bytes.starts_with(name.as_bytes()));
             let header = crate::header::parser::parse_header_bytes(&bytes).expect("parse");
             let image = FitsImageDescriptor::from_header(&header).expect("image");
@@ -353,7 +352,7 @@ fn an_encoded_header_is_that_of_the_image() {
         }
     }
     assert!(matches!(
-        encode_image_header(Bitpix::U8, &[1; 1000], true),
+        encode_image_header(Bitpix::U8, &[1; 10], true),
         Err(consus_core::Error::UnsupportedFeature { .. })
     ));
 }
