@@ -73,6 +73,14 @@
 - [patch] libhdf5 counts the attributes in files of `consus-hdf5`. The object headers had
   no attribute info message, so `len(dataset.attrs)` was 0 in h5py, although each
   attribute could be read.
+- [patch] `consus-zarr` uses the chunk keys that Zarr defines: `0/1` for v2 arrays with the
+  dimension separator `/` and the v3 encoding `v2` with `/`, and `c.0.1` for the v3
+  encoding `default` with a dot. It took `c/0/1`, `0.1` and `0.1` for them, so arrays of
+  other programs read as fill values without an error, and other programs did not find the
+  chunks that it wrote. An array without dimensions has the key `0` with `v2`. An
+  encoding without a separator has that of its name. Arrays that an earlier version wrote
+  with one of these encodings have to be written again
+  ([#342](https://github.com/ryancinsight/consus/issues/342)).
 
 ## [consus 0.7.0]
 

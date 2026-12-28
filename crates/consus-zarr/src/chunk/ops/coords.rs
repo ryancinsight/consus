@@ -7,10 +7,11 @@ use crate::metadata::ArrayMetadata;
 #[cfg(feature = "alloc")]
 use alloc::string::String;
 
-/// Internal helper: generates the chunk key for a given array and coordinates.
+/// The key of a chunk in the store.
 ///
-/// This computes the hierarchical chunk key based on the array key and
-/// chunk grid coordinates using the specified key encoding.
+/// The encoding `"v2"` joins the coordinates with the separator, and is `0` for an array
+/// without dimensions. Any other is `"default"`, which puts `c` and the separator before
+/// them.
 #[cfg(feature = "alloc")]
 pub(crate) fn chunk_key_for_array(
     array_key: &str,
@@ -19,32 +20,22 @@ pub(crate) fn chunk_key_for_array(
 ) -> String {
     use core::fmt::Write;
 
-    let dot_separated = chunk_key_encoding.name == "v2" || chunk_key_encoding.separator == '.';
-    let has_prefix = !(array_key.is_empty() || array_key == ".");
-
-    // Build the key into a single pre-sized buffer: the previous form
-    // materialised one `String` per coordinate plus an intermediate `join`
-    // and a final `format!`, i.e. 6-9 heap allocations per chunk key on a
-    // path taken once per chunk. Capacity allows for the prefix, `c/`,
-    // separators, and a decimal `u64` (at most 20 digits) per coordinate.
+    let separator = chunk_key_encoding.separator;
+    // One allocation for each key: a coordinate has at most 20 digits.
     let mut key = String::with_capacity(array_key.len() + 2 + coords.len() * 21);
-    if has_prefix {
+    if !(array_key.is_empty() || array_key == ".") {
         key.push_str(array_key);
         key.push('/');
     }
-    if dot_separated {
-        for (i, c) in coords.iter().enumerate() {
-            if i > 0 {
-                key.push('.');
-            }
-            write!(&mut key, "{c}").expect("write to String");
-        }
+    let mut coords = coords.iter();
+    if chunk_key_encoding.name == "v2" {
+        let first = coords.next().unwrap_or(&0);
+        write!(&mut key, "{first}").expect("write to String");
     } else {
         key.push('c');
-        for c in coords {
-            key.push('/');
-            write!(&mut key, "{c}").expect("write to String");
-        }
+    }
+    for coord in coords {
+        write!(&mut key, "{separator}{coord}").expect("write to String");
     }
     key
 }

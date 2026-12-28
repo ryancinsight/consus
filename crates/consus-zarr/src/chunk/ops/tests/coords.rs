@@ -45,3 +45,21 @@ fn chunk_key_default_root_relative() {
     let key = chunk_key_for_array("", &[3u64, 4u64], &encoding);
     assert_eq!(key, "c/3/4");
 }
+
+/// The keys are those of `zarr-python` 3.5.0 (`ChunkKeyEncoding.encode_chunk_key`).
+#[test]
+fn a_key_has_the_separator_and_prefix_of_its_encoding() {
+    for (name, separator, matrix, scalar) in [
+        ("default", '/', "a/c/1/12", "a/c"),
+        ("default", '.', "a/c.1.12", "a/c"),
+        ("v2", '/', "a/1/12", "a/0"),
+        ("v2", '.', "a/1.12", "a/0"),
+    ] {
+        let encoding = ChunkKeyEncoding {
+            name: name.to_string(),
+            separator,
+        };
+        assert_eq!(chunk_key_for_array("a", &[1, 12], &encoding), matrix);
+        assert_eq!(chunk_key_for_array("a", &[], &encoding), scalar);
+    }
+}

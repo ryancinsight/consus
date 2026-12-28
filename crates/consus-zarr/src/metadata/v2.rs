@@ -322,11 +322,7 @@ impl ArrayMetadataV2 {
             order: self.order,
             codecs,
             chunk_key_encoding: ChunkKeyEncoding {
-                name: if self.dimension_separator == "." {
-                    String::from("v2")
-                } else {
-                    String::from("default")
-                },
+                name: String::from("v2"),
                 separator: self.dimension_separator.chars().next().unwrap_or('.'),
             },
             dimension_names: None,
@@ -910,7 +906,7 @@ mod tests {
 }"#;
         let v2 = ArrayMetadataV2::parse(json).unwrap();
         let canon = v2.to_canonical();
-        assert_eq!(canon.chunk_key_encoding.name, "default");
+        assert_eq!(canon.chunk_key_encoding.name, "v2");
         assert_eq!(canon.chunk_key_encoding.separator, '/');
     }
 
