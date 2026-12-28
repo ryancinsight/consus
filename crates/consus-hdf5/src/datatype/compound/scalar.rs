@@ -170,42 +170,19 @@ pub(crate) fn parse_bitfield(
 ///
 /// ### Properties
 ///
-/// A null-padded ASCII tag string.  The HDF5 specification states the tag
-/// is NOT null-terminated, but in practice the C library writes it as a
-/// null-padded string aligned to an 8-byte boundary.  This parser scans
-/// for the first null byte to determine the tag extent.
-///
-/// When no tag is present (empty properties), the returned tag is `None`.
-pub(crate) fn parse_opaque(size: usize, props: &[u8]) -> Result<(Datatype, usize)> {
-    if props.is_empty() {
-        return Ok((Datatype::Opaque { size, tag: None }, 0));
-    }
-
-    let null_pos = props.iter().position(|&b| b == 0);
-    let (tag, consumed) = match null_pos {
-        Some(0) => {
-            // Empty tag; consume null + padding (up to 8-byte boundary).
-            let padded = 8.min(props.len());
-            (None, padded)
-        }
-        Some(n) => {
-            let tag_str = core::str::from_utf8(&props[..n]).map_err(|_| Error::InvalidFormat {
-                message: String::from("opaque tag is not valid UTF-8"),
-            })?;
-            // Consume tag + null, rounded up to 8-byte boundary.
-            let padded = ((n + 1) + 7) & !7;
-            (Some(String::from(tag_str)), padded.min(props.len()))
-        }
-        None => {
-            // No null found; consume all available bytes as the tag.
-            let tag_str = core::str::from_utf8(props).map_err(|_| Error::InvalidFormat {
-                message: String::from("opaque tag is not valid UTF-8"),
-            })?;
-            (Some(String::from(tag_str)), props.len())
-        }
-    };
-
-    Ok((Datatype::Opaque { size, tag }, consumed))
+/// The first byte of `flags` has the length of the tag, which is padded with null bytes
+/// to a multiple of 8. It is 0 without a tag.
+pub(crate) fn parse_opaque(size: usize, flags: [u8; 3], props: &[u8]) -> Result<(Datatype, usize)> {
+    let length = usize::from(flags[0]);
+    let padded = props.get(..length).ok_or_else(|| Error::InvalidFormat {
+        message: String::from("opaque datatype truncated in its tag"),
+    })?;
+    let end = padded.iter().position(|&b| b == 0).unwrap_or(length);
+    let tag = core::str::from_utf8(&padded[..end]).map_err(|_| Error::InvalidFormat {
+        message: String::from("opaque tag is not valid UTF-8"),
+    })?;
+    let tag = (!tag.is_empty()).then(|| String::from(tag));
+    Ok((Datatype::Opaque { size, tag }, length))
 }
 
 // ---------------------------------------------------------------------------

@@ -4,9 +4,9 @@ use super::*;
 
 #[test]
 fn parse_opaque_with_tag() {
-    let hdr = dt_header(OPAQUE, 1, [0, 0, 0], 100);
+    let hdr = dt_header(OPAQUE, 1, [8, 0, 0], 100);
     let mut msg = hdr.to_vec();
-    // Tag "mytype" + null + padding to 8 bytes
+    // The tag, padded with null bytes to 8 bytes.
     let tag = b"mytype\0\0"; // 8 bytes total
     msg.extend_from_slice(tag);
     let dt = parse_datatype(&msg, &ParseBudget::DEFAULT).unwrap();
@@ -31,6 +31,28 @@ fn parse_opaque_no_tag() {
         }
         other => panic!("expected Opaque, got: {other:?}"),
     }
+}
+
+#[test]
+fn an_opaque_datatype_is_as_long_as_its_flags_say() {
+    use crate::datatype::compound::parse::parse_datatype_inner;
+
+    // What follows is the next member of a compound, which can start with a null byte.
+    for (length, tag, name) in [(0, &b""[..], None), (8, b"8 bytes.", Some("8 bytes."))] {
+        let mut msg = dt_header(OPAQUE, 1, [length, 0, 0], 4).to_vec();
+        msg.extend_from_slice(tag);
+        for next in [0, b'x'] {
+            let mut msg = msg.clone();
+            msg.extend_from_slice(&[next; 9]);
+            let (datatype, consumed) =
+                parse_datatype_inner(&msg, &ParseBudget::DEFAULT, 0).expect("parse");
+            assert_eq!(consumed, 8 + usize::from(length));
+            let tag = name.map(Into::into);
+            assert_eq!(datatype, Datatype::Opaque { size: 4, tag });
+        }
+    }
+    let cut = dt_header(OPAQUE, 1, [8, 0, 0], 4);
+    assert!(parse_datatype(&cut, &ParseBudget::DEFAULT).is_err());
 }
 
 // -- Class 6: Compound ---------------------------------------------------
