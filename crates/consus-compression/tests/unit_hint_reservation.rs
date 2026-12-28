@@ -252,10 +252,6 @@ mod decompress_into {
         let data = vec![0; 8 << 20];
         for codec in CODECS {
             let name = codec.name();
-            if name == "blosc" {
-                // It has no compressed blocks, so it is as long as its content.
-                continue;
-            }
             let stream = codec.compress(&data, CompressionLevel(4)).expect(name);
             let mut output = Vec::new();
             LARGEST_REQUEST.with(|largest| largest.set(0));

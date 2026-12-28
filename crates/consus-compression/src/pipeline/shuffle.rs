@@ -127,21 +127,35 @@ impl ShuffleFilter {
             return Ok(());
         }
         output.resize(data.len(), 0);
-        // One kernel for each common width: a constant width lets the compiler
-        // unroll the inner loop and drop its bounds checks.
-        match (direction, t) {
-            (FilterDirection::Forward, 2) => shuffle_fixed::<2>(data, output),
-            (FilterDirection::Forward, 4) => shuffle_fixed::<4>(data, output),
-            (FilterDirection::Forward, 8) => shuffle_fixed::<8>(data, output),
-            (FilterDirection::Forward, 16) => shuffle_fixed::<16>(data, output),
-            (FilterDirection::Forward, _) => shuffle_any(t, data, output),
-            (FilterDirection::Reverse, 2) => unshuffle_fixed::<2>(data, output),
-            (FilterDirection::Reverse, 4) => unshuffle_fixed::<4>(data, output),
-            (FilterDirection::Reverse, 8) => unshuffle_fixed::<8>(data, output),
-            (FilterDirection::Reverse, 16) => unshuffle_fixed::<16>(data, output),
-            (FilterDirection::Reverse, _) => unshuffle_any(t, data, output),
-        }
+        shuffle_block(direction, t, data, output);
         Ok(())
+    }
+}
+
+/// Shuffle or unshuffle elements of `t` bytes from `data` to `output`, which have the
+/// same length. Bytes after the last whole element are copied.
+pub(crate) fn shuffle_block(direction: FilterDirection, t: usize, data: &[u8], output: &mut [u8]) {
+    let whole = data.len() - data.len() % t;
+    let (data, rest) = data.split_at(whole);
+    let (output, output_rest) = output.split_at_mut(whole);
+    output_rest.copy_from_slice(rest);
+    if t == 1 || data.is_empty() {
+        output.copy_from_slice(data);
+        return;
+    }
+    // One kernel for each common width: a constant width lets the compiler
+    // unroll the inner loop and drop its bounds checks.
+    match (direction, t) {
+        (FilterDirection::Forward, 2) => shuffle_fixed::<2>(data, output),
+        (FilterDirection::Forward, 4) => shuffle_fixed::<4>(data, output),
+        (FilterDirection::Forward, 8) => shuffle_fixed::<8>(data, output),
+        (FilterDirection::Forward, 16) => shuffle_fixed::<16>(data, output),
+        (FilterDirection::Forward, _) => shuffle_any(t, data, output),
+        (FilterDirection::Reverse, 2) => unshuffle_fixed::<2>(data, output),
+        (FilterDirection::Reverse, 4) => unshuffle_fixed::<4>(data, output),
+        (FilterDirection::Reverse, 8) => unshuffle_fixed::<8>(data, output),
+        (FilterDirection::Reverse, 16) => unshuffle_fixed::<16>(data, output),
+        (FilterDirection::Reverse, _) => unshuffle_any(t, data, output),
     }
 }
 

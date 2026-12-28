@@ -30,6 +30,9 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "std")]
+mod blosc;
+
 #[cfg(feature = "alloc")]
 use alloc::borrow::Cow;
 #[cfg(feature = "alloc")]
@@ -487,7 +490,9 @@ impl CodecPipeline {
                     .get_by_name(&codec.name)
                     .and_then(|c| c.compress(data, CompressionLevel(level)))
             }
-            // blosc, deflate, etc. — look up by name
+            #[cfg(feature = "std")]
+            "blosc" => blosc::compress(codec, self.element_size, data),
+            // deflate, etc. — look up by name
             name => {
                 let level = codec
                     .configuration

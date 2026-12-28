@@ -14,7 +14,7 @@ categories = ["science", "encoding", "filesystem", "no-std"]
 
 [features]
 default = ["std"]
-std = ["alloc", "consus-core/std", "consus-io/std", "consus-compression/std", "consus-compression/gzip", "consus-compression/zstd", "consus-compression/lz4", "serde/std", "serde_json/std"]
+std = ["alloc", "consus-core/std", "consus-io/std", "consus-compression/std", "consus-compression/gzip", "consus-compression/zstd", "consus-compression/lz4", "consus-compression/blosc", "serde/std", "serde_json/std"]
 alloc = ["consus-core/alloc", "consus-io/alloc", "consus-compression/alloc", "serde/alloc", "serde_json/alloc"]
 
 
