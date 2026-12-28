@@ -73,5 +73,8 @@ themis = { workspace = true, optional = true }
 [package.metadata.docs.rs]
 all-features = true
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

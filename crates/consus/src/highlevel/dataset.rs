@@ -2,9 +2,12 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::highlevel::file::UnifiedBackend;
-use crate::sync::{ByteView, IoRange, selection_byte_len};
-use consus_core::{ChunkShape, Compression, Datatype, Error, Result, Selection, Shape};
+use crate::highlevel::file::{UnifiedBackend, ZeroCopyBytes};
+use crate::sync::{IoRange, selection_byte_len};
+use consus_core::{
+    ChunkShape, Compression, Datatype, Error, NumericElement, Result, Selection, Shape,
+    decode_exact,
+};
 
 /// Unified format-agnostic dataset facade.
 ///
@@ -45,7 +48,7 @@ pub struct DatasetMetadata {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionRead {
     /// Backend-provided zero-copy bytes.
-    ZeroCopy(crate::highlevel::file::ZeroCopyBytes),
+    ZeroCopy(ZeroCopyBytes),
     /// Materialized owned bytes.
     Owned(Vec<u8>),
 }
@@ -142,22 +145,33 @@ impl Dataset {
         self.backend.file_read().dataset_shape(&self.path)
     }
 
-    /// Returns the chunk shape when available.
+    /// Returns the chunk shape, or `None` if the storage is not chunked.
     ///
-    /// The current backend-neutral `FileRead` abstraction does not expose chunk
-    /// metadata directly. This facade therefore returns `Ok(None)` unless a
-    /// future backend-neutral extension provides it.
+    /// # Errors
+    ///
+    /// [`Error::UnsupportedFeature`] if the backend does not know.
     pub fn chunk_shape(&self) -> Result<Option<ChunkShape>> {
-        Ok(None)
+        self.backend.file_read().dataset_chunk_shape(&self.path)
     }
 
     /// Returns the compression configuration.
     ///
-    /// The current backend-neutral `FileRead` abstraction does not expose
-    /// compression metadata directly. This facade therefore returns
-    /// `Compression::None` as the conservative canonical default.
+    /// # Errors
+    ///
+    /// [`Error::UnsupportedFeature`] if the backend does not know, or if
+    /// [`Compression`] does not have it.
     pub fn compression(&self) -> Result<Compression> {
-        Ok(Compression::None)
+        self.backend.file_read().dataset_compression(&self.path)
+    }
+
+    /// Returns the bytes of `selection`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SelectionOutOfBounds`] if it is not valid for the shape, and
+    /// [`Error::UnsupportedFeature`] for elements of variable length.
+    fn byte_len(&self, selection: &Selection) -> Result<usize> {
+        selection_byte_len(&self.datatype()?, &self.shape()?, selection)
     }
 
     /// Returns a metadata snapshot.
@@ -171,10 +185,11 @@ impl Dataset {
         })
     }
 
-    /// Reads raw bytes for `selection` into `buf`.
+    /// Reads raw bytes for `selection` into `buf`, and returns how many.
+    ///
+    /// The elements are in the order of the selection and as [`Self::datatype`] says.
     pub fn read_raw_into(&self, selection: &Selection, buf: &mut [u8]) -> Result<usize> {
-        let metadata = self.metadata()?;
-        let required = selection_byte_len(&metadata.datatype, &metadata.shape, selection)?;
+        let required = self.byte_len(selection)?;
         if buf.len() < required {
             return Err(Error::BufferTooSmall {
                 required,
@@ -189,29 +204,13 @@ impl Dataset {
 
     /// Reads raw bytes for `selection`.
     ///
-    /// This method prefers the backend zero-copy path when available.
+    /// The elements are in the order of the selection and as [`Self::datatype`] says.
+    /// [`Self::values`] has them as numbers.
     pub fn read(&self, selection: &Selection) -> Result<SelectionRead> {
-        let metadata = self.metadata()?;
-        let required = selection_byte_len(&metadata.datatype, &metadata.shape, selection)?;
-
-        match self.backend.read_dataset_zero_copy(&self.path, selection) {
-            Ok(bytes) => {
-                if bytes.as_slice().len() != required {
-                    return Err(Error::BufferTooSmall {
-                        required,
-                        provided: bytes.as_slice().len(),
-                    });
-                }
-                Ok(SelectionRead::ZeroCopy(bytes))
-            }
-            Err(_) => {
-                let mut buffer = vec![0u8; required];
-                self.backend
-                    .file_read()
-                    .read_dataset_raw(&self.path, selection, &mut buffer)?;
-                Ok(SelectionRead::Owned(buffer))
-            }
-        }
+        Ok(match self.backend.read_dataset(&self.path, selection)? {
+            ZeroCopyBytes::Owned(bytes) => SelectionRead::Owned(bytes),
+            borrowed @ ZeroCopyBytes::Borrowed(_) => SelectionRead::ZeroCopy(borrowed),
+        })
     }
 
     /// Reads the entire dataset as raw bytes.
@@ -219,41 +218,62 @@ impl Dataset {
         self.read(&Selection::All)
     }
 
+    /// Reads the numbers of `selection`, in its order.
+    ///
+    /// The dataset can store another type of number in either byte order.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::read`]. [`Error::DatatypeMismatch`] if the elements are not
+    /// numbers, or if `T` does not have one of them exactly.
+    pub fn values<T: NumericElement>(&self, selection: &Selection) -> Result<Vec<T>> {
+        let datatype = self.datatype()?;
+        let bytes = self.read(selection)?;
+        let mut values = Vec::new();
+        decode_exact(bytes.as_slice(), &datatype, &mut values)?;
+        Ok(values)
+    }
+
+    /// Writes raw bytes to `selection`, with the elements in its order and as
+    /// [`Self::datatype`] says.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ReadOnly`] if the file is open for reading.
+    /// [`Error::BufferTooSmall`] if `data` has less than the bytes of the selection.
+    /// [`Error::UnsupportedFeature`] if the backend cannot write this selection.
+    pub fn write_raw(&self, selection: &Selection, data: &[u8]) -> Result<()> {
+        let required = self.byte_len(selection)?;
+        let data = data.get(..required).ok_or(Error::BufferTooSmall {
+            required,
+            provided: data.len(),
+        })?;
+        self.backend.write_dataset_raw(&self.path, selection, data)
+    }
+
     /// Attempts a zero-copy read for `selection`.
     ///
     /// Returns `Ok(None)` when the backend cannot satisfy the request through
     /// its zero-copy path.
-    pub fn read_zero_copy(
-        &self,
-        selection: &Selection,
-    ) -> Result<Option<crate::highlevel::file::ZeroCopyBytes>> {
-        let metadata = self.metadata()?;
-        let required = selection_byte_len(&metadata.datatype, &metadata.shape, selection)?;
-
+    pub fn read_zero_copy(&self, selection: &Selection) -> Result<Option<ZeroCopyBytes>> {
         match self.backend.read_dataset_zero_copy(&self.path, selection) {
             Ok(bytes) => {
-                if bytes.as_slice().len() != required {
-                    return Err(Error::BufferTooSmall {
-                        required,
-                        provided: bytes.as_slice().len(),
-                    });
+                let required = self.byte_len(selection)?;
+                let provided = bytes.as_slice().len();
+                if provided != required {
+                    return Err(Error::BufferTooSmall { required, provided });
                 }
                 Ok(Some(bytes))
             }
-            Err(_) => Ok(None),
+            Err(Error::UnsupportedFeature { .. }) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
     /// Builds a format-neutral read plan for `selection`.
     pub fn read_plan(&self, selection: &Selection) -> Result<ReadPlan> {
-        let metadata = self.metadata()?;
-        let required = selection_byte_len(&metadata.datatype, &metadata.shape, selection)?;
-
-        if self
-            .backend
-            .read_dataset_zero_copy(&self.path, selection)
-            .is_ok()
-        {
+        let required = self.byte_len(selection)?;
+        if self.read_zero_copy(selection)?.is_some() {
             return Ok(ReadPlan::ZeroCopy);
         }
 
@@ -268,52 +288,16 @@ impl Dataset {
         Ok(ReadPlan::Materialized)
     }
 
-    /// Reads the dataset selection using the configured parallel I/O policy.
+    /// Reads the dataset selection, as [`Self::read`] does.
     ///
-    /// This method is format-neutral. Parallel execution is only used when the
-    /// selection can be represented as a contiguous byte interval over the raw
-    /// dataset read path.
+    /// A backend reads the parts of a selection in parallel where its format has them,
+    /// as the chunks of HDF5 with the `parallel-io` feature of `consus-hdf5`.
     pub fn read_parallel(&self, selection: &Selection) -> Result<SelectionRead> {
-        match self.read_plan(selection)? {
-            ReadPlan::ZeroCopy => self.read(selection),
-            ReadPlan::Materialized => self.read(selection),
-            ReadPlan::Parallel(ranges) => {
-                let metadata = self.metadata()?;
-                let total_len = selection_byte_len(&metadata.datatype, &metadata.shape, selection)?;
-
-                let mut full = vec![0u8; total_len];
-                self.backend
-                    .file_read()
-                    .read_dataset_raw(&self.path, selection, &mut full)?;
-
-                let view = ByteView::Owned(full);
-                let owned = materialize_parallel_view(view, &ranges)?;
-                Ok(SelectionRead::Owned(owned))
-            }
-        }
+        self.read(selection)
     }
 
     /// Returns `true` when the dataset exists and resolves as a dataset node.
     pub fn exists(&self) -> Result<bool> {
         self.backend.file_read().exists(&self.path)
     }
-}
-
-fn materialize_parallel_view(view: ByteView<'_>, ranges: &[IoRange]) -> Result<Vec<u8>> {
-    let bytes = view.as_slice();
-    let mut out = Vec::with_capacity(bytes.len());
-
-    for range in ranges {
-        let start = usize::try_from(range.offset).map_err(|_| Error::Overflow)?;
-        let end = start.checked_add(range.len).ok_or(Error::Overflow)?;
-        if end > bytes.len() {
-            return Err(Error::BufferTooSmall {
-                required: end,
-                provided: bytes.len(),
-            });
-        }
-        out.extend_from_slice(&bytes[start..end]);
-    }
-
-    Ok(out)
 }
