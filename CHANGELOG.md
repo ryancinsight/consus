@@ -13,6 +13,22 @@
   a chunk may decode to, 64 MiB if it is not given
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
 
+## [consus-mat 0.6.1]
+
+### Added
+
+- With the `std` feature, `v4::write_f64_column` writes a real double column to
+  a stream. Empty fixed-parameter vectors retain their zero-by-one shape for
+  ITK interchange ([#453](https://github.com/ryancinsight/consus/pull/453)).
+
+## [consus-hdf5 0.7.4]
+
+### Added
+
+- `Hdf5File::read_variable_text` and `SubGroupBuilder::add_variable_ascii` read
+  and write the one-element variable-length string datasets used for ITK
+  transform names ([#453](https://github.com/ryancinsight/consus/pull/453)).
+
 ## [consus 0.7.1]
 
 ### Added
