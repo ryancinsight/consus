@@ -16,6 +16,7 @@ pub use arrays::{
     read_array, read_array_with_budget, write_array, write_array_selection,
     write_array_selection_with_budget,
 };
+pub(crate) use arrays::{read_selected, write_selected};
 pub(crate) use chunk_io::ChunkCodecs;
 pub use chunk_io::{read_chunk, read_chunk_with_budget, write_chunk};
 pub(crate) use coords::{chunk_key_for_array, validate_chunk_coords};
@@ -26,7 +27,7 @@ pub(crate) use fill::{
 };
 pub(crate) use fill_element::fill_element_bytes;
 pub(crate) use region::{
-    ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, check_extents, chunk_order,
+    ChunkLayout, ChunkRegions, PaddedChunk, PointWalk, SlabWalk, Span, check_extents, chunk_order,
     selected_elements, strides,
 };
-pub(crate) use sharded::{read_array_sharded, write_steps_sharded};
+pub(crate) use sharded::{read_regions_sharded, write_regions_sharded};

@@ -15,4 +15,5 @@ pub use ops::{
     expand_fill_value, read_array, read_array_with_budget, read_chunk, read_chunk_with_budget,
     write_array, write_array_selection, write_array_selection_with_budget, write_chunk,
 };
+pub(crate) use ops::{read_selected, write_selected};
 pub use selection::{Selection, SelectionStep};

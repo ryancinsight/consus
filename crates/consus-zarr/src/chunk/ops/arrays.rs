@@ -2,22 +2,23 @@
 
 #[cfg(feature = "alloc")]
 use super::{
-    ChunkCodecs, ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, checked_chunk_bytes,
-    chunk_key_for_array, chunk_order, full_chunk_bytes, read_array_sharded, read_chunk_with_budget,
-    selected_elements, strides, try_expand_fill_value, write_steps_sharded,
+    ChunkCodecs, ChunkLayout, ChunkRegions, PaddedChunk, PointWalk, SlabWalk, Span,
+    checked_chunk_bytes, chunk_key_for_array, chunk_order, full_chunk_bytes,
+    read_chunk_with_budget, read_regions_sharded, selected_elements, try_expand_fill_value,
+    write_regions_sharded,
 };
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
 #[cfg(feature = "alloc")]
-use crate::chunk::selection::{Selection, SelectionStep};
+use crate::chunk::selection::Selection;
 #[cfg(feature = "alloc")]
 use crate::metadata::ArrayMetadata;
 #[cfg(feature = "alloc")]
 use crate::store::Store;
 #[cfg(feature = "alloc")]
-use alloc::{borrow::Cow, format, string::String, string::ToString, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, string::ToString, vec, vec::Vec};
 #[cfg(feature = "alloc")]
-use consus_core::ParseBudget;
+use consus_core::{HyperslabDim, ParseBudget};
 
 /// The bytes of decoded chunks that a read asks the store for at a time.
 ///
@@ -85,26 +86,115 @@ pub fn read_array_with_budget<S: Store>(
     meta: &ArrayMetadata,
     budget: &ParseBudget,
 ) -> Result<Vec<u8>, ChunkError> {
-    if let Some(shard_cfg) = crate::shard::extract_sharding_config(&meta.codecs) {
-        return read_array_sharded(store, array_key, selection, meta, &shard_cfg, budget);
-    }
+    let slabs = slabs(selection, meta)?;
+    let walk = SlabWalk::new(&slabs, &meta.shape, &meta.chunks)?;
+    read_regions(
+        store,
+        array_key,
+        walk,
+        selected_elements(&slabs),
+        meta,
+        budget,
+    )
+}
+
+/// The blocks of a selection without blocks, in each dimension.
+#[cfg(feature = "alloc")]
+fn slabs(selection: &Selection, meta: &ArrayMetadata) -> Result<Vec<HyperslabDim>, ChunkError> {
+    let index = |value| usize::try_from(value).map_err(|_| ChunkError::ChunkOutOfBounds);
     let steps = selection.normalized_steps(&meta.shape)?;
+    let steps = steps.iter().map(|step| {
+        Ok(HyperslabDim {
+            start: index(step.start)?,
+            // One index has no distance to the next one, and any value here.
+            stride: if step.count > 1 {
+                index(step.stride)?
+            } else {
+                1
+            },
+            count: index(step.count)?,
+            block: 1,
+        })
+    });
+    steps.collect()
+}
+
+/// Call `$run` with a walk over the chunks that have elements of a selection of
+/// `consus-core`, and with the number of the elements. The selection has to be valid for
+/// the array.
+#[cfg(feature = "alloc")]
+macro_rules! with_walk {
+    ($meta:expr, $selection:expr, |$walk:ident, $elements:ident| $run:expr) => {{
+        let ArrayMetadata { shape, chunks, .. } = $meta;
+        let whole = || shape.iter().map(|&extent| HyperslabDim::range(0, extent));
+        let slabs = match $selection {
+            consus_core::Selection::Points(points) => {
+                let $walk = PointWalk::new(&points.coords, shape, chunks)?;
+                let $elements = points.num_points() as u64;
+                return $run;
+            }
+            consus_core::Selection::None => vec![HyperslabDim::range(0, 0); shape.len()],
+            consus_core::Selection::Hyperslab(slab) if !slab.dims.is_empty() => slab.dims.to_vec(),
+            _ => whole().collect(),
+        };
+        let $walk = SlabWalk::new(&slabs, shape, chunks)?;
+        let $elements = selected_elements(&slabs);
+        $run
+    }};
+}
+
+/// The elements of `selection`, which has to be valid for the array. The rest is as for
+/// [`read_array_with_budget`].
+#[cfg(feature = "alloc")]
+pub(crate) fn read_selected<S: Store>(
+    store: &S,
+    array_key: &str,
+    selection: &consus_core::Selection,
+    meta: &ArrayMetadata,
+    budget: &ParseBudget,
+) -> Result<Vec<u8>, ChunkError> {
+    with_walk!(meta, selection, |walk, elements| read_regions(
+        store, array_key, walk, elements, meta, budget
+    ))
+}
+
+/// Writes `data` to the elements of `selection`, which has to be valid for the array. The
+/// rest is as for [`write_array_selection_with_budget`].
+#[cfg(feature = "alloc")]
+pub(crate) fn write_selected<S: Store>(
+    store: &mut S,
+    array_key: &str,
+    selection: &consus_core::Selection,
+    meta: &ArrayMetadata,
+    data: &[u8],
+    budget: &ParseBudget,
+) -> Result<(), ChunkError> {
+    with_walk!(meta, selection, |walk, elements| write_checked(
+        store, array_key, walk, elements, meta, data, budget
+    ))
+}
+
+/// The `elements` elements that `walk` visits.
+#[cfg(feature = "alloc")]
+fn read_regions<S: Store, R: ChunkRegions>(
+    store: &S,
+    array_key: &str,
+    mut walk: R,
+    elements: u64,
+    meta: &ArrayMetadata,
+    budget: &ParseBudget,
+) -> Result<Vec<u8>, ChunkError> {
+    if let Some(shard_cfg) = crate::shard::extract_sharding_config(&meta.codecs) {
+        return read_regions_sharded(store, array_key, walk, elements, meta, &shard_cfg, budget);
+    }
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
     let mut layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
-    let mut walk = ChunkWalk::new(&steps, &meta.shape, &meta.chunks)?;
     let mut requested = walk.clone();
-    let mut output = try_expand_fill_value(
-        &meta.fill_value,
-        &meta.dtype,
-        selected_elements(&steps),
-        budget,
-    )?;
-    let output_strides = strides(steps.iter().map(|step| step.count as usize), 'C');
+    let mut output = try_expand_fill_value(&meta.fill_value, &meta.dtype, elements, budget)?;
     // The most that a chunk may decode to. A size over the budget is an error if
     // there is a chunk.
     let chunk_bytes = checked_chunk_bytes(layout.elements(), element_size, budget);
     let codecs = ChunkCodecs::new(&meta.codecs, &meta.dtype);
-    let mut region = RegionCopy::new(element_size);
 
     let per_request = (BYTES_PER_REQUEST / layout.bytes().max(1))
         .clamp(MIN_CHUNKS_PER_REQUEST, MAX_CHUNKS_PER_REQUEST);
@@ -113,9 +203,11 @@ pub fn read_array_with_budget<S: Store>(
     loop {
         keys.clear();
         while keys.len() < per_request {
-            let Some(spans) = requested.next() else { break };
+            if !requested.advance() {
+                break;
+            }
             coords.clear();
-            coords.extend(spans.iter().map(|span| span.chunk as u64));
+            coords.extend(requested.spans().iter().map(|span| span.chunk as u64));
             let key = chunk_key_for_array(array_key, &coords, &meta.chunk_key_encoding);
             keys.push(key);
         }
@@ -133,7 +225,7 @@ pub fn read_array_with_budget<S: Store>(
         }
 
         for stored in stored_chunks {
-            let Some(spans) = walk.next() else { break };
+            walk.advance();
             let stored = match stored {
                 Ok(stored) if !stored.is_empty() => stored,
                 Ok(_) | Err(consus_core::Error::NotFound { .. }) => {
@@ -143,12 +235,8 @@ pub fn read_array_with_budget<S: Store>(
                 Err(error) => return Err(ChunkError::StoreError(error.to_string())),
             };
             let chunk = codecs.decode(Cow::Owned(stored), chunk_bytes.clone()?)?;
-            let chunk_strides = layout.strides_in(chunk.len(), spans)?;
-            region.gather(
-                spans,
-                (&chunk, chunk_strides),
-                (&mut output.bytes, &output_strides),
-            )?;
+            let chunk_strides = layout.strides_in(chunk.len(), walk.spans())?;
+            walk.gather(element_size, (&chunk, chunk_strides), &mut output.bytes)?;
         }
     }
 }
@@ -197,9 +285,26 @@ pub fn write_array_selection_with_budget<S: Store>(
     data: &[u8],
     budget: &ParseBudget,
 ) -> Result<(), ChunkError> {
-    let steps = selection.normalized_steps(&meta.shape)?;
+    let slabs = slabs(selection, meta)?;
+    let walk = SlabWalk::new(&slabs, &meta.shape, &meta.chunks)?;
+    let elements = selected_elements(&slabs);
+    write_checked(store, array_key, walk, elements, meta, data, budget)
+}
+
+/// Writes `data` to the `elements` elements that `walk` visits, if it has their size and
+/// the budget allows it and a chunk.
+#[cfg(feature = "alloc")]
+fn write_checked<S: Store, R: ChunkRegions>(
+    store: &mut S,
+    array_key: &str,
+    walk: R,
+    elements: u64,
+    meta: &ArrayMetadata,
+    data: &[u8],
+    budget: &ParseBudget,
+) -> Result<(), ChunkError> {
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
-    let elements = usize::try_from(selected_elements(&steps)).unwrap_or(usize::MAX);
+    let elements = usize::try_from(elements).unwrap_or(usize::MAX);
     if data.len() != checked_chunk_bytes(elements, element_size, budget)? {
         return Err(ChunkError::UnexpectedLength);
     }
@@ -207,13 +312,13 @@ pub fn write_array_selection_with_budget<S: Store>(
         if elements > 0 {
             full_chunk_bytes(&shard_cfg.inner_chunk_shape, element_size, budget)?;
         }
-        return write_steps_sharded(store, array_key, &steps, meta, &shard_cfg, data);
+        return write_regions_sharded(store, array_key, walk, meta, &shard_cfg, data);
     }
     let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     if elements > 0 {
         checked_chunk_bytes(layout.elements(), element_size, budget)?;
     }
-    write_steps(store, array_key, &steps, meta, layout, data, budget)
+    write_regions(store, array_key, walk, meta, layout, data, budget)
 }
 
 /// Writes data to an entire array.
@@ -242,44 +347,45 @@ pub fn write_array<S: Store>(
     meta: &ArrayMetadata,
     data: &[u8],
 ) -> Result<(), ChunkError> {
-    let steps = Selection::full(meta.shape.len()).normalized_steps(&meta.shape)?;
+    let slabs = slabs(&Selection::full(meta.shape.len()), meta)?;
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
-    if data.len() as u64 != selected_elements(&steps).saturating_mul(element_size as u64) {
+    if data.len() as u64 != selected_elements(&slabs).saturating_mul(element_size as u64) {
         return Err(ChunkError::UnexpectedLength);
     }
+    let walk = SlabWalk::new(&slabs, &meta.shape, &meta.chunks)?;
     // The array replaces every chunk, so none is read under the budget, and the
     // writer's own chunk is no untrusted declaration.
     if let Some(shard_cfg) = crate::shard::extract_sharding_config(&meta.codecs) {
-        return write_steps_sharded(store, array_key, &steps, meta, &shard_cfg, data);
+        return write_regions_sharded(store, array_key, walk, meta, &shard_cfg, data);
     }
     let budget = ParseBudget::DEFAULT;
     let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
-    write_steps(store, array_key, &steps, meta, layout, data, &budget)
+    write_regions(store, array_key, walk, meta, layout, data, &budget)
 }
 
-/// Writes `data` to the elements that `steps` select, where its size is that of the
+/// Writes `data` to the elements that `walk` visits, where its size is that of the
 /// selection.
 #[cfg(feature = "alloc")]
-fn write_steps<S: Store>(
+fn write_regions<S: Store, R: ChunkRegions>(
     store: &mut S,
     array_key: &str,
-    steps: &[SelectionStep],
+    mut walk: R,
     meta: &ArrayMetadata,
     mut layout: ChunkLayout,
     data: &[u8],
     budget: &ParseBudget,
 ) -> Result<(), ChunkError> {
-    let mut walk = ChunkWalk::new(steps, &meta.shape, &meta.chunks)?;
-    if selected_elements(steps) == 0 {
+    // An element can have a stated size that no fill value should be made for.
+    if walk.is_empty() {
         return Ok(());
     }
-    let data_strides = strides(steps.iter().map(|step| step.count as usize), 'C');
+    let element_size = layout.element_size();
     let codecs = ChunkCodecs::new(&meta.codecs, &meta.dtype);
     let mut padded = PaddedChunk::new(meta, &layout);
-    let mut region = RegionCopy::new(layout.element_size());
     let mut coords: Vec<u64> = Vec::new();
 
-    while let Some(spans) = walk.next() {
+    while walk.advance() {
+        let spans = walk.spans();
         coords.clear();
         coords.extend(spans.iter().map(|span| span.chunk as u64));
 
@@ -296,7 +402,7 @@ fn write_steps<S: Store>(
             None => padded.for_region(spans)?,
         };
         let chunk_strides = layout.strides_in(chunk.len(), spans)?;
-        region.scatter(spans, (data, &data_strides), (chunk, chunk_strides))?;
+        walk.scatter(element_size, data, (chunk, chunk_strides))?;
 
         let key = chunk_key_for_array(array_key, &coords, &meta.chunk_key_encoding);
         store

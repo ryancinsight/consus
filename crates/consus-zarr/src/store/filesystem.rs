@@ -54,6 +54,11 @@ use crate::store::Store;
 ///
 /// - `root` must be a directory that exists when the store is created.
 /// - All keys are relative paths; no absolute paths or `..` escapes.
+///
+/// [`set`](Store::set) writes a new file and gives it the name of the key when it is
+/// complete. If that fails, or the program ends before, the key has the value that it had.
+/// Symbolic links are followed, also out of the root, and one to a directory above it
+/// makes a tree without end.
 #[cfg(feature = "std")]
 #[derive(Debug)]
 pub struct FsStore {
@@ -104,7 +109,9 @@ impl Store for FsStore {
     fn get(&self, key: &str) -> Result<Vec<u8>> {
         let path = self.key_to_path(key);
         let mut file = fs::File::open(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+            // A part of the path can be a file, such as a chunk.
+            use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
+            if matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) {
                 consus_core::Error::NotFound {
                     path: key.to_string(),
                 }
@@ -118,14 +125,7 @@ impl Store for FsStore {
     }
 
     fn set(&mut self, key: &str, value: &[u8]) -> Result<()> {
-        let path = self.key_to_path(key);
-        // Create parent directories if they do not exist
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(consus_core::Error::Io)?;
-        }
-        let mut file = fs::File::create(&path).map_err(consus_core::Error::Io)?;
-        file.write_all(value).map_err(consus_core::Error::Io)?;
-        Ok(())
+        replace_file(self.key_to_path(key), value).map_err(consus_core::Error::Io)
     }
 
     fn delete(&mut self, key: &str) -> Result<()> {
@@ -163,10 +163,81 @@ impl Store for FsStore {
         Ok(results)
     }
 
+    fn list_dir(&self, directory: &str) -> Result<Vec<String>> {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+
+        let entries = match fs::read_dir(self.key_to_path(directory)) {
+            Ok(entries) => entries,
+            Err(error) if matches!(error.kind(), NotFound | NotADirectory) => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            // Every key is UTF-8, so another name is not one of the store.
+            if let Ok(name) = entry?.file_name().into_string() {
+                names.push(name);
+            }
+        }
+        names.sort_unstable();
+        Ok(names)
+    }
+
     fn contains(&self, key: &str) -> Result<bool> {
         let path = self.key_to_path(key);
         Ok(path.is_file())
     }
+}
+
+/// Make `path` a file with `value`, and the directories on the way. There is no time at
+/// which it has a part of the value.
+#[cfg(feature = "std")]
+fn replace_file(mut path: PathBuf, value: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+
+    let mut permissions = None;
+    if let Ok(old) = fs::symlink_metadata(&path) {
+        if old.is_symlink() {
+            // The file changes, and the link stays. One that leads nowhere is replaced.
+            path = fs::canonicalize(&path).unwrap_or(path);
+        }
+        permissions = fs::metadata(&path).ok().map(|old| old.permissions());
+        // Another file could take its name, though this one is not to be written.
+        if permissions.as_ref().is_some_and(fs::Permissions::readonly) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    let name = format!(
+        ".consus-{}-{}.tmp",
+        std::process::id(),
+        NUMBER.fetch_add(1, Ordering::Relaxed)
+    );
+    let new = path.with_file_name(name);
+    let write = || {
+        let mut options = fs::File::options();
+        let options = options.write(true).create_new(true);
+        let mut file = match options.open(&new) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(parent) = new.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                options.open(&new)?
+            }
+            file => file?,
+        };
+        file.write_all(value)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        drop(file);
+        fs::rename(&new, &path)
+    };
+    write().inspect_err(|_| {
+        // What failed is the error to report.
+        let _ = fs::remove_file(&new);
+    })
 }
 
 #[cfg(feature = "std")]
@@ -223,6 +294,51 @@ mod tests {
         let mut store = FsStore::create(tmp.path()).unwrap();
         store.set("array/.zarray", b"{}").unwrap();
         assert!(store.contains("array/.zarray").unwrap());
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_written_leaves_the_old_one() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = FsStore::create(tmp.path()).unwrap();
+        // A directory has the name of the key, so the last step fails.
+        store.set("a/b", b"old").unwrap();
+        assert!(store.set("a", b"new").is_err());
+        assert_eq!(store.get("a/b").unwrap(), b"old");
+        store.set("a/b", b"n").unwrap();
+        assert_eq!(store.get("a/b").unwrap(), b"n");
+        // No file is left over.
+        assert_eq!(store.list("").unwrap(), ["a/b"]);
+        assert_eq!(store.list_dir("").unwrap(), ["a"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_keeps_its_permissions_and_its_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let tmp = TempDir::new().unwrap();
+        let mut store = FsStore::create(tmp.path()).unwrap();
+        store.set("file", b"old").unwrap();
+        let path = tmp.path().join("file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        symlink("file", tmp.path().join("link")).unwrap();
+        store.set("link", b"new").unwrap();
+        assert_eq!(store.get("file").unwrap(), b"new");
+        assert!(tmp.path().join("link").is_symlink());
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o440)).unwrap();
+        assert!(store.set("file", b"newer").is_err());
+        assert_eq!(store.get("file").unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_name_that_is_too_long_is_not_found() {
+        let tmp = TempDir::new().unwrap();
+        let store = FsStore::create(tmp.path()).unwrap();
+        let error = store.get(&"n".repeat(5000)).unwrap_err();
+        assert!(matches!(error, consus_core::Error::NotFound { .. }));
     }
 
     #[test]

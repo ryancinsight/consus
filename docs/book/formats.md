@@ -93,6 +93,10 @@ cannot be read is an error.
 
 ## Python Interoperability
 
+`consus_zarr::Hierarchy` finds the groups and arrays of a store by path, reads and writes
+selections of an array, and has the attributes. New arrays are v3. Metadata with `NaN` as a
+bare word, which `zarr-python` writes for such an attribute, is not JSON and an error.
+
 Zarr metadata (`.zarray`, `.zgroup`, `.zattrs`, `zarr.json`, `.zmetadata`) is
 byte-for-byte compatible with `zarr-python`. Chunk keys follow the canonical
 Zarr convention. This allows Python tools to read arrays written by Consus and

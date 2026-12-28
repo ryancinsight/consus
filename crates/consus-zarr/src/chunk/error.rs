@@ -36,6 +36,8 @@ pub enum ChunkError {
     /// The data type cannot have the fill value of the array, or this crate does not
     /// know how it is stored. Only what needs the fill value has this error.
     UnsupportedFillValue(String),
+    /// A codec, or a setting of one, that this crate does not have. The chunk can be right.
+    UnsupportedCodec(String),
 }
 
 impl fmt::Display for ChunkError {
@@ -52,7 +54,9 @@ impl fmt::Display for ChunkError {
             ChunkError::StoreError(msg) => write!(f, "store error: {}", msg),
             ChunkError::ChunkSizeOverflow => write!(f, "chunk size overflows the address space"),
             ChunkError::AllocationFailed => write!(f, "chunk buffer allocation failed"),
-            ChunkError::UnsupportedFillValue(msg) => write!(f, "{msg}"),
+            ChunkError::UnsupportedFillValue(msg) | ChunkError::UnsupportedCodec(msg) => {
+                write!(f, "{msg}")
+            }
         }
     }
 }
@@ -72,6 +76,7 @@ impl ChunkError {
             consus_core::Error::InvalidFormat { message } => {
                 Self::InvalidCodecConfiguration(message)
             }
+            consus_core::Error::UnsupportedFeature { feature } => Self::UnsupportedCodec(feature),
             _ => Self::CompressFailed,
         }
     }
@@ -86,6 +91,7 @@ impl ChunkError {
                 requested, limit, ..
             } if requested > limit => Self::UnexpectedLength,
             consus_core::Error::ResourceLimit { .. } => Self::AllocationFailed,
+            consus_core::Error::UnsupportedFeature { feature } => Self::UnsupportedCodec(feature),
             _ => Self::DecompressFailed,
         }
     }
@@ -94,8 +100,13 @@ impl ChunkError {
 #[cfg(feature = "alloc")]
 impl From<ChunkError> for consus_core::Error {
     fn from(err: ChunkError) -> Self {
-        consus_core::Error::InvalidFormat {
-            message: err.to_string(),
+        match err {
+            ChunkError::UnsupportedFillValue(feature) | ChunkError::UnsupportedCodec(feature) => {
+                consus_core::Error::UnsupportedFeature { feature }
+            }
+            err => consus_core::Error::InvalidFormat {
+                message: err.to_string(),
+            },
         }
     }
 }

@@ -36,6 +36,11 @@
 - [minor] `consus_fits::FitsHeader::attributes` gives the cards of a header as attributes.
 - [minor] `consus_core::AttributeValue` is made from numbers, strings and arrays of them
   with `From`.
+- [minor] `consus_zarr::Hierarchy` has the groups, arrays and attributes of a store by
+  path. It reads and changes Zarr v2 and v3, and creates arrays in v3. It takes every
+  `consus_core::Selection`, also points and blocks, and gives the elements in memory.
+  `ArrayMetadata::datatype` is their datatype. `Store::list_dir` lists one directory, with
+  a default for other stores.
 - [minor] `BloscCodec` of `consus-compression` writes compressed blocks, with LZ4, zlib or
   Zstandard inside, and shuffles bytes or bits: `with_compressor`, `with_shuffle` and
   `with_block_size`. `consus-hdf5` and `consus` have the feature `blosc`.
@@ -109,6 +114,15 @@
 - [patch] `consus-zarr`: `write_array_selection` writes to a part of a sharded array, which
   was an error. It decodes the inner chunks that the selection has in part, and copies those
   that it does not touch ([#424](https://github.com/ryancinsight/consus/issues/424)).
+- [patch] `consus-zarr`: `write_zarr_json` and `write_group_json` with an empty key write the
+  document of the root. On an `FsStore` they wrote to `/zarr.json`, outside of the store.
+  The document of a group has no `codecs`, which `zarr-python` refuses.
+  `FsStore::get` of a key below a chunk is `NotFound`, and not another I/O error.
+- [patch] `consus_zarr::store::FsStore::set` replaces a file when the new one is complete. A
+  full disk, or a program that ended, left a part of a chunk or of the metadata.
+- [patch] `consus-zarr`: a codec, or a setting of one, that the crate does not have is
+  `ChunkError::UnsupportedCodec` and `Error::UnsupportedFeature`, with its name. It was a
+  chunk that could not be decoded.
 - [patch] `BloscCodec` reads and writes the format of C-Blosc
   ([#332](https://github.com/ryancinsight/consus/issues/332)). It read another header, so
   it had no container with compressed blocks. Data that it stored was shuffled, which
