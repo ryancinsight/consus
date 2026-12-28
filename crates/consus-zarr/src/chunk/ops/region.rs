@@ -13,7 +13,7 @@ use crate::chunk::error::ChunkError;
 #[cfg(feature = "alloc")]
 use crate::chunk::selection::SelectionStep;
 #[cfg(feature = "alloc")]
-use crate::metadata::{ArrayMetadata, FillValue, ZarrVersion};
+use crate::metadata::{ArrayMetadata, ZarrVersion};
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
 
@@ -311,17 +311,17 @@ impl ChunkLayout {
 pub(crate) struct PaddedChunk {
     bytes: usize,
     elements: usize,
-    fill_element: Vec<u8>,
+    fill_element: Result<Vec<u8>, ChunkError>,
     buffer: Vec<u8>,
 }
 
 #[cfg(feature = "alloc")]
 impl PaddedChunk {
-    pub(crate) fn new(fill_value: &FillValue, layout: &ChunkLayout) -> Self {
+    pub(crate) fn new(meta: &ArrayMetadata, layout: &ChunkLayout) -> Self {
         Self {
             bytes: layout.bytes,
             elements: layout.elements,
-            fill_element: fill_element_bytes(fill_value, layout.element_size),
+            fill_element: fill_element_bytes(&meta.fill_value, &meta.dtype, layout.element_size),
             buffer: Vec::new(),
         }
     }
@@ -331,12 +331,17 @@ impl PaddedChunk {
     ///
     /// # Errors
     ///
-    /// [`ChunkError::AllocationFailed`] if there is no memory for a chunk.
+    /// [`ChunkError::AllocationFailed`] if there is no memory for a chunk, and
+    /// [`ChunkError::UnsupportedFillValue`] if the region is not all of it.
     pub(crate) fn for_region(&mut self, spans: &[Span]) -> Result<&mut [u8], ChunkError> {
         if self.buffer.len() != self.bytes {
-            self.buffer = try_filled_buffer(&self.fill_element, self.bytes)?;
-        } else if spans.iter().map(|span| span.count).product::<usize>() != self.elements {
-            fill_in_place(&mut self.buffer, &self.fill_element);
+            self.buffer = try_filled_buffer(&[], self.bytes)?;
+        }
+        if spans.iter().map(|span| span.count).product::<usize>() != self.elements {
+            fill_in_place(
+                &mut self.buffer,
+                self.fill_element.as_ref().map_err(Clone::clone)?,
+            );
         }
         Ok(&mut self.buffer)
     }

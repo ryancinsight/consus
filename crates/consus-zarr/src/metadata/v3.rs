@@ -53,7 +53,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "alloc")]
 use super::codec::config_text;
 #[cfg(feature = "alloc")]
-use super::{ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, ZarrVersion};
+use super::{
+    ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, ZarrVersion,
+    fill_json::FillDocument,
+};
 
 // ---------------------------------------------------------------------------
 // Top-level zarr.json — array or group node
@@ -64,7 +67,7 @@ use super::{ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, Za
 /// Parsed from the `zarr.json` file in the array or group directory.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "node_type", rename_all = "snake_case")]
+#[serde(try_from = "Document", into = "Document")]
 pub enum ZarrJson {
     /// An N-dimensional array node.
     Array {
@@ -81,15 +84,12 @@ pub enum ZarrJson {
         /// Codec chain applied to each chunk.
         codecs: Vec<CodecSpec>,
         /// Fill value when regions are uninitialized.
-        #[serde(default)]
         fill_value: FillValueJsonV3,
         /// The memory order of the v2 array that the metadata is from. Zarr v3 has no
         /// such field, and `zarr-python` refuses a document that has it, so
         /// `"C"`, which is the order of every v3 chunk, is not written.
-        #[serde(default = "default_order", skip_serializing_if = "is_default_order")]
         order: char,
         /// Dimension names (optional, for CF conventions).
-        #[serde(default)]
         dimension_names: Option<Vec<String>>,
     },
     /// A group node.
@@ -97,12 +97,119 @@ pub enum ZarrJson {
         /// Must be 3 for Zarr v3.
         zarr_format: u32,
         /// Group codec chain (typically empty in current zarr-python).
-        #[serde(default)]
         codecs: Vec<CodecSpec>,
         /// Custom attributes.
+        attributes: Option<serde_json::Map<String, serde_json::Value>>,
+    },
+}
+
+/// A `zarr.json` document, where the fill value can be a pair.
+#[cfg(feature = "alloc")]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "node_type", rename_all = "snake_case")]
+enum Document {
+    Array {
+        zarr_format: u32,
+        shape: Vec<usize>,
+        data_type: String,
+        chunk_grid: ChunkGrid,
+        chunk_key_encoding: ChunkKeyEncodingV3,
+        codecs: Vec<CodecSpec>,
+        #[serde(default)]
+        fill_value: FillDocument<FillValueJsonV3>,
+        #[serde(default = "default_order", skip_serializing_if = "is_default_order")]
+        order: char,
+        #[serde(default)]
+        dimension_names: Option<Vec<String>>,
+    },
+    Group {
+        zarr_format: u32,
+        #[serde(default)]
+        codecs: Vec<CodecSpec>,
         #[serde(default)]
         attributes: Option<serde_json::Map<String, serde_json::Value>>,
     },
+}
+
+#[cfg(feature = "alloc")]
+impl TryFrom<Document> for ZarrJson {
+    type Error = String;
+
+    fn try_from(document: Document) -> Result<Self, String> {
+        Ok(match document {
+            Document::Array {
+                zarr_format,
+                shape,
+                data_type,
+                chunk_grid,
+                chunk_key_encoding,
+                codecs,
+                fill_value,
+                order,
+                dimension_names,
+            } => Self::Array {
+                fill_value: fill_value.into_fill(&data_type, FillValueJsonV3::String)?,
+                zarr_format,
+                shape,
+                data_type,
+                chunk_grid,
+                chunk_key_encoding,
+                codecs,
+                order,
+                dimension_names,
+            },
+            Document::Group {
+                zarr_format,
+                codecs,
+                attributes,
+            } => Self::Group {
+                zarr_format,
+                codecs,
+                attributes,
+            },
+        })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<ZarrJson> for Document {
+    fn from(json: ZarrJson) -> Self {
+        match json {
+            ZarrJson::Array {
+                zarr_format,
+                shape,
+                data_type,
+                chunk_grid,
+                chunk_key_encoding,
+                codecs,
+                fill_value,
+                order,
+                dimension_names,
+            } => Self::Array {
+                fill_value: FillDocument::new(fill_value, &data_type, |fill| match fill {
+                    FillValueJsonV3::String(text) => Some(text),
+                    _ => None,
+                }),
+                zarr_format,
+                shape,
+                data_type,
+                chunk_grid,
+                chunk_key_encoding,
+                codecs,
+                order,
+                dimension_names,
+            },
+            ZarrJson::Group {
+                zarr_format,
+                codecs,
+                attributes,
+            } => Self::Group {
+                zarr_format,
+                codecs,
+                attributes,
+            },
+        }
+    }
 }
 
 fn default_order() -> char {
@@ -267,7 +374,7 @@ pub enum FillValueJsonV3 {
     ///
     /// Before `String`, which takes every string that an earlier variant does not.
     Special(V3SpecialFillValue),
-    /// String fill value.
+    /// String fill value, or the JSON of the pair of a complex number.
     String(String),
 }
 
@@ -552,7 +659,7 @@ fn attribute_value_to_json(value: &super::AttributeValue) -> serde_json::Value {
 
 /// Map a canonical FillValue to its Zarr v3 JSON representation.
 #[cfg(feature = "alloc")]
-fn fill_value_to_json_v3(fv: &FillValue) -> FillValueJsonV3 {
+pub(super) fn fill_value_to_json_v3(fv: &FillValue) -> FillValueJsonV3 {
     match fv {
         FillValue::Default => FillValueJsonV3::Default,
         FillValue::Null => FillValueJsonV3::Null,
@@ -626,8 +733,7 @@ fn config_json(text: &str) -> serde_json::Value {
 ///   `crc32c`, and no `index_codecs` for a shard. Other names of data types and codecs in
 ///   v3 metadata are written as they are, so what reads the array has to know them.
 /// - Returns WriteZarrJsonError::Serialize if serialization fails, or if there is no such
-///   translation: for a complex data type, whose fill value is a pair that FillValue does
-///   not have, for a fill value that the data type cannot have, and for a v2 array with
+///   translation: for a fill value that the data type cannot have, and for a v2 array with
 ///   its elements in Fortran order, a dtype that v3 does not name, or a codec other than
 ///   gzip, zstd and crc32c.
 /// - Returns WriteZarrJsonError::Store if the store write fails.

@@ -83,6 +83,16 @@
   fill values, without an error.** Rename their chunks to the keys above, or write them
   again
   ([#342](https://github.com/ryancinsight/consus/issues/342)).
+- [patch] `consus-zarr` converts the fill value to the data type of the array, so elements
+  that were not written, and the padding of edge chunks, have the values that
+  `zarr-python` gives them. Wrong before, without an error: `float16`, whole numbers in a
+  float and `1.0` in an integer, the bits of a float (`"0x7fc00001"`), complex numbers,
+  `S`, `U` and `V` strings, every big-endian v2 type, and v2 dates without a fill value,
+  which are "not a time". A fill value that the data type cannot have is
+  `ChunkError::UnsupportedFillValue` where an element needs it
+  ([#426](https://github.com/ryancinsight/consus/issues/426)).
+- [patch] `consus-zarr` reads the metadata of complex arrays, whose fill value is a pair, and
+  `write_zarr_json` writes them. The pair is its JSON in `FillValue::String`.
 
 ## [consus 0.7.0]
 

@@ -74,6 +74,8 @@ pub fn read_array<S: Store>(
 /// - [`ChunkError::ChunkSizeOverflow`] for a chunk shape of more bytes than
 ///   `usize` counts, and [`ChunkError::ChunkOutOfBounds`] for one with a zero, or
 ///   with another number of dimensions than the array.
+/// - [`ChunkError::UnsupportedFillValue`] for a chunk that is not in the store, if the
+///   dtype cannot have the fill value.
 /// - The errors of [`Selection::normalized_steps`].
 #[cfg(feature = "alloc")]
 pub fn read_array_with_budget<S: Store>(
@@ -118,7 +120,7 @@ pub fn read_array_with_budget<S: Store>(
             keys.push(key);
         }
         if keys.is_empty() {
-            return Ok(output);
+            return Ok(output.bytes);
         }
         let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         let stored_chunks = store.get_many(&key_refs);
@@ -133,9 +135,11 @@ pub fn read_array_with_budget<S: Store>(
         for stored in stored_chunks {
             let Some(spans) = walk.next() else { break };
             let stored = match stored {
-                Ok(stored) if stored.is_empty() => continue,
-                Ok(stored) => stored,
-                Err(consus_core::Error::NotFound { .. }) => continue,
+                Ok(stored) if !stored.is_empty() => stored,
+                Ok(_) | Err(consus_core::Error::NotFound { .. }) => {
+                    output.leave_unwritten()?;
+                    continue;
+                }
                 Err(error) => return Err(ChunkError::StoreError(error.to_string())),
             };
             let chunk = codecs.decode(Cow::Owned(stored), chunk_bytes.clone()?)?;
@@ -143,7 +147,7 @@ pub fn read_array_with_budget<S: Store>(
             region.gather(
                 spans,
                 (&chunk, chunk_strides),
-                (&mut output, &output_strides),
+                (&mut output.bytes, &output_strides),
             )?;
         }
     }
@@ -209,10 +213,7 @@ pub fn write_array_selection_with_budget<S: Store>(
 /// Every chunk is stored at the full `chunks` shape, and the cells of an edge
 /// chunk past the array shape hold the fill value, which the Zarr v3 regular chunk
 /// grid recommends and v2 leaves undefined. The same holds for the inner chunks of
-/// a sharded array, and one with no cell in the array is not stored. The fill
-/// element of a v2 big-endian dtype is little-endian, and an integer fill value
-/// on a complex dtype fills the element with the integer's bytes, not with the
-/// real part and a zero imaginary part.
+/// a sharded array, and one with no cell in the array is not stored.
 ///
 /// `data` is row-major. The chunks of a v2 array are column-major if `meta.order` is
 /// `'F'`.
@@ -222,8 +223,10 @@ pub fn write_array_selection_with_budget<S: Store>(
 /// [`ChunkError::UnexpectedLength`] if `data` is not as long as the array,
 /// [`ChunkError::ChunkOutOfBounds`] for a zero chunk extent, or a chunk shape with
 /// another number of dimensions than the array,
-/// [`ChunkError::ChunkSizeOverflow`] when the chunk shape overflows `usize`, and
-/// [`ChunkError::AllocationFailed`] when the allocator refuses the chunk buffer.
+/// [`ChunkError::ChunkSizeOverflow`] when the chunk shape overflows `usize`,
+/// [`ChunkError::AllocationFailed`] when the allocator refuses the chunk buffer, and
+/// [`ChunkError::UnsupportedFillValue`] for an edge chunk of an array whose dtype cannot
+/// have its fill value.
 #[cfg(feature = "alloc")]
 pub fn write_array<S: Store>(
     store: &mut S,
@@ -264,7 +267,7 @@ fn write_steps<S: Store>(
     }
     let data_strides = strides(steps.iter().map(|step| step.count as usize), 'C');
     let codecs = ChunkCodecs::new(&meta.codecs, &meta.dtype);
-    let mut padded = PaddedChunk::new(&meta.fill_value, &layout);
+    let mut padded = PaddedChunk::new(meta, &layout);
     let mut region = RegionCopy::new(layout.element_size());
     let mut coords: Vec<u64> = Vec::new();
 

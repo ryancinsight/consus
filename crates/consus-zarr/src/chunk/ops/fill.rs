@@ -1,13 +1,14 @@
 //! Fill-value expansion and checked chunk byte-size arithmetic.
 
 #[cfg(feature = "alloc")]
+use super::fill_element::fill_element_bytes;
+#[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
 #[cfg(feature = "alloc")]
 use crate::metadata::FillValue;
 #[cfg(feature = "alloc")]
 use alloc::{
     string::{String, ToString},
-    vec,
     vec::Vec,
 };
 #[cfg(feature = "alloc")]
@@ -15,66 +16,18 @@ use consus_core::ParseBudget;
 
 /// Expands a fill value to a byte vector of the specified length.
 ///
-/// The caller must have already bounded `num_elements`; this helper trusts it.
-/// Production chunk-read paths use `try_expand_fill_value` instead, which
-/// bounds the resulting byte size before allocating.
+/// The elements are in the byte order that `dtype` states, and otherwise in that of the
+/// host, as [`read_array`](super::read_array) gives them.
+///
+/// # Panics
+///
+/// If the bytes are more than the parser byte ceiling, which the caller has to check, or
+/// if the dtype cannot have the fill value.
 #[cfg(feature = "alloc")]
 pub fn expand_fill_value(fill_value: &FillValue, dtype: &str, num_elements: u64) -> Vec<u8> {
     try_expand_fill_value(fill_value, dtype, num_elements, &ParseBudget::DEFAULT)
-        .expect("fill-value expansion must fit the parser byte ceiling")
-}
-
-/// Bytes of one fill element, little-endian.
-///
-/// An integer fill value is its little-endian two's complement, sign-extended
-/// past eight bytes. A complex dtype takes those bytes, not the real part with
-/// a zero imaginary part. A v2 `>` dtype is stored big-endian, which this
-/// template does not honor.
-#[cfg(feature = "alloc")]
-pub(crate) fn fill_element_bytes(fill_value: &FillValue, element_size: usize) -> Vec<u8> {
-    match fill_value {
-        FillValue::Default => vec![0u8; element_size],
-        FillValue::Null => vec![0u8; element_size],
-        FillValue::Bool(b) => {
-            let mut bytes = vec![0u8; element_size];
-            if element_size >= 1 {
-                bytes[0] = if *b { 1 } else { 0 };
-            }
-            bytes
-        }
-        FillValue::Int(i) => integer_fill_bytes(i.to_le_bytes(), *i < 0, element_size),
-        FillValue::Uint(u) => integer_fill_bytes(u.to_le_bytes(), false, element_size),
-        FillValue::Float(s) => {
-            let val: f64 = s.parse().unwrap_or(f64::NAN);
-            match element_size {
-                4 => (val as f32).to_le_bytes().to_vec(),
-                8 => val.to_le_bytes().to_vec(),
-                _ => {
-                    let raw = val.to_le_bytes();
-                    let mut bytes = vec![0u8; element_size];
-                    let copy_len = core::cmp::min(element_size, raw.len());
-                    bytes[..copy_len].copy_from_slice(&raw[..copy_len]);
-                    bytes
-                }
-            }
-        }
-        FillValue::String(_) => vec![0u8; element_size],
-        FillValue::Bytes(b) => {
-            let mut bytes = b.clone();
-            bytes.resize(element_size, 0);
-            bytes
-        }
-    }
-}
-
-/// `little_endian` extended with `0xFF` when `negative`, else zero, to
-/// `element_size` bytes, or truncated when the element is narrower.
-#[cfg(feature = "alloc")]
-fn integer_fill_bytes(little_endian: [u8; 8], negative: bool, element_size: usize) -> Vec<u8> {
-    let mut bytes = vec![if negative { 0xFF } else { 0 }; element_size];
-    let copied = element_size.min(little_endian.len());
-    bytes[..copied].copy_from_slice(&little_endian[..copied]);
-    bytes
+        .and_then(FilledBuffer::filled)
+        .expect("the fill value must fit the dtype, and its elements the parser byte ceiling")
 }
 
 /// Fills `buffer` with repeated copies of `element` by doubling.
@@ -111,6 +64,33 @@ pub(crate) fn try_filled_buffer(element: &[u8], bytes: usize) -> Result<Vec<u8>,
     Ok(buffer)
 }
 
+/// The output of a read, which has the fill value in every element.
+///
+/// If the dtype cannot have the fill value, the elements are zero, and it is an error to
+/// need one that is not in the store.
+#[cfg(feature = "alloc")]
+#[derive(Debug)]
+pub(crate) struct FilledBuffer {
+    pub(crate) bytes: Vec<u8>,
+    fill: Result<(), ChunkError>,
+}
+
+#[cfg(feature = "alloc")]
+impl FilledBuffer {
+    /// Check that an element which is not in the store has its value.
+    ///
+    /// # Errors
+    ///
+    /// [`ChunkError::UnsupportedFillValue`].
+    pub(crate) fn leave_unwritten(&self) -> Result<(), ChunkError> {
+        self.fill.clone()
+    }
+
+    fn filled(self) -> Result<Vec<u8>, ChunkError> {
+        self.fill.map(|()| self.bytes)
+    }
+}
+
 /// Bounded variant of [`expand_fill_value`].
 ///
 /// `num_elements` comes from an attacker-chosen `.zarray`/`zarr.json` chunk
@@ -124,10 +104,13 @@ pub(crate) fn try_expand_fill_value(
     dtype: &str,
     num_elements: u64,
     budget: &ParseBudget,
-) -> Result<Vec<u8>, ChunkError> {
+) -> Result<FilledBuffer, ChunkError> {
     if num_elements == 0 {
         // The size of an element is not checked by a product with zero.
-        return Ok(Vec::new());
+        return Ok(FilledBuffer {
+            bytes: Vec::new(),
+            fill: Ok(()),
+        });
     }
     let element_size = crate::metadata::dtype_to_element_size(dtype).unwrap_or(8);
     let total_size = budget
@@ -136,15 +119,15 @@ pub(crate) fn try_expand_fill_value(
             "zarr fill-value expansion",
         )
         .map_err(|e| ChunkError::StoreError(e.to_string()))?;
-    let fill_bytes = fill_element_bytes(fill_value, element_size);
-
-    let mut result = budget
+    let mut bytes = budget
         .zeroed(total_size as u64, "zarr fill-value buffer")
         .map_err(|e| ChunkError::StoreError(e.to_string()))?;
-    if fill_bytes.iter().any(|&byte| byte != 0) {
-        fill_in_place(&mut result, &fill_bytes);
-    }
-    Ok(result)
+    let fill = fill_element_bytes(fill_value, dtype, element_size).map(|element| {
+        if element.iter().any(|&byte| byte != 0) {
+            fill_in_place(&mut bytes, &element);
+        }
+    });
+    Ok(FilledBuffer { bytes, fill })
 }
 
 /// The number of elements in a chunk of the shape `chunks`.

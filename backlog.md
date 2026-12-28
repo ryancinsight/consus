@@ -47,19 +47,6 @@ Risks that no item fixes are recorded in `gap_audit.md`.
 - held act: release authority gates any change that could publish (a cohort version absent from the index, a new crate, a bump).
 - next step: set the raster entry at `rust-release.yml:79` to `0.5.1`, run the command, then read the next `main` push run.
 
-<a id="consus-zarr-edge-chunk-padding"></a>
-## CONSUS-ZARR-EDGE-CHUNK-PADDING — Write edge chunks at the full chunk shape [patch] — todo
-- outcome: `write_array` stores every chunk, edge chunks included, at the full `chunks` shape padded with the
-  fill value, as `write_array_selection` and zarr-python do (`consus-zarr/src/chunk/ops/coords.rs:93-95`).
-- evidence: `write_array` sizes each buffer by the clipped extent (`chunk/ops/arrays.rs:374-389`);
-  `write_array_selection` pads (`arrays.rs:290-294`). The consus#219 judge reported zarr-python failing on
-  such a store ("cannot reshape array of size 8 into shape (4,4)"); recovered from the verdict, not re-run.
-- acceptance: `write_array` of shape `[5, 5]`, chunks `[4, 4]`, `|u1`, `fill_value` 7 stores chunks (0,1),
-  (1,0) and (1,1) of 16 bytes each (4, 4 and 1 today); in-bounds cells equal the input and padded cells are 7.
-- priority: correctness; milestone: M-core-formats; basis: 216bde10c66f0f85b7d084aef8b1f19296fb1ae2
-- scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/tests, docs/book/formats.md
-- next step: pad in `write_array` to the full chunk shape, as `write_array_selection` does.
-
 <a id="consus-py-zarr-compressor-name"></a>
 ## CONSUS-PY-ZARR-COMPRESSOR-NAME — Reject compressor names the binding cannot honor [patch] — todo
 - outcome: `consus.ZarrArray(.., compressor=name)` raises `ValueError` for any name but `none`, `None` and
@@ -217,7 +204,7 @@ Risks that no item fixes are recorded in `gap_audit.md`.
   `consus-zarr::<binary> <test>` is read as `consus-zarr::zarr <binary>::<test>`; `git ls-files
   crates/consus-zarr/tests/proptest-regressions/property_zarr.txt` lists the replay file (none today).
 - priority: tightening; milestone: M-core-formats; basis: 216bde10c66f0f85b7d084aef8b1f19296fb1ae2
-- needs: CONSUS-ZARR-EDGE-CHUNK-PADDING, CONSUS-ZLIB-VECTOR-DEDUP, CONSUS-ZARR-LEVEL-INTEROP
+- needs: CONSUS-ZLIB-VECTOR-DEDUP, CONSUS-ZARR-LEVEL-INTEROP
 - scope: crates/consus-zarr/tests
 - next step: `git mv` the files under `tests/zarr/`, the regression file to
   `tests/proptest-regressions/property_zarr.txt`, and add `main.rs` with one `mod` per file.
@@ -476,7 +463,7 @@ Risks that no item fixes are recorded in `gap_audit.md`.
   runs under peer load, cause unclassified; a slow test is a production defect, never a raised bound). A clause no
   declared-size ceiling below `usize::MAX` passes: (64-bit) shape `[10]`, chunks `[usize::MAX]`, 10 stored bytes at chunk
   `[0]`: `read_array` returns them. A cap on stored or allocated bytes passes every clause; only diff review excludes it.
-- priority: correctness; needs: CONSUS-ZARR-EDGE-CHUNK-PADDING; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
+- priority: correctness; needs: none; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
 - scope: crates/consus-zarr/src/chunk/ops/arrays.rs, crates/consus-zarr/src/chunk/ops/fill.rs, crates/consus-zarr/src/chunk/ops/tests
 - next step: size buffers from the stored chunk length and the selection, allocating fallibly, as `write_array` does.
 
@@ -491,31 +478,3 @@ Risks that no item fixes are recorded in `gap_audit.md`.
 - scope: crates/consus-hdf5/src/dataset/chunk.rs, crates/consus-hdf5/tests
 - next step: size the read from the file length, not the shared budget.
 
-<a id="consus-zarr-complex-fill-json"></a>
-## CONSUS-ZARR-COMPLEX-FILL-JSON — Parse the `[real, imag]` fill value of complex dtypes [patch] — todo
-- outcome: v2 and v3 metadata whose complex `fill_value` is a two-element JSON array parses, as zarr-python 3.2.1 writes it.
-- evidence: `zarr.create_array(path, shape=(2,), chunks=(2,), dtype=numpy.complex128, fill_value=1.5-2j, zarr_format=2)` (and
-  `3`, and `numpy.complex64`) writes `"fill_value": [1.5, -2.0]` to `.zarray` (`<c16`, `<c8`) and `zarr.json` (`complex128`,
-  `complex64`). At a5d91f2 `FillValueJson` (`metadata/v2.rs:124`) and `FillValueJsonV3` (`metadata/v3.rs:190`) have no array
-  variant: those documents fail with `data did not match any variant of untagged enum`; a scalar fill parses.
-- acceptance: parsing v2 `<c16` and `<c8`, and v3 `complex128` and `complex64`, documents with `"fill_value": [1.5, -2.0]`
-  succeeds and `try_expand_fill_value` gives `1.5` then `-2.0` as little-endian `f64` (`<c16`, `complex128`) or `f32`.
-- priority: correctness; needs: none; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
-- scope: crates/consus-zarr/src/metadata, crates/consus-zarr/src/chunk/ops/fill.rs
-- next step: convert the pair to `FillValue::Bytes` of the element's two components when the dtype is known; a new
-  `FillValue` variant would be [major] (the enum is not `#[non_exhaustive]`).
-
-<a id="consus-zarr-fill-float-width"></a>
-## CONSUS-ZARR-FILL-FLOAT-WIDTH — Expand a fill value in the dtype's own kind and width [patch] — todo
-- outcome: a fill expands in the dtype's own kind and width: `f2`, `c8`, and a fill kind that differs from the dtype kind.
-- evidence: the `Float` arm converts for element sizes 4 and 8 only and ignores the dtype kind (`chunk/ops/fill.rs:72-86`),
-  and the integer arms ignore a float dtype. At a5d91f2 `read_array` of an empty store returns, for `Float("1.5")`: `<c8`
-  `[0, 0, 0, 0, 0, 0, 248, 63]`, `<f2` `[0, 0]`; for `"fill_value": 1.0` (parsed `Float`) `<i4`: `[0, 0, 128, 63]`; `<u4`
-  with 2.5: `[0, 0, 32, 64]`; `<f8` with `"fill_value": 7` (parsed `Int`): `[7, 0, 0, 0, 0, 0, 0, 0]`.
-- acceptance: `Float("1.5")` on `<c8` returns `[0, 0, 192, 63, 0, 0, 0, 0]` (`f32` real part) and on `<f2` `[0, 62]`; `1.0`
-  on `<i4` returns `[1, 0, 0, 0]`; `7` on `<f8` returns `[0, 0, 0, 0, 0, 0, 28, 64]` (numpy 2.5.2 `astype`). Regression
-  guard, true at a5d91f2: `<c16` keeps `[0, 0, 0, 0, 0, 0, 248, 63]` then eight zeros. The item decides and pins whether
-  `<u4` with 2.5 (numpy truncates to `[2, 0, 0, 0]`) truncates or is a typed error.
-- priority: correctness; needs: none; milestone: M-core-formats; basis: a5d91f2ab31ac43fbea00cb232f21652cc9f83b1
-- scope: crates/consus-zarr/src/chunk/ops/fill.rs, crates/consus-zarr/src/chunk/ops/tests
-- next step: convert the value to the kind and component width the dtype names, in the `Float`, `Int` and `Uint` arms.

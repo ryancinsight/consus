@@ -57,7 +57,8 @@ use serde::{Deserialize, Serialize};
 use super::codec::config_text;
 #[cfg(feature = "alloc")]
 use super::{
-    ArrayMetadata, AttributeValue, ChunkKeyEncoding, Codec, FillValue, GroupMetadata, ZarrVersion,
+    ArrayMetadata, AttributeValue, ChunkKeyEncoding, Codec, DtypeKind, FillValue, GroupMetadata,
+    ZarrVersion, dtype_kind, fill_json::FillDocument,
 };
 
 // ---------------------------------------------------------------------------
@@ -69,6 +70,7 @@ use super::{
 /// Parsed from the `.zarray` JSON file in the array directory.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "Document", into = "Document")]
 pub struct ArrayMetadataV2 {
     /// Must be 2 for Zarr v2.
     pub zarr_format: u32,
@@ -83,30 +85,107 @@ pub struct ArrayMetadataV2 {
     pub dtype: String,
 
     /// Fill value. May be a scalar, `null`, or a special JSON value.
-    #[serde(default)]
     pub fill_value: FillValueJson,
 
     /// Memory layout order: `"C"` (row-major) or `"F"` (column-major).
-    #[serde(default = "default_order")]
     pub order: char,
 
     /// Compressor configuration. `null` means no compression.
-    #[serde(default)]
     pub compressor: Option<CompressorConfig>,
 
     /// Deprecated filter list. `null` or empty in modern files.
-    #[serde(default)]
     pub filters: Option<Vec<FilterConfig>>,
 
     /// Chunk dimension separator used by filesystem-backed stores.
     ///
     /// Zarr v2 commonly uses `"."` for keys like `"0.1"`, while some stores
     /// may use `"/"` for nested chunk paths.
+    pub dimension_separator: String,
+}
+
+/// A `.zarray` document, where the fill value can be a pair.
+#[cfg(feature = "alloc")]
+#[derive(Serialize, Deserialize)]
+struct Document {
+    zarr_format: u32,
+    shape: Vec<usize>,
+    chunks: Vec<usize>,
+    dtype: String,
+    #[serde(default)]
+    fill_value: FillDocument<FillValueJson>,
+    #[serde(default = "default_order")]
+    order: char,
+    #[serde(default)]
+    compressor: Option<CompressorConfig>,
+    #[serde(default)]
+    filters: Option<Vec<FilterConfig>>,
     #[serde(
         default = "default_dimension_separator",
         deserialize_with = "dimension_separator"
     )]
-    pub dimension_separator: String,
+    dimension_separator: String,
+}
+
+#[cfg(feature = "alloc")]
+impl TryFrom<Document> for ArrayMetadataV2 {
+    type Error = String;
+
+    fn try_from(document: Document) -> Result<Self, String> {
+        let Document {
+            zarr_format,
+            shape,
+            chunks,
+            dtype,
+            fill_value,
+            order,
+            compressor,
+            filters,
+            dimension_separator,
+        } = document;
+        Ok(Self {
+            fill_value: fill_value.into_fill(&dtype, FillValueJson::String)?,
+            zarr_format,
+            shape,
+            chunks,
+            dtype,
+            order,
+            compressor,
+            filters,
+            dimension_separator,
+        })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<ArrayMetadataV2> for Document {
+    fn from(metadata: ArrayMetadataV2) -> Self {
+        let ArrayMetadataV2 {
+            zarr_format,
+            shape,
+            chunks,
+            dtype,
+            fill_value,
+            order,
+            compressor,
+            filters,
+            dimension_separator,
+        } = metadata;
+        let fill_value = FillDocument::new(fill_value, &dtype, |fill| match fill {
+            FillValueJson::String(text) => Some(text),
+            _ => None,
+        });
+        Self {
+            zarr_format,
+            shape,
+            chunks,
+            dtype,
+            fill_value,
+            order,
+            compressor,
+            filters,
+            dimension_separator,
+        }
+    }
 }
 
 fn default_order() -> char {
@@ -154,7 +233,7 @@ pub enum FillValueJson {
     /// untagged deserialization tries SpecialFillValue before falling through
     /// to the generic String variant (which matches any JSON string).
     Special(SpecialFillValue),
-    /// String fill value.
+    /// String fill value, or the JSON of the pair of a complex number.
     String(String),
 }
 
@@ -334,7 +413,13 @@ impl ArrayMetadataV2 {
             shape: self.shape.clone(),
             chunks: self.chunks.clone(),
             dtype: self.dtype.clone(),
-            fill_value: self.fill_value.to_fill_value(),
+            fill_value: match self.fill_value {
+                // A date that was not written is "not a time", the least number.
+                FillValueJson::Null if dtype_kind(&self.dtype) == Some(DtypeKind::Time) => {
+                    FillValue::Int(i64::MIN)
+                }
+                _ => self.fill_value.to_fill_value(),
+            },
             order: self.order,
             codecs,
             chunk_key_encoding: ChunkKeyEncoding {

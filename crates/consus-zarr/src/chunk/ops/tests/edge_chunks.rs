@@ -2,9 +2,9 @@
 
 use super::super::*;
 use crate::chunk::error::ChunkError;
-use crate::chunk::selection::Selection;
+use crate::chunk::selection::{Selection, SelectionStep};
 use crate::metadata::{ArrayMetadata, ChunkKeyEncoding, Codec, FillValue, ZarrVersion};
-use crate::store::InMemoryStore;
+use crate::store::{InMemoryStore, Store};
 
 fn meta(shape: &[usize], chunks: &[usize], dtype: &str, fill_value: FillValue) -> ArrayMetadata {
     ArrayMetadata {
@@ -235,4 +235,56 @@ fn write_array_stores_an_integer_fill_on_an_element_wider_than_eight_bytes() {
         let read = read_array(&store, "a", &Selection::full(1), &meta).unwrap();
         assert_eq!(read, data, "{dtype} {extent}");
     }
+}
+
+/// Writes and reads need the fill value of an array only where it is in the result.
+#[test]
+fn a_fill_value_that_no_element_can_have_is_an_error_where_it_is_needed() {
+    let sharding = codec(
+        "sharding_indexed",
+        &[("chunk_shape", "[1]"), ("codecs", "[{\"name\":\"bytes\"}]")],
+    );
+    for codecs in [vec![], vec![sharding]] {
+        let whole = ArrayMetadata {
+            codecs,
+            ..meta(&[4], &[2], "|u1", FillValue::Int(300))
+        };
+        let clipped = ArrayMetadata {
+            shape: vec![3],
+            ..whole.clone()
+        };
+        let unsupported = |result| matches!(result, Err(ChunkError::UnsupportedFillValue(message)) if message.contains("300"));
+
+        let mut store = InMemoryStore::new();
+        write_array(&mut store, "a", &whole, &[1, 2, 3, 4]).unwrap();
+        let all = Selection::full(1);
+        assert_eq!(read_array(&store, "a", &all, &whole).unwrap(), [1, 2, 3, 4]);
+        if whole.codecs.is_empty() {
+            // The inner chunks of the shard are not clipped.
+            let written = write_array(&mut InMemoryStore::new(), "a", &clipped, &[1, 2, 3]);
+            assert!(unsupported(written.map(|()| Vec::new())));
+        }
+
+        store.delete("a/c/1").unwrap();
+        assert!(unsupported(read_array(&store, "a", &all, &whole)));
+        let first = Selection::from_steps(vec![SelectionStep {
+            start: 0,
+            count: 2,
+            stride: 1,
+        }]);
+        assert_eq!(read_array(&store, "a", &first, &whole).unwrap(), [1, 2]);
+    }
+}
+
+#[test]
+fn an_edge_chunk_has_the_fill_value_in_the_byte_order_of_its_dtype() {
+    let meta = ArrayMetadata {
+        version: ZarrVersion::V2,
+        ..meta(&[3], &[2], ">i4", FillValue::Int(7))
+    };
+    let data: Vec<u8> = [1_i32, 2, 3].iter().flat_map(|n| n.to_be_bytes()).collect();
+    let mut store = InMemoryStore::new();
+    write_array(&mut store, "a", &meta, &data).unwrap();
+    let last = read_chunk(&store, "a", &[1], &meta).unwrap();
+    assert_eq!(last, [0, 0, 0, 3, 0, 0, 0, 7]);
 }

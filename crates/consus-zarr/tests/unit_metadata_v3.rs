@@ -19,6 +19,7 @@ use consus_zarr::chunk::{Selection, read_array, write_array};
 use consus_zarr::metadata::{ArrayMetadata, ArrayMetadataV2, FillValue, ZarrJson};
 use consus_zarr::store::{InMemoryStore, Store};
 use consus_zarr::write_zarr_json;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
@@ -1084,11 +1085,19 @@ fn a_fill_value_is_one_that_the_data_type_can_have() {
             assert!(fill(dtype, json!(other)).is_err(), "{dtype} {other}");
         }
     }
-    // The fill value of a complex number is a pair, which this crate cannot write yet.
-    for value in [json!(null), json!(0), json!(1.5)] {
-        assert!(fill("<c8", value.clone()).is_err(), "{value}");
-        assert!(fill("<c16", value).is_err());
+    // The fill value of a complex number is a pair, and a number is its real part.
+    for (value, pair) in [
+        (json!(null), json!([0, 0])),
+        (json!(3), json!([3, 0])),
+        (json!(1.5), json!([1.5, 0])),
+        (json!([1.0, "NaN"]), json!([1.0, "NaN"])),
+    ] {
+        assert_eq!(fill("<c8", value.clone()).unwrap(), pair, "{value}");
+        assert_eq!(fill("<c16", value).unwrap(), pair);
     }
+    let bits = json!(["0x7fc00001", 0]);
+    assert_eq!(fill("<c8", bits.clone()).unwrap(), bits);
+    assert!(fill("<c16", bits).is_err());
 }
 
 /// `"NaN"` in a document is a number, not text, which would be zeros in a chunk.
@@ -1319,4 +1328,63 @@ fn a_v2_array_is_read_by_the_document() {
             "{dtype}"
         );
     }
+}
+
+/// Text that looks like the pair of a complex number is text for every other data type.
+#[test]
+fn only_a_complex_array_has_a_pair_as_its_fill_value() {
+    let v3 = |data_type: &str, fill_value: Value| {
+        json!({
+            "node_type": "array",
+            "zarr_format": 3,
+            "shape": [1],
+            "data_type": data_type,
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "codecs": [{"name": "vlen-utf8", "configuration": {}}],
+            "fill_value": fill_value,
+        })
+    };
+    let v2 = |dtype: &str, fill_value: Value| {
+        json!({
+            "zarr_format": 2, "shape": [1], "chunks": [1], "dtype": dtype,
+            "fill_value": fill_value, "order": "C", "compressor": null, "filters": null,
+        })
+    };
+    let through_v3 = |document: Value| {
+        let parsed = ZarrJson::parse(&document.to_string()).ok()?;
+        let again: Value = serde_json::from_str(&parsed.to_json().unwrap()).unwrap();
+        let meta = parsed.to_array_canonical().unwrap();
+        let mut store = InMemoryStore::new();
+        write_zarr_json(&mut store, "a", &meta).unwrap();
+        let written: Value = serde_json::from_slice(&store.get("a/zarr.json").unwrap()).unwrap();
+        assert_eq!(written["fill_value"], again["fill_value"]);
+        Some(again["fill_value"].clone())
+    };
+    let through_v2 = |document: Value| {
+        let parsed = ArrayMetadataV2::parse(&document.to_string()).ok()?;
+        let again: Value = serde_json::from_str(&parsed.to_json().unwrap()).unwrap();
+        Some(again["fill_value"].clone())
+    };
+    for text in ["[1,2]", "[1, 2]", "[\"NaN\",\"0x1\"]"] {
+        assert_eq!(through_v3(v3("string", json!(text))), Some(json!(text)));
+        assert_eq!(through_v2(v2("<U5", json!(text))), Some(json!(text)));
+    }
+    let pair = json!([1.0, "NaN"]);
+    // Also where the functions of the type are called, and not those of the trait.
+    assert!(ZarrJson::deserialize(v3("string", pair.clone())).is_err());
+    assert!(ArrayMetadataV2::deserialize(v2("<U5", pair.clone())).is_err());
+    let complex = ZarrJson::deserialize(v3("complex64", pair.clone())).unwrap();
+    let again = ZarrJson::serialize(&complex, serde_json::value::Serializer).unwrap();
+    assert_eq!(again["fill_value"], pair);
+    let complex = ArrayMetadataV2::deserialize(v2("<c8", pair.clone())).unwrap();
+    let again = ArrayMetadataV2::serialize(&complex, serde_json::value::Serializer).unwrap();
+    assert_eq!(again["fill_value"], pair);
+    assert_eq!(through_v3(v3("string", pair.clone())), None);
+    assert_eq!(through_v2(v2("<U5", pair.clone())), None);
+    assert_eq!(
+        through_v3(v3("complex64", pair.clone())),
+        Some(pair.clone())
+    );
+    assert_eq!(through_v2(v2(">c16", pair.clone())), Some(pair));
 }
