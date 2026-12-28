@@ -113,6 +113,9 @@ pub(super) fn decode(input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result
     // An element of one byte has nothing to shuffle, and C-Blosc ignores the bit.
     let by_byte = flags & FLAG_BYTE_SHUFFLE != 0 && typesize > 1;
     let by_bit = !by_byte && flags & FLAG_BIT_SHUFFLE != 0;
+    // The streams of a container that C-Blosc wrote do not overlap. If they could, a short
+    // container would have a long stream in each block, and take very long to decode.
+    let mut left = stored.len();
     let mut shuffled = Vec::new();
     if by_byte || by_bit {
         shuffled.resize(block_size.min(data_size), 0);
@@ -122,26 +125,28 @@ pub(super) fn decode(input: &[u8], limit: usize, output: &mut Vec<u8>) -> Result
         let streams = if block.len() == block_size { split } else { 1 };
         if by_byte || by_bit {
             let shuffled = &mut shuffled[..block.len()];
-            decode_block(input, start, streams, inner, shuffled)?;
+            decode_block(input, start, &mut left, streams, inner, shuffled)?;
             if by_byte {
                 shuffle_block(FilterDirection::Reverse, typesize, shuffled, block);
             } else {
                 bit_unshuffle(typesize, shuffled, block);
             }
         } else {
-            decode_block(input, start, streams, inner, block)?;
+            decode_block(input, start, &mut left, streams, inner, block)?;
         }
     }
     Ok(())
 }
 
-/// Decode the streams at `at` into equal parts of `block`.
+/// Decode the streams at `at` into equal parts of `block`. All blocks together can have
+/// `left` more bytes of streams.
 ///
 /// `block` has a multiple of `streams` bytes in a container that C-Blosc wrote. In
 /// another one, the bytes after the last stream are not decoded, so it is an error.
 fn decode_block(
     input: &[u8],
     mut at: usize,
+    left: &mut usize,
     streams: usize,
     inner: InnerDecoder,
     block: &mut [u8],
@@ -153,6 +158,9 @@ fn decode_block(
         let stream = read_u32(input, at).and_then(|size| input[at + 4..].get(..size));
         let stream = stream.ok_or_else(|| invalid("a block is not within the container"))?;
         at += 4 + stream.len();
+        *left = left
+            .checked_sub(4 + stream.len())
+            .ok_or_else(|| invalid("its blocks overlap"))?;
         if stream.len() == part.len() {
             part.copy_from_slice(stream);
         } else {

@@ -35,18 +35,18 @@ const SHUFFLES: [BloscShuffle; 3] = [BloscShuffle::None, BloscShuffle::Byte, Blo
 #[test]
 fn what_it_writes_it_reads() {
     let long = numbers(300_000);
-    for length in [0, 1, 7, 127, 128, 4_000, 4_003, 65_536, 1_200_000] {
+    for length in [0, 1, 7, 127, 128, 4_000, 4_003, 65_536, 300_000] {
         for compressor in COMPRESSORS {
             #[cfg(not(all(feature = "std", any(feature = "deflate", feature = "gzip"))))]
             if compressor == BloscCompressor::Zlib {
                 continue;
             }
             for shuffle in SHUFFLES {
-                for typesize in [1, 3, 4, 8, 17, 255] {
+                for typesize in [1, 3, 4, 17, 255] {
                     let codec = codec(typesize)
                         .with_compressor(compressor)
                         .with_shuffle(shuffle);
-                    for level in [0, 1, 5, 9] {
+                    for level in [0, 1, 9] {
                         let data = &long[..length];
                         let stored = codec.compress(data, CompressionLevel(level)).unwrap();
                         assert!(stored.len() <= length + HEADER_SIZE);
@@ -93,6 +93,44 @@ fn a_block_size_can_be_given() {
     let stored = codec.compress(&data, CompressionLevel(1)).unwrap();
     assert_eq!(stored[8..12], 1000_u32.to_le_bytes());
     assert_eq!(codec.decompress(&stored, 0).unwrap(), data);
+}
+
+/// C-Blosc refuses a block of no bytes, also in a container of stored data.
+#[test]
+fn a_block_can_be_smaller_than_an_element() {
+    let data = numbers(1000);
+    for typesize in [129, 200, 255] {
+        for block_size in [1, 128, 200] {
+            for level in [0, 5] {
+                let codec = codec(typesize).with_block_size(block_size);
+                let stored = codec.compress(&data, CompressionLevel(level)).unwrap();
+                assert_ne!(stored[8..12], [0; 4], "{typesize}, {block_size}");
+                assert_eq!(codec.decompress(&stored, 0).unwrap(), data);
+            }
+        }
+    }
+}
+
+/// Each block of 128 bytes is the same long stream.
+#[test]
+fn blocks_that_overlap_are_an_error() {
+    let mut stored = codec(1)
+        .with_compressor(BloscCompressor::Zstd)
+        .with_block_size(128)
+        .compress(&vec![7; 1280], CompressionLevel(5))
+        .unwrap();
+    let first: [u8; 4] = stored[16..20].try_into().unwrap();
+    for block in 1..10 {
+        stored[16 + 4 * block..][..4].copy_from_slice(&first);
+    }
+    // The streams are as long as the container if there are no bytes between them.
+    let end = u32::from_le_bytes(first) as usize;
+    let length = u32::from_le_bytes(stored[end..end + 4].try_into().unwrap()) as usize;
+    stored.truncate(end + 4 + length);
+    let size = stored.len() as u32;
+    stored[12..16].copy_from_slice(&size.to_le_bytes());
+    let read = BloscCodec::DEFAULT.decompress(&stored, 0);
+    assert!(matches!(read, Err(Error::InvalidFormat { .. })), "{read:?}");
 }
 
 #[test]

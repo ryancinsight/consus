@@ -181,7 +181,7 @@ fn split(compressor: BloscCompressor, typesize: usize, block_size: usize) -> Opt
 }
 
 /// The size of a block that C-Blosc 1.21 uses, which is a multiple of `typesize`
-/// unless there is less data than that.
+/// unless it is less than that.
 fn block_size(
     compressor: BloscCompressor,
     level: u32,
@@ -213,5 +213,8 @@ fn block_size(
         size = (size.min(256 << 10) * typesize).clamp(64 << 10, 1 << 20);
     }
     size = size.min(data);
-    size - size % typesize
+    if size > typesize {
+        size -= size % typesize;
+    }
+    size
 }

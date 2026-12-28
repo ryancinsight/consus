@@ -116,6 +116,8 @@
   version wrote with `do_shuffle` has to be written again.**
 - [patch] The settings that a Zarr v2 compressor has beside its `id`, such as `cname`, are
   in its `CompressorNamed::configuration`. They were dropped.
+- [patch] `ArrayMetadataV2::to_json` writes the settings of a compressor beside its `id`, and no
+  empty `configuration` of a compressor or filter. `zarr-python` refused the document.
 
 ## [consus 0.7.0]
 

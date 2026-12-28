@@ -218,7 +218,7 @@ impl Codec for BloscCodec {
         encode::encode(self, input, level)
     }
 
-    /// Decompress `input` if it has at most `expected_size` bytes, or 64 MiB if that
+    /// Decompress `input`, which is a container without a byte more, if it has at most `expected_size` bytes, or 64 MiB if that
     /// is more.
     fn decompress(&self, input: &[u8], expected_size: usize) -> Result<Vec<u8>> {
         let limit = expected_size.max(ParseBudget::DEFAULT.max_alloc_bytes);
