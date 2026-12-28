@@ -51,6 +51,7 @@ pub(super) struct PresentationMetadata {
 struct OpticalCollector {
     seen_make: bool,
     seen_model: bool,
+    seen_exif_ifd: bool,
     seen_focal_length_35mm: bool,
     value: OpticalExif,
 }
@@ -214,7 +215,9 @@ fn parse_with(
         })?;
     }
 
-    metadata::validate(tiff, &presentation)?;
+    if optical.is_none() {
+        metadata::validate(tiff, &presentation)?;
+    }
     Ok(ParsedTiff {
         orientation: orientation.unwrap_or_default(),
         primary_density: presentation.primary_density.physical(),
@@ -297,7 +300,7 @@ fn parse_directory(context: DirectoryContext<'_>) -> Result<(), DecodeError> {
     let next =
         usize::try_from(order.read_long(directory.get(entries_end..).ok_or_else(malformed)?)?)
             .map_err(|_| too_large())?;
-    if next != 0 {
+    if optical.is_none() && next != 0 {
         let next_kind = if kind == DirectoryKind::Root {
             DirectoryKind::Thumbnail
         } else {
@@ -324,28 +327,23 @@ fn parse_entry(context: EntryContext<'_>) -> Result<(), DecodeError> {
         pending_kinds,
         pending_len,
     } = context;
+    if let Some(collector) = optical {
+        return parse_optical_entry(OpticalEntryContext {
+            tiff,
+            order,
+            kind,
+            entry,
+            tag,
+            field_type,
+            count,
+            collector,
+            pending,
+            pending_kinds,
+            pending_len,
+        });
+    }
     match tag {
         0x0112 => parse_orientation(entry, order, field_type, count, kind, orientation)?,
-        0x010f | 0x0110 if kind == DirectoryKind::Root => {
-            if let Some(collector) = optical {
-                parse_optical_ascii(tiff, order, entry, field_type, count, tag, collector)?;
-            }
-        }
-        0x920a | 0xa20e | 0xa20f if kind == DirectoryKind::Exif => {
-            if let Some(collector) = optical {
-                parse_optical_rational(tiff, order, entry, field_type, count, tag, collector)?;
-            }
-        }
-        0xa405 if kind == DirectoryKind::Exif => {
-            if let Some(collector) = optical {
-                parse_focal_length_35mm(entry, order, field_type, count, collector)?;
-            }
-        }
-        0xa210 if kind == DirectoryKind::Exif => {
-            if let Some(collector) = optical {
-                parse_focal_plane_resolution_unit(entry, order, field_type, count, collector)?;
-            }
-        }
         0x8769 | 0x8825 | 0xa005 => parse_pointer(PointerContext {
             entry,
             order,
@@ -520,6 +518,68 @@ fn parse_interoperability(entry: &[u8], field_type: u16, count: usize) -> Result
     }
     if entry.get(8..12) != Some(b"R98\0") {
         return Err(unsupported());
+    }
+    Ok(())
+}
+
+struct OpticalEntryContext<'a> {
+    tiff: &'a [u8],
+    order: ByteOrder,
+    kind: DirectoryKind,
+    entry: &'a [u8],
+    tag: u16,
+    field_type: u16,
+    count: usize,
+    collector: &'a mut OpticalCollector,
+    pending: &'a mut [usize; MAX_DIRECTORIES],
+    pending_kinds: &'a mut [DirectoryKind; MAX_DIRECTORIES],
+    pending_len: &'a mut usize,
+}
+
+fn parse_optical_entry(context: OpticalEntryContext<'_>) -> Result<(), DecodeError> {
+    let OpticalEntryContext {
+        tiff,
+        order,
+        kind,
+        entry,
+        tag,
+        field_type,
+        count,
+        collector,
+        pending,
+        pending_kinds,
+        pending_len,
+    } = context;
+    match tag {
+        0x010f | 0x0110 if kind == DirectoryKind::Root => {
+            parse_optical_ascii(tiff, order, entry, field_type, count, tag, collector)?;
+        }
+        0x8769 if kind == DirectoryKind::Root => {
+            if collector.seen_exif_ifd {
+                return Err(malformed());
+            }
+            collector.seen_exif_ifd = true;
+            parse_pointer(PointerContext {
+                entry,
+                order,
+                field_type,
+                count,
+                tag,
+                pending,
+                pending_kinds,
+                pending_len,
+            })?;
+        }
+        0x920a | 0xa20e | 0xa20f if kind == DirectoryKind::Exif => {
+            parse_optical_rational(tiff, order, entry, field_type, count, tag, collector)?;
+        }
+        0xa405 if kind == DirectoryKind::Exif => {
+            parse_focal_length_35mm(entry, order, field_type, count, collector)?;
+        }
+        0xa210 if kind == DirectoryKind::Exif => {
+            parse_focal_plane_resolution_unit(entry, order, field_type, count, collector)?;
+        }
+        _ => {}
     }
     Ok(())
 }
