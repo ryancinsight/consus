@@ -36,6 +36,13 @@
 - [minor] `consus_fits::FitsHeader::attributes` gives the cards of a header as attributes.
 - [minor] `consus_core::AttributeValue` is made from numbers, strings and arrays of them
   with `From`.
+- [minor] `BloscCodec` of `consus-compression` writes compressed blocks, with LZ4, zlib or
+  Zstandard inside, and shuffles bytes or bits: `with_compressor`, `with_shuffle` and
+  `with_block_size`. `consus-hdf5` and `consus` have the feature `blosc`.
+- [minor] `consus-zarr` reads and writes chunks with the Blosc codec, with the `cname`,
+  `clevel`, `shuffle`, `typesize` and `blocksize` of the metadata. It is the default of
+  `Group.create_array` of `zarr-python` for Zarr v2. The inner compressor `blosclz` can
+  only be read, and Snappy is not supported.
 
 ### Changed
 
@@ -102,6 +109,15 @@
 - [patch] `consus-zarr`: `write_array_selection` writes to a part of a sharded array, which
   was an error. It decodes the inner chunks that the selection has in part, and copies those
   that it does not touch ([#424](https://github.com/ryancinsight/consus/issues/424)).
+- [patch] `BloscCodec` reads and writes the format of C-Blosc
+  ([#332](https://github.com/ryancinsight/consus/issues/332)). It read another header, so
+  it had no container with compressed blocks. Data that it stored was shuffled, which
+  C-Blosc does not undo, so C-Blosc read other values. **Shuffled data that an earlier
+  version wrote with `do_shuffle` has to be written again.**
+- [patch] The settings that a Zarr v2 compressor has beside its `id`, such as `cname`, are
+  in its `CompressorNamed::configuration`. They were dropped.
+- [patch] `ArrayMetadataV2::to_json` writes the settings of a compressor beside its `id`, and no
+  empty `configuration` of a compressor or filter. `zarr-python` refused the document.
 
 ## [consus 0.7.0]
 
