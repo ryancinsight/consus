@@ -169,3 +169,8 @@ pub use hierarchy::Hierarchy;
 /// Zarr v3 sharding codec support.
 #[cfg(feature = "alloc")]
 pub mod shard;
+
+/// Compiles the example in the README.
+#[cfg(all(doctest, feature = "std"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeExample;

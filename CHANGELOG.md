@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- [patch] Python binding: `attributes_at` returns the text of a variable-length
+  string attribute, where it returned the reference to the global heap. An array
+  of strings has a null byte between two of them. The bytes are those of the file,
+  in any encoding. The value of an attribute that was not read is `None`
+  ([#315](https://github.com/ryancinsight/consus/issues/315)).
+- [patch] Python binding: `max_chunk_bytes` of `ZarrArray.from_store` is the most that
+  a chunk may decode to, 64 MiB if it is not given
+  ([#406](https://github.com/ryancinsight/consus/issues/406)).
+
+## [consus 0.7.1]
+
 ### Added
 
 - [minor] `consus::File` opens and creates HDF5 and FITS files. `consus::backends` has
@@ -11,54 +24,15 @@
 - [minor] `consus::Dataset::values` reads numbers, `Dataset::write_raw` writes to a
   dataset that exists, and `Group::children` lists a group. `UnifiedBackend` has
   `read_dataset` and `create_dataset_with_data`, with defaults for other backends.
-- [minor] `consus_fits::encode_image_header` is the header of a new image.
-- [minor] `consus-core`: `Selection::try_for_each_run` gives the runs of consecutive
-  elements of a selection, and `HyperslabDim::elements_before` and `index_at` convert
-  between indices and positions. `FileRead` has `for_each_child_at`,
-  `dataset_chunk_shape` and `dataset_compression`, which are `UnsupportedFeature` for an
-  implementation without them.
-- [minor] `consus_io::StoredArray` reads and writes a selection of an array that is
-  stored in row-major order. It reads runs that are near each other together.
-- [minor] `consus-hdf5`: `Hdf5File::read_selection` and `read_selection_into` read a part
-  of a dataset, and only the chunks that have it. `read_selection_into` reads chunked
-  datasets of any size, and the chunk index is read once for reads of the same dataset.
-  `Hdf5File` implements `FileRead`, and `compression_at` is the
-  compression of a dataset.
-- [minor] `consus_hdf5::file::writer::Hdf5TreeWriter` takes groups and datasets by path in
-  any order, and writes them to a file at once. Each commit makes the file complete.
-- [minor] `consus-fits` reads and writes any selection of the pixels of an image and of
-  the rows of a table, where it took contiguous rows of a table only.
 - [minor] `File`, `Group` and `Dataset` of `consus` have `attributes`, to list, read and
   set them. HDF5 has both, and FITS gives the keywords of a header. `UnifiedBackend` has
   `for_each_attribute_at` and `set_attribute`, with defaults for other backends.
-- [minor] `consus_hdf5::file::writer::Hdf5TreeWriter` has `set_attribute` and
-  `attributes`, and the writers take opaque datatypes.
-- [minor] `consus_fits::FitsHeader::attributes` gives the cards of a header as attributes.
-- [minor] `consus_core::AttributeValue` is made from numbers, strings and arrays of them
-  with `From`.
-- [minor] `consus_zarr::Hierarchy` has the groups, arrays and attributes of a store by
-  path. It reads and changes Zarr v2 and v3, and creates arrays in v3. It takes every
-  `consus_core::Selection`, also points and blocks, and gives the elements in memory.
-  `ArrayMetadata::datatype` is their datatype. `Store::list_dir` lists one directory, with
-  a default for other stores.
 - [minor] `consus::File` opens, changes and creates Zarr hierarchies in a directory with the
   feature `zarr`: `consus::backends::ZarrBackend`, which `default_backend_registry` has.
   Groups, attributes, and any selection of a dataset can be read and written in v2 and v3.
   New datasets are v3, with gzip or Zstandard, and the chunk shape of `zarr-python` if none
   is given.
-- [minor] `BloscCodec` of `consus-compression` writes compressed blocks, with LZ4, zlib or
-  Zstandard inside, and shuffles bytes or bits: `with_compressor`, `with_shuffle` and
-  `with_block_size`. `consus-hdf5` and `consus` have the feature `blosc`.
-- [minor] `consus-zarr` reads and writes chunks with the Blosc codec, with the `cname`,
-  `clevel`, `shuffle`, `typesize` and `blocksize` of the metadata. It is the default of
-  `Group.create_array` of `zarr-python` for Zarr v2. The inner compressor `blosclz` can
-  only be read, and Snappy is not supported.
-
-### Changed
-
-- [patch] `Crc32` and `Crc32c` of `consus-compression` process 16 bytes at a time and not one,
-  which is about four times as fast. Zarr chunks and shard indexes with a `crc32c` codec use
-  the latter.
+- [minor] The feature `blosc` reads HDF5 datasets that are compressed with Blosc.
 
 ### Fixed
 
@@ -71,31 +45,23 @@
 - [patch] `consus::Dataset::read` returns the error of a backend, where it tried another
   read for any error, and `read_parallel` does not copy the data a second time.
   `File::open` returns the error of the file system for a file that does not exist.
-- [patch] Python binding: `attributes_at` returns the text of a variable-length
-  string attribute, where it returned the reference to the global heap. An array
-  of strings has a null byte between two of them. The bytes are those of the file,
-  in any encoding. The value of an attribute that was not read is `None`
-  ([#315](https://github.com/ryancinsight/consus/issues/315)).
-- [patch] The Parquet GZIP reader reserves the smaller of the declared page
-  size and 1032 times the stored bytes, where it reserved the declared size.
-  Its errors are unchanged.
-- [patch] Python binding: `max_chunk_bytes` of `ZarrArray.from_store` is the most that
-  a chunk may decode to, 64 MiB if it is not given
-  ([#406](https://github.com/ryancinsight/consus/issues/406)).
-- [patch] `consus-core`: `HyperslabDim` and `Hyperslab` do not overflow for any values.
-  `is_valid_for_extent` is false for blocks that overlap, are empty, or have a stride of
-  zero, as in libhdf5. A selection past `usize::MAX` was valid in a release build
-  ([#319](https://github.com/ryancinsight/consus/issues/319)).
-- [patch] `consus-hdf5` writes the fill value of `DatasetCreationProps` to the file, and
-  refuses one that is not one element in every layout. It filled the edge chunks with it
-  only. The level of Zstandard is written, too, and link names that are not ASCII are
-  marked as UTF-8.
-- [patch] `consus-hdf5` reads compound datatypes that have an opaque member without a
-  tag, such as NumPy's `V8`. It took the first bytes of the next member for the tag, so
-  the dataset was an error.
-- [patch] libhdf5 counts the attributes in files of `consus-hdf5`. The object headers had
-  no attribute info message, so `len(dataset.attrs)` was 0 in h5py, although each
-  attribute could be read.
+
+## [consus-zarr 0.7.2]
+
+### Added
+
+- [minor] `consus_zarr::Hierarchy` has the groups, arrays and attributes of a store by
+  path. It reads and changes Zarr v2 and v3, and creates arrays in v3. It takes every
+  `consus_core::Selection`, also points and blocks, and gives the elements in memory.
+  `ArrayMetadata::datatype` is their datatype. `Store::list_dir` lists one directory, with
+  a default for other stores.
+- [minor] `consus-zarr` reads and writes chunks with the Blosc codec, with the `cname`,
+  `clevel`, `shuffle`, `typesize` and `blocksize` of the metadata. It is the default of
+  `Group.create_array` of `zarr-python` for Zarr v2. The inner compressor `blosclz` can
+  only be read, and Snappy is not supported.
+
+### Fixed
+
 - [patch] `consus-zarr` uses the chunk keys that Zarr defines: `0/1` for v2 arrays with the
   dimension separator `/` and the v3 encoding `v2` with `/`, and `c.0.1` for the v3
   encoding `default` with a dot. It took `c/0/1`, `0.1` and `0.1` for them, so arrays of
@@ -128,15 +94,100 @@
 - [patch] `consus-zarr`: a codec, or a setting of one, that the crate does not have is
   `ChunkError::UnsupportedCodec` and `Error::UnsupportedFeature`, with its name. It was a
   chunk that could not be decoded.
+- [patch] The settings that a Zarr v2 compressor has beside its `id`, such as `cname`, are
+  in its `CompressorNamed::configuration`. They were dropped.
+- [patch] `ArrayMetadataV2::to_json` writes the settings of a compressor beside its `id`,
+  and no empty `configuration`. `zarr-python` refused the document.
+
+## [consus-hdf5 0.7.3]
+
+### Added
+
+- [minor] `consus-hdf5`: `Hdf5File::read_selection` and `read_selection_into` read a part
+  of a dataset, and only the chunks that have it. `read_selection_into` reads chunked
+  datasets of any size, and the chunk index is read once for reads of the same dataset.
+  `Hdf5File` implements `FileRead`, and `compression_at` is the
+  compression of a dataset.
+- [minor] `consus_hdf5::file::writer::Hdf5TreeWriter` takes groups and datasets by path in
+  any order, and writes them to a file at once. Each commit makes the file complete.
+- [minor] `consus_hdf5::file::writer::Hdf5TreeWriter` has `set_attribute` and
+  `attributes`, and the writers take opaque datatypes.
+- [minor] The feature `blosc` reads datasets with the Blosc filter, 32001.
+
+### Fixed
+
+- [patch] `consus-hdf5` writes the fill value of `DatasetCreationProps` to the file, and
+  refuses one that is not one element in every layout. It filled the edge chunks with it
+  only. The level of Zstandard is written, too, and link names that are not ASCII are
+  marked as UTF-8.
+- [patch] `consus-hdf5` reads compound datatypes that have an opaque member without a
+  tag, such as NumPy's `V8`. It took the first bytes of the next member for the tag, so
+  the dataset was an error.
+- [patch] libhdf5 counts the attributes in files of `consus-hdf5`. The object headers had
+  no attribute info message, so `len(dataset.attrs)` was 0 in h5py, although each
+  attribute could be read.
+
+## [consus-fits 0.7.1]
+
+### Added
+
+- [minor] `consus_fits::encode_image_header` is the header of a new image.
+- [minor] `consus-fits` reads and writes any selection of the pixels of an image and of
+  the rows of a table, where it took contiguous rows of a table only.
+- [minor] `consus_fits::FitsHeader::attributes` gives the cards of a header as attributes.
+
+## [consus-compression 0.6.2]
+
+### Added
+
+- [minor] `BloscCodec` of `consus-compression` writes compressed blocks, with LZ4, zlib or
+  Zstandard inside, and shuffles bytes or bits: `with_compressor`, `with_shuffle` and
+  `with_block_size`.
+
+### Changed
+
+- [patch] `Crc32` and `Crc32c` of `consus-compression` process 16 bytes at a time and not one,
+  which is about four times as fast. Zarr chunks and shard indexes with a `crc32c` codec use
+  the latter.
+
+### Fixed
+
 - [patch] `BloscCodec` reads and writes the format of C-Blosc
   ([#332](https://github.com/ryancinsight/consus/issues/332)). It read another header, so
   it had no container with compressed blocks. Data that it stored was shuffled, which
   C-Blosc does not undo, so C-Blosc read other values. **Shuffled data that an earlier
   version wrote with `do_shuffle` has to be written again.**
-- [patch] The settings that a Zarr v2 compressor has beside its `id`, such as `cname`, are
-  in its `CompressorNamed::configuration`. They were dropped.
-- [patch] `ArrayMetadataV2::to_json` writes the settings of a compressor beside its `id`,
-  and no empty `configuration`. `zarr-python` refused the document.
+
+## [consus-core / consus-io 0.5.2]
+
+### Added
+
+- [minor] `consus-core`: `Selection::try_for_each_run` gives the runs of consecutive
+  elements of a selection, and `HyperslabDim::elements_before` and `index_at` convert
+  between indices and positions. `FileRead` has `for_each_child_at`,
+  `dataset_chunk_shape` and `dataset_compression`, which are `UnsupportedFeature` for an
+  implementation without them.
+- [minor] `consus_io::StoredArray` reads and writes a selection of an array that is
+  stored in row-major order. It reads runs that are near each other together.
+- [minor] `consus_core::AttributeValue` is made from numbers, strings and arrays of them
+  with `From`.
+
+### Fixed
+
+- [patch] `consus-core`: `HyperslabDim` and `Hyperslab` do not overflow for any values.
+  `is_valid_for_extent` is false for blocks that overlap, are empty, or have a stride of
+  zero, as in libhdf5. A selection past `usize::MAX` was valid in a release build
+  ([#319](https://github.com/ryancinsight/consus/issues/319)).
+
+## [consus-parquet 0.5.1]
+
+### Fixed
+
+- [patch] The Parquet GZIP reader reserves the smaller of the declared page
+  size and 1032 times the stored bytes, where it reserved the declared size.
+  Its errors are unchanged.
+- [patch] Boolean columns with the encoding `RLE` are read, in data pages of version 1 and 2.
+  They were an error.
 
 ## [consus 0.7.0]
 

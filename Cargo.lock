@@ -298,7 +298,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "consus"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "consus-arrow",
  "consus-compression",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "consus-compression"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "byteorder",
  "consus-core",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "consus-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "byteorder",
  "proptest",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "consus-fits"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "aequitas",
  "aequitas-runtime",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "consus-hdf5"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "byteorder",
  "consus-compression",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "consus-io"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "consus-core",
  "memmap2",
@@ -471,7 +471,7 @@ version = "0.5.0"
 
 [[package]]
 name = "consus-parquet"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "consus-compression",
  "consus-core",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "consus-zarr"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "consus-compression",
  "consus-core",
