@@ -1,9 +1,9 @@
 //! FITS table data-unit access.
 
 #[cfg(feature = "alloc")]
-use consus_core::{Error, ParseBudget, Result, Selection};
+use consus_core::{Error, ParseBudget, Result, Selection, Shape};
 #[cfg(feature = "alloc")]
-use consus_io::ReadAt;
+use consus_io::{ReadAt, StoredArray};
 
 #[cfg(feature = "alloc")]
 use crate::datastructure::FitsDataSpan;
@@ -82,12 +82,7 @@ impl FitsTableData {
 
     /// Read a raw selection from the table payload.
     ///
-    /// Current support is intentionally strict:
-    /// - `Selection::All` reads the full logical payload
-    /// - `Selection::None` reads zero bytes
-    /// - contiguous 1-D hyperslabs over rows are supported
-    ///
-    /// Point selections and non-contiguous hyperslabs are rejected.
+    /// An element is a row. A selection other than all has no heap.
     pub fn read_selection<R: ReadAt>(
         &self,
         reader: &R,
@@ -97,45 +92,12 @@ impl FitsTableData {
         match selection {
             Selection::All => self.read_all(reader, buf),
             Selection::None => Ok(0),
-            Selection::Points(_) => Err(Error::UnsupportedFeature {
-                #[cfg(feature = "alloc")]
-                feature: "FITS table point selection is not implemented".into(),
-            }),
-            Selection::Hyperslab(hyperslab) => {
-                if hyperslab.rank() != 1 {
-                    return Err(Error::UnsupportedFeature {
-                        #[cfg(feature = "alloc")]
-                        feature: "FITS table hyperslab rank must be 1".into(),
-                    });
-                }
-                let dim = hyperslab.dims[0];
-                if dim.stride != 1 || dim.block != 1 {
-                    return Err(Error::UnsupportedFeature {
-                        #[cfg(feature = "alloc")]
-                        feature: "FITS table hyperslab must be contiguous rows".into(),
-                    });
-                }
-                let rows = self.descriptor.rows();
-                if dim.start > rows || dim.count > rows.saturating_sub(dim.start) {
-                    return Err(Error::SelectionOutOfBounds);
-                }
-                let row_len = self.descriptor.row_len();
-                let byte_len = dim.count.checked_mul(row_len).ok_or(Error::Overflow)?;
-                if buf.len() < byte_len {
-                    return Err(Error::BufferTooSmall {
-                        required: byte_len,
-                        provided: buf.len(),
-                    });
-                }
-                let byte_offset = dim.start.checked_mul(row_len).ok_or(Error::Overflow)?;
-                let absolute_offset = self
-                    .span
-                    .offset()
-                    .checked_add(u64::try_from(byte_offset).map_err(|_| Error::Overflow)?)
-                    .ok_or(Error::Overflow)?;
-                reader.read_at(absolute_offset, &mut buf[..byte_len])?;
-                Ok(byte_len)
+            _ => StoredArray {
+                position: self.span.offset(),
+                element_size: self.descriptor.row_len(),
+                shape: &Shape::fixed(&[self.descriptor.rows()]),
             }
+            .read(reader, selection, buf),
         }
     }
 

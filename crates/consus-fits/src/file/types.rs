@@ -127,8 +127,8 @@ where
     /// Write a raw selection to the HDU at `path`.
     ///
     /// Current support:
-    /// - image HDUs: `Selection::All` and `Selection::None`
-    /// - table HDUs: `Selection::All`, `Selection::None`, contiguous 1-D row hyperslabs
+    /// - image HDUs: any selection, but only a whole random-groups array
+    /// - table HDUs: any selection of rows, but only a whole table with a heap
     pub fn write_hdu_selection(
         &mut self,
         path: &str,

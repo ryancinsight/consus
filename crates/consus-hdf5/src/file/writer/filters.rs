@@ -100,6 +100,15 @@ pub(crate) fn encode_filter_pipeline(
                 let width = u32::try_from(element_size).map_err(|_| Error::Overflow)?;
                 (b"shuffle\0", alloc::vec![width], 1u16)
             }
+            32015 => {
+                // The parameter is the level, which the plugin of the filter takes as
+                // a signed number.
+                let level = match compression {
+                    Compression::Zstd { level } => alloc::vec![level.cast_unsigned()],
+                    _ => alloc::vec::Vec::new(),
+                };
+                (b"", level, 0u16)
+            }
             _ => (b"", alloc::vec::Vec::new(), 0u16),
         };
 

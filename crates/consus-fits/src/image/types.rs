@@ -4,7 +4,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use aequitas::systems::si::{quantities::Time, units::Second};
 use aequitas_runtime::RuntimeQuantity;
 use consus_core::{Error, Result, Selection, Shape};
-use consus_io::ReadAt;
+use consus_io::{ReadAt, StoredArray, WriteAt};
 
 use crate::datastructure::FitsDataSpan;
 use crate::header::{FitsHeader, HeaderValue};
@@ -336,13 +336,14 @@ impl FitsImageData {
 
     /// Read a raw selection from the image payload.
     ///
-    /// Current support is intentionally strict:
-    /// - `Selection::All` reads the full logical payload
-    /// - `Selection::None` reads zero bytes
+    /// The dimensions of the selection are those of the shape, so the first is
+    /// `NAXIS1`. The elements are big-endian and in the order of the file, in which the
+    /// index along `NAXIS1` varies fastest.
     ///
-    /// Other selection variants are rejected because FITS image subarray
-    /// extraction requires element-stride aware byte mapping that is outside
-    /// this module's current raw-byte boundary.
+    /// # Errors
+    ///
+    /// Those of [`StoredArray::read`]. [`Error::UnsupportedFeature`] for a part of a
+    /// random-groups array, whose shape does not have its parameters.
     pub fn read_selection<R: ReadAt>(
         &self,
         reader: &R,
@@ -351,13 +352,81 @@ impl FitsImageData {
     ) -> Result<usize> {
         match selection {
             Selection::All => self.read_all(reader, buf),
-            Selection::None => Ok(0),
-            Selection::Hyperslab(_) | Selection::Points(_) => Err(Error::UnsupportedFeature {
-                #[cfg(feature = "alloc")]
-                feature: "FITS raw image partial selection is not implemented".into(),
-            }),
+            _ => self.descriptor.read_part(reader, self.span, selection, buf),
         }
     }
+}
+
+#[cfg(feature = "alloc")]
+impl FitsImageDescriptor {
+    /// Read a selection into `buf`, with the elements in the order of the file.
+    pub(crate) fn read_part<R: ReadAt>(
+        &self,
+        reader: &R,
+        span: FitsDataSpan,
+        selection: &Selection,
+        buf: &mut [u8],
+    ) -> Result<usize> {
+        if *selection == Selection::None {
+            return Ok(0);
+        }
+        let shape = self.row_major_shape()?;
+        self.stored(&shape, span)
+            .read(reader, &reversed(selection), buf)
+    }
+
+    /// Write a selection from `data`, which has the elements in the order of the file.
+    pub(crate) fn write_part<W: WriteAt>(
+        &self,
+        writer: &mut W,
+        span: FitsDataSpan,
+        selection: &Selection,
+        data: &[u8],
+    ) -> Result<()> {
+        if *selection == Selection::None {
+            return Ok(());
+        }
+        let shape = self.row_major_shape()?;
+        self.stored(&shape, span)
+            .write(writer, &reversed(selection), data)
+    }
+
+    fn stored<'a>(&self, shape: &'a Shape, span: FitsDataSpan) -> StoredArray<'a> {
+        StoredArray {
+            position: span.offset(),
+            element_size: self.bitpix().element_size(),
+            shape,
+        }
+    }
+
+    /// The axes from the last to the first. `NAXIS1`, the first of the shape, varies
+    /// fastest in the file.
+    fn row_major_shape(&self) -> Result<Shape> {
+        if self.random_groups().is_some() {
+            return Err(Error::UnsupportedFeature {
+                feature: "selection of a part of a random-groups array".into(),
+            });
+        }
+        let mut axes = self.shape().current_dims();
+        axes.reverse();
+        Ok(Shape::fixed(&axes))
+    }
+}
+
+/// `selection` for the axes in reverse order.
+#[cfg(feature = "alloc")]
+fn reversed(selection: &Selection) -> Selection {
+    let mut selection = selection.clone();
+    match &mut selection {
+        Selection::All | Selection::None => {}
+        Selection::Hyperslab(slab) => slab.dims.reverse(),
+        Selection::Points(points) if points.rank == 0 => {}
+        Selection::Points(points) => points
+            .coords
+            .chunks_exact_mut(points.rank)
+            .for_each(<[usize]>::reverse),
+    }
+    selection
 }
 
 /// String keyword that may be absent, undefined, or the wrong type.

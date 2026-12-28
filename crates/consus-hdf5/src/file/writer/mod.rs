@@ -50,6 +50,8 @@ pub use stream::ContiguousWriter;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "alloc")]
+mod tree;
+#[cfg(feature = "alloc")]
 mod typed;
 
 #[cfg(feature = "alloc")]
@@ -99,5 +101,7 @@ pub(crate) use state::{chunk_size_encoding, write_chunk_size, write_offset, writ
 // Re-export property list types so consumers can import them via this module.
 #[cfg(feature = "alloc")]
 pub use crate::property_list::{DatasetCreationProps, FileCreationProps};
+#[cfg(feature = "alloc")]
+pub use tree::Hdf5TreeWriter;
 #[cfg(feature = "alloc")]
 pub use typed::{ArraySpec, AttributeSpec, encode_fixed_strings};

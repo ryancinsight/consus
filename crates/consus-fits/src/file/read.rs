@@ -1,5 +1,7 @@
-use consus_core::{Datatype, Error, FileRead, NodeType, Result, Selection, Shape};
-use consus_io::{Length, ReadAt};
+use consus_core::{
+    ChunkShape, Compression, Datatype, Error, FileRead, NodeType, Result, Selection, Shape,
+};
+use consus_io::{Length, ReadAt, StoredArray};
 
 use crate::datastructure::FitsDataSpan;
 use crate::hdu::{FitsHdu, FitsHduPayload};
@@ -47,6 +49,24 @@ where
         invalid_format("FITS HDU payloads are datasets, not groups")
     }
 
+    /// The names lead to the HDUs below `/`, as in `/PRIMARY` and `/HDU/1`.
+    fn for_each_child_at(
+        &self,
+        path: &str,
+        visitor: &mut dyn FnMut(&str, NodeType) -> bool,
+    ) -> Result<()> {
+        for index in 0..self.num_children_at(path)? {
+            let name = match index {
+                0 => "PRIMARY".into(),
+                _ => alloc::format!("HDU/{index}"),
+            };
+            if !visitor(&name, NodeType::Dataset) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn dataset_datatype(&self, path: &str) -> Result<Datatype> {
         let hdu = self.hdu_at_path(path)?;
         datatype_for_hdu(hdu)
@@ -55,6 +75,15 @@ where
     fn dataset_shape(&self, path: &str) -> Result<Shape> {
         let hdu = self.hdu_at_path(path)?;
         shape_for_hdu(hdu)
+    }
+
+    /// FITS has no chunks. Tile-compressed images are tables of their tiles.
+    fn dataset_chunk_shape(&self, path: &str) -> Result<Option<ChunkShape>> {
+        self.hdu_at_path(path).map(|_| None)
+    }
+
+    fn dataset_compression(&self, path: &str) -> Result<Compression> {
+        self.hdu_at_path(path).map(|_| Compression::None)
     }
 
     fn read_dataset_raw(&self, path: &str, selection: &Selection, buf: &mut [u8]) -> Result<usize> {
@@ -134,11 +163,7 @@ fn read_image_payload<IO: ReadAt>(
             io.read_at(span.offset(), &mut buf[..logical_len])?;
             Ok(logical_len)
         }
-        Selection::None => Ok(0),
-        Selection::Hyperslab(_) | Selection::Points(_) => Err(Error::UnsupportedFeature {
-            #[cfg(feature = "alloc")]
-            feature: "FITS image partial selection is not implemented".into(),
-        }),
+        _ => image.read_part(io, span, selection, buf),
     }
 }
 
@@ -209,52 +234,15 @@ fn read_table_payload_with_heap<IO: ReadAt>(
             Ok(logical_len)
         }
         Selection::None => Ok(0),
-        Selection::Points(_) => Err(Error::UnsupportedFeature {
+        _ if heap_size != 0 => Err(Error::UnsupportedFeature {
             #[cfg(feature = "alloc")]
-            feature: "FITS table point selection is not implemented".into(),
+            feature: "FITS binary table heap partial selection is not implemented".into(),
         }),
-        Selection::Hyperslab(hyperslab) => {
-            if heap_size != 0 {
-                return Err(Error::UnsupportedFeature {
-                    #[cfg(feature = "alloc")]
-                    feature: "FITS binary table heap partial selection is not implemented".into(),
-                });
-            }
-
-            if hyperslab.rank() != 1 {
-                return Err(Error::UnsupportedFeature {
-                    #[cfg(feature = "alloc")]
-                    feature: "FITS table hyperslab rank must be 1".into(),
-                });
-            }
-
-            let dim = hyperslab.dims[0];
-            if dim.stride != 1 || dim.block != 1 {
-                return Err(Error::UnsupportedFeature {
-                    #[cfg(feature = "alloc")]
-                    feature: "FITS table hyperslab must be contiguous rows".into(),
-                });
-            }
-
-            if dim.start > rows || dim.count > rows.saturating_sub(dim.start) {
-                return Err(Error::SelectionOutOfBounds);
-            }
-
-            let byte_offset = dim.start.checked_mul(row_len).ok_or(Error::Overflow)?;
-            let byte_len = dim.count.checked_mul(row_len).ok_or(Error::Overflow)?;
-            if buf.len() < byte_len {
-                return Err(Error::BufferTooSmall {
-                    required: byte_len,
-                    provided: buf.len(),
-                });
-            }
-
-            let absolute_offset = span
-                .offset()
-                .checked_add(u64::try_from(byte_offset).map_err(|_| Error::Overflow)?)
-                .ok_or(Error::Overflow)?;
-            io.read_at(absolute_offset, &mut buf[..byte_len])?;
-            Ok(byte_len)
+        _ => StoredArray {
+            position: span.offset(),
+            element_size: row_len,
+            shape: &Shape::fixed(&[rows]),
         }
+        .read(io, selection, buf),
     }
 }

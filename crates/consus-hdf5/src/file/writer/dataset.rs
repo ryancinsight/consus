@@ -12,7 +12,7 @@ use crate::constants::UNDEFINED_ADDRESS;
 #[cfg(feature = "alloc")]
 use crate::object_header::message_types;
 #[cfg(feature = "alloc")]
-use crate::property_list::DatasetLayout;
+use crate::property_list::{AllocationTime, DatasetLayout, FillTime};
 #[cfg(feature = "alloc")]
 use alloc::{format, string::String, vec, vec::Vec};
 #[cfg(feature = "alloc")]
@@ -169,6 +169,12 @@ pub(super) fn prepare_dataset(
             encode_filter_pipeline(&filter_ids, &props.compression, element_size.unwrap_or(1))?,
         ));
     }
+    if props.fill_value.is_some() {
+        messages.push((
+            message_types::FILL_VALUE,
+            encode_fill_value(props, element_size)?,
+        ));
+    }
     for (name, datatype, shape, raw_data) in attributes {
         messages.push((
             message_types::ATTRIBUTE,
@@ -179,6 +185,42 @@ pub(super) fn prepare_dataset(
     // Nothing is written for a dataset that no object header can describe.
     check_message_sizes(messages.iter().map(|(kind, data)| (*kind, data.as_slice())))?;
     Ok((messages, filter_ids))
+}
+
+/// Encode a fill value message of version 3, with the default value if `props` has none.
+///
+/// libhdf5 reads a dataset without storage only if its header has the message.
+#[cfg(feature = "alloc")]
+pub(super) fn encode_fill_value(
+    props: &DatasetCreationProps,
+    element_size: Option<usize>,
+) -> Result<Vec<u8>> {
+    /// Bit 5 of the flags.
+    const HAS_VALUE: u8 = 1 << 5;
+
+    let allocation = match props.alloc_time {
+        AllocationTime::Early => 1,
+        AllocationTime::Late => 2,
+        AllocationTime::Incremental => 3,
+    };
+    let write = match props.fill_time {
+        FillTime::Always => 0,
+        FillTime::Never => 1,
+        FillTime::IfSet => 2,
+    };
+    let mut message = vec![3, allocation | write << 2];
+    if let Some(value) = &props.fill_value {
+        if element_size != Some(value.len()) {
+            return Err(Error::ShapeError {
+                message: String::from("chunk fill must contain one complete element"),
+            });
+        }
+        let size = u32::try_from(value.len()).map_err(|_| Error::Overflow)?;
+        message[1] |= HAS_VALUE;
+        message.extend(size.to_le_bytes());
+        message.extend(value);
+    }
+    Ok(message)
 }
 
 #[cfg(feature = "alloc")]
