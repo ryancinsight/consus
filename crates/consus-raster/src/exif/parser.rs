@@ -1,6 +1,6 @@
 use crate::DecodeError;
 
-use super::{Orientation, tiff};
+use super::{OpticalExif, Orientation, tiff};
 
 /// Parses a bounded TIFF payload and returns the primary EXIF orientation.
 ///
@@ -17,6 +17,28 @@ use super::{Orientation, tiff};
 /// when the bounded directory graph or an extent calculation exceeds its limit.
 pub fn parse(tiff: &[u8]) -> Result<Orientation, DecodeError> {
     Ok(parse_presentation(tiff)?.orientation)
+}
+
+/// Parses a bounded TIFF payload and returns optical and camera EXIF metadata.
+///
+/// Extracts `Make` (`0x010F`) and `Model` (`0x0110`) from IFD0, and
+/// `FocalLength` (`0x920A`), `FocalLengthIn35mmFilm` (`0xA405`),
+/// `FocalPlaneXResolution` (`0xA20E`), `FocalPlaneYResolution` (`0xA20F`), and
+/// `FocalPlaneResolutionUnit` (`0xA210`) from ExifIFD (`0x8769`). All fields
+/// are independently optional; absent tags yield `None`. ASCII strings are
+/// capped at 256 encoded bytes (including any trailing NUL terminator).
+///
+/// # Errors
+///
+/// Returns [`crate::DecodeErrorKind::Malformed`] for invalid TIFF structure,
+/// wrong tag types/counts, zero rational denominators, non-ASCII string bytes,
+/// duplicate optical tags, or invalid field values;
+/// [`crate::DecodeErrorKind::Unsupported`] for recognized display metadata
+/// outside this contract; and [`crate::DecodeErrorKind::TooLarge`] when the
+/// bounded directory graph, an extent calculation, or an ASCII string exceeds
+/// its limit.
+pub fn parse_optical(tiff: &[u8]) -> Result<OpticalExif, DecodeError> {
+    tiff::parse_optical(tiff)
 }
 
 pub(crate) fn parse_presentation(tiff: &[u8]) -> Result<tiff::ParsedTiff, DecodeError> {
