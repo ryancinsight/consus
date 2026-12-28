@@ -104,7 +104,9 @@ impl Store for FsStore {
     fn get(&self, key: &str) -> Result<Vec<u8>> {
         let path = self.key_to_path(key);
         let mut file = fs::File::open(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+            // A part of the path can be a file, such as a chunk.
+            use std::io::ErrorKind::{NotADirectory, NotFound};
+            if matches!(e.kind(), NotFound | NotADirectory) {
                 consus_core::Error::NotFound {
                     path: key.to_string(),
                 }
@@ -161,6 +163,27 @@ impl Store for FsStore {
         }
 
         Ok(results)
+    }
+
+    fn list_dir(&self, directory: &str) -> Result<Vec<String>> {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+
+        let entries = match fs::read_dir(self.key_to_path(directory)) {
+            Ok(entries) => entries,
+            Err(error) if matches!(error.kind(), NotFound | NotADirectory) => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            // Every key is UTF-8, so another name is not one of the store.
+            if let Ok(name) = entry?.file_name().into_string() {
+                names.push(name);
+            }
+        }
+        names.sort_unstable();
+        Ok(names)
     }
 
     fn contains(&self, key: &str) -> Result<bool> {

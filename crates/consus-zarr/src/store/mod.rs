@@ -102,6 +102,29 @@ pub trait Store: Send + Sync {
     /// If no keys match, returns an empty vector (not an error).
     fn list(&self, prefix: &str) -> consus_core::Result<Vec<alloc::string::String>>;
 
+    /// List the names directly below `directory`: those of keys, and of the directories
+    /// that keys are in. The root is the empty string.
+    ///
+    /// The names are sorted. If there are none, the vector is empty (not an error).
+    ///
+    /// The default lists every key below the directory, which is slow for one with many
+    /// chunks. A store that can list a directory overrides it.
+    fn list_dir(&self, directory: &str) -> consus_core::Result<Vec<alloc::string::String>> {
+        let mut prefix = alloc::string::String::from(directory);
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        let mut names: Vec<_> = self
+            .list(&prefix)?
+            .iter()
+            .filter_map(|key| key.strip_prefix(&prefix)?.split('/').next())
+            .map(alloc::string::String::from)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
+    }
+
     /// Check whether a key exists in the store.
     fn contains(&self, key: &str) -> consus_core::Result<bool>;
 
@@ -221,6 +244,11 @@ impl<S: Store> Store for PrefixedStore<S> {
         Ok(stripped)
     }
 
+    fn list_dir(&self, directory: &str) -> consus_core::Result<Vec<alloc::string::String>> {
+        let directory = self.full_key(directory);
+        self.store.list_dir(directory.trim_end_matches('/'))
+    }
+
     fn contains(&self, key: &str) -> consus_core::Result<bool> {
         self.store.contains(&self.full_key(key))
     }
@@ -253,6 +281,10 @@ impl<R: Store, W: Store> Store for SplitStore<R, W> {
 
     fn list(&self, prefix: &str) -> consus_core::Result<Vec<alloc::string::String>> {
         self.read.list(prefix)
+    }
+
+    fn list_dir(&self, directory: &str) -> consus_core::Result<Vec<alloc::string::String>> {
+        self.read.list_dir(directory)
     }
 
     fn contains(&self, key: &str) -> consus_core::Result<bool> {

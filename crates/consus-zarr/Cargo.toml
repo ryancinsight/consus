@@ -25,7 +25,7 @@ consus-compression = { workspace = true }
 eunomia = { version = "0.13.0", default-features = false }
 # JSON parsing/serialization for Zarr metadata.
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 consus-core = { workspace = true, features = ["test-util"] }

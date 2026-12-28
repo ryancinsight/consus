@@ -124,9 +124,10 @@ enum Document {
     },
     Group {
         zarr_format: u32,
-        #[serde(default)]
+        // Zarr has no codecs of a group, and `zarr-python` refuses a document with them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         codecs: Vec<CodecSpec>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         attributes: Option<serde_json::Map<String, serde_json::Value>>,
     },
 }
@@ -725,7 +726,7 @@ fn config_json(text: &str) -> serde_json::Value {
 ///
 /// ## Contract
 ///
-/// - array_key is the store-relative prefix (no trailing slash).
+/// - array_key is the store-relative prefix (no trailing slash), and empty for the root.
 /// - The written JSON is a Zarr v3 zarr.json for an array node, and describes the chunks
 ///   that write_array stores for `meta`. Metadata of a v2 array is translated: `"<f8"` is
 ///   `"float64"`, and its byte order is in a `bytes` codec. So is what earlier versions of
@@ -747,13 +748,24 @@ pub fn write_zarr_json<S: crate::store::Store>(
         .map_err(|message| SerializeError::Json(serde::ser::Error::custom(message)))
         .and_then(|meta| ZarrJson::from_array_metadata(&meta).to_json())
         .map_err(WriteZarrJsonError::Serialize)?;
-    let meta_key = alloc::format!("{array_key}/zarr.json");
+    let meta_key = document_key(array_key);
     store
         .set(&meta_key, json.as_bytes())
         .map_err(|e| WriteZarrJsonError::Store(e.to_string()))
 }
 
-/// Persist GroupMetadata as zarr.json at {group_key}/zarr.json in store.
+/// The key of the document of a node. That of the root is empty or `.`, as for chunks.
+#[cfg(feature = "std")]
+fn document_key(node_key: &str) -> String {
+    if matches!(node_key, "" | ".") {
+        String::from("zarr.json")
+    } else {
+        alloc::format!("{node_key}/zarr.json")
+    }
+}
+
+/// Persist GroupMetadata as zarr.json at {group_key}/zarr.json in store. The key of the
+/// root group is empty.
 #[cfg(feature = "std")]
 pub fn write_group_json<S: crate::store::Store>(
     store: &mut S,
@@ -762,7 +774,7 @@ pub fn write_group_json<S: crate::store::Store>(
 ) -> Result<(), WriteZarrJsonError> {
     let doc = ZarrJson::from_group_metadata(meta);
     let json = doc.to_json().map_err(WriteZarrJsonError::Serialize)?;
-    let meta_key = alloc::format!("{group_key}/zarr.json");
+    let meta_key = document_key(group_key);
     store
         .set(&meta_key, json.as_bytes())
         .map_err(|e| WriteZarrJsonError::Store(e.to_string()))

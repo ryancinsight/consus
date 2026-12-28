@@ -29,6 +29,7 @@
 //! │   │                    #   SplitStore, re-exports
 //! │   ├── memory.rs        # InMemoryStore (BTreeMap-backed)
 //! │   ├── filesystem.rs    # FsStore (local directory tree)
+//! ├── hierarchy/           # Hierarchy: groups, arrays and attributes by path
 //! ├── shard/               # Zarr v3 sharding codec support
 //! │   └── mod.rs           # ShardConfig, ShardIndexReader,
 //! │                        #   read_chunk_from_shard, compute_linear_index
@@ -158,6 +159,12 @@ pub mod store;
 pub use store::FsStore;
 #[cfg(feature = "alloc")]
 pub use store::{InMemoryStore, PrefixedStore, ReadWriteStore, SplitStore};
+
+/// The groups, arrays and attributes in a store, by path.
+#[cfg(feature = "std")]
+mod hierarchy;
+#[cfg(feature = "std")]
+pub use hierarchy::Hierarchy;
 
 /// Zarr v3 sharding codec support.
 #[cfg(feature = "alloc")]

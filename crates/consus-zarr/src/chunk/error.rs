@@ -72,6 +72,9 @@ impl ChunkError {
             consus_core::Error::InvalidFormat { message } => {
                 Self::InvalidCodecConfiguration(message)
             }
+            unknown @ consus_core::Error::UnsupportedFeature { .. } => {
+                Self::InvalidCodecConfiguration(unknown.to_string())
+            }
             _ => Self::CompressFailed,
         }
     }
@@ -86,6 +89,10 @@ impl ChunkError {
                 requested, limit, ..
             } if requested > limit => Self::UnexpectedLength,
             consus_core::Error::ResourceLimit { .. } => Self::AllocationFailed,
+            // A codec that this crate does not have, and no damaged chunk.
+            unknown @ consus_core::Error::UnsupportedFeature { .. } => {
+                Self::InvalidCodecConfiguration(unknown.to_string())
+            }
             _ => Self::DecompressFailed,
         }
     }
