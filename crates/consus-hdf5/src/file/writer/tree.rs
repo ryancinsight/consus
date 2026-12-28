@@ -43,6 +43,27 @@ enum Node {
     Dataset(u64),
 }
 
+/// Most bytes of a name, so that a link message has room for it.
+const LONGEST_NAME: usize = 65_000;
+/// Most groups on the way to an object. The groups are written depth first.
+const DEEPEST: usize = 1024;
+
+/// Check that a file can have an object at `path`.
+fn check_path(path: &str) -> Result<()> {
+    let problem = if path.contains('\0') {
+        "a null byte, which ends a name in HDF5"
+    } else if components(path).any(|name| name.len() > LONGEST_NAME) {
+        "a name of more than 65,000 bytes"
+    } else if components(path).count() > DEEPEST {
+        "more than 1024 names"
+    } else {
+        return Ok(());
+    };
+    Err(Error::UnsupportedFeature {
+        feature: format!("HDF5 path with {problem}"),
+    })
+}
+
 fn components(path: &str) -> impl Iterator<Item = &str> {
     path.split('/').filter(|name| !matches!(*name, "" | "."))
 }
@@ -111,7 +132,10 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
     /// # Errors
     ///
     /// [`Error::InvalidFormat`] if a dataset is at `path` or on the way.
+    /// [`Error::UnsupportedFeature`] for a path with a null byte, a name of more than
+    /// 65,000 bytes, or more than 1024 names.
     pub fn create_group(&mut self, path: &str) -> Result<()> {
+        check_path(path)?;
         self.check_groups(components(path))?;
         if self.node_type(path).is_none() {
             self.group_for(components(path));
@@ -129,8 +153,8 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
     /// # Errors
     ///
     /// - [`Error::InvalidFormat`] if an object is at `path`, or a dataset on the way.
-    /// - [`Error::UnsupportedFeature`] for a dataset without data that is not
-    ///   contiguous or chunked.
+    /// - [`Error::UnsupportedFeature`] for a path that [`Self::create_group`] refuses, and
+    ///   for a dataset without data that is not contiguous or chunked.
     /// - The errors of
     ///   [`Hdf5FileBuilder::add_dataset`](super::Hdf5FileBuilder::add_dataset).
     ///
@@ -180,6 +204,7 @@ impl<W: WriteAt> Hdf5TreeWriter<W> {
         data: Option<&[u8]>,
         props: &DatasetCreationProps,
     ) -> Result<u64> {
+        check_path(path)?;
         let mut groups: Vec<&str> = components(path).collect();
         // The root exists, so neither caller has it.
         let name = groups

@@ -49,6 +49,8 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
             source: AddressedSource::new(source, superblock.offset),
             superblock,
             ctx,
+            #[cfg(feature = "std")]
+            chunks: std::sync::Mutex::default(),
         })
     }
     /// Access the parsed superblock.

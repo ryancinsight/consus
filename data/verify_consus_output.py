@@ -317,7 +317,9 @@ def _verify_tree(f: h5py.File) -> None:
     """Objects that a tree writer took by path, in two commits."""
     names = []
     f.visit(names.append)
-    assert names == ["a", "a/b", "a/b/late", "a/empty", "chunks", "filled", "sparse", "values"], names
+    assert names == ["a", "a/b", "a/b/late", "a/empty", "chunks", "filled", "sparse", "values", "\u00b5"], names
+    assert f.id.links.get_info("\u00b5".encode()).cset == h5py.h5t.CSET_UTF8
+    assert f.id.links.get_info(b"values").cset == h5py.h5t.CSET_ASCII
     assert f["values"][...].tolist() == [[1.5, 2.5], [3.5, 4.5]]
     assert f["a/b/late"][...].tolist() == [7, 8, 9]
     # Datasets without storage.

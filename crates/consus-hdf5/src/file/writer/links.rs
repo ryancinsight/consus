@@ -7,9 +7,7 @@ use crate::address::ParseContext;
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
 #[cfg(feature = "alloc")]
-use byteorder::{ByteOrder, LittleEndian};
-#[cfg(feature = "alloc")]
-use consus_core::Result;
+use consus_core::{Error, Result};
 
 // ---------------------------------------------------------------------------
 // Link message encoding
@@ -23,61 +21,50 @@ use consus_core::Result;
 /// |--------|------|-------|
 /// | 0 | 1 | Version (1) |
 /// | 1 | 1 | Flags |
-/// | var | 1..8 | Link name length |
+/// | 2 | 0 or 1 | Character set, 1 for a name that is not ASCII |
+/// | var | 1..4 | Link name length |
 /// | var | N | Link name |
 /// | var | S | Object header address (hard link) |
 #[cfg(feature = "alloc")]
 pub fn encode_hard_link(name: &str, target_address: u64, ctx: &ParseContext) -> Result<Vec<u8>> {
-    let name_bytes = name.as_bytes();
-    let name_len = name_bytes.len();
+    let mut message = link_start(None, name)?;
+    let value = message.len();
+    message.resize(value + ctx.offset_bytes(), 0);
+    write_offset(&mut message[value..], ctx.offset_bytes(), target_address);
+    Ok(message)
+}
 
-    // Determine name length field width (flags bits 0-1)
-    let (len_width, len_flags) = if name_len < 256 {
-        (1usize, 0u8)
-    } else if name_len < 65536 {
-        (2, 1)
-    } else {
-        (4, 2)
+/// The part of a link message before its value. `link_type` is that of a link that is
+/// not hard.
+#[cfg(feature = "alloc")]
+fn link_start(link_type: Option<u8>, name: &str) -> Result<Vec<u8>> {
+    /// Bits of the flags. The lowest two are the width of the name length.
+    const HAS_TYPE: u8 = 1 << 3;
+    const HAS_CHARACTER_SET: u8 = 1 << 4;
+    const UTF8: u8 = 1;
+
+    let length = u32::try_from(name.len())
+        .map_err(|_| Error::Overflow)?
+        .to_le_bytes();
+    let (width, mut flags) = match name.len() {
+        0..=0xFF => (1, 0),
+        0x100..=0xFFFF => (2, 1),
+        _ => (4, 2),
     };
-
-    // Flags: bits 0-1 = name length size, bit 3 = link type present (0 for hard = default)
-    let flags = len_flags;
-
-    let s = ctx.offset_bytes();
-    let total = 1 + 1 + len_width + name_len + s; // version + flags + name_len + name + address
-    let mut buf = vec![0u8; total];
-    let mut pos = 0;
-
-    buf[pos] = 1; // version
-    pos += 1;
-    buf[pos] = flags;
-    pos += 1;
-
-    // Name length
-    match len_width {
-        1 => {
-            buf[pos] = name_len as u8;
-            pos += 1;
-        }
-        2 => {
-            LittleEndian::write_u16(&mut buf[pos..], name_len as u16);
-            pos += 2;
-        }
-        4 => {
-            LittleEndian::write_u32(&mut buf[pos..], name_len as u32);
-            pos += 4;
-        }
-        _ => {}
+    let mut fields = Vec::new();
+    if let Some(link_type) = link_type {
+        flags |= HAS_TYPE;
+        fields.push(link_type);
     }
-
-    // Name
-    buf[pos..pos + name_len].copy_from_slice(name_bytes);
-    pos += name_len;
-
-    // Hard link value: object header address
-    write_offset(&mut buf[pos..], s, target_address);
-
-    Ok(buf)
+    if !name.is_ascii() {
+        flags |= HAS_CHARACTER_SET;
+        fields.push(UTF8);
+    }
+    let mut message = vec![1, flags];
+    message.extend(fields);
+    message.extend(&length[..width]);
+    message.extend(name.as_bytes());
+    Ok(message)
 }
 
 /// Encode a soft link message.
@@ -85,60 +72,11 @@ pub fn encode_hard_link(name: &str, target_address: u64, ctx: &ParseContext) -> 
 /// Soft link value: 2-byte length + target path string.
 #[cfg(feature = "alloc")]
 pub fn encode_soft_link(name: &str, target_path: &str, _ctx: &ParseContext) -> Result<Vec<u8>> {
-    let name_bytes = name.as_bytes();
-    let target_bytes = target_path.as_bytes();
-    let name_len = name_bytes.len();
+    const SOFT: u8 = 1;
 
-    let (len_width, len_flags) = if name_len < 256 {
-        (1usize, 0u8)
-    } else if name_len < 65536 {
-        (2, 1)
-    } else {
-        (4, 2)
-    };
-
-    // Flags: name length encoding + link type present (bit 3)
-    let flags = len_flags | 0x08; // bit 3 set: link type field present
-    let link_type: u8 = 1; // soft link
-
-    let total = 1 + 1 + 1 + len_width + name_len + 2 + target_bytes.len();
-    let mut buf = vec![0u8; total];
-    let mut pos = 0;
-
-    buf[pos] = 1; // version
-    pos += 1;
-    buf[pos] = flags;
-    pos += 1;
-
-    // Link type
-    buf[pos] = link_type;
-    pos += 1;
-
-    // Name length
-    match len_width {
-        1 => {
-            buf[pos] = name_len as u8;
-            pos += 1;
-        }
-        2 => {
-            LittleEndian::write_u16(&mut buf[pos..], name_len as u16);
-            pos += 2;
-        }
-        4 => {
-            LittleEndian::write_u32(&mut buf[pos..], name_len as u32);
-            pos += 4;
-        }
-        _ => {}
-    }
-
-    // Name
-    buf[pos..pos + name_len].copy_from_slice(name_bytes);
-    pos += name_len;
-
-    // Soft link value: 2-byte length + path
-    LittleEndian::write_u16(&mut buf[pos..], target_bytes.len() as u16);
-    pos += 2;
-    buf[pos..pos + target_bytes.len()].copy_from_slice(target_bytes);
-
-    Ok(buf)
+    let length = u16::try_from(target_path.len()).map_err(|_| Error::Overflow)?;
+    let mut message = link_start(Some(SOFT), name)?;
+    message.extend(length.to_le_bytes());
+    message.extend(target_path.as_bytes());
+    Ok(message)
 }

@@ -127,6 +127,17 @@ fn what_is_refused_changes_nothing() {
     invalid(tree.create_group("a/one/below").map(|()| 0));
     invalid(tree.create_group("a/one").map(|()| 0));
 
+    // What a file could not have, or h5py would show as another name.
+    let deep = "a/".repeat(1025);
+    for path in ["a\0b", "new/a\0/b", &"n".repeat(65_001), &deep] {
+        let dataset = add(&mut tree, path, &[1]).map(drop);
+        for refused in [dataset, tree.create_group(path)] {
+            assert!(matches!(refused, Err(Error::UnsupportedFeature { .. })));
+        }
+    }
+    tree.create_group(&"n".repeat(65_000)).expect("long");
+    tree.create_group(&deep[2..]).expect("deep");
+
     let shape = Shape::fixed(&[2]);
     let short = tree.add_dataset("new/short", &U8, &shape, Some(&[1]), &props());
     assert!(matches!(short, Err(Error::ShapeError { .. })));
@@ -139,6 +150,7 @@ fn what_is_refused_changes_nothing() {
     // The groups on the way are not made for a dataset that is not.
     assert_eq!(tree.node_type("new"), None);
 
+    tree.commit().expect("commit");
     for path in ["a", "none", "/"] {
         let other = tree.replace_dataset(path, &U8, &shape, None, &props());
         assert!(matches!(other, Err(Error::NotFound { .. })), "{path}");

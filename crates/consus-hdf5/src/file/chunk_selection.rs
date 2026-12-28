@@ -1,6 +1,9 @@
 //! The part of a selection that lies in one chunk.
 
-use super::chunk_grid::{Axes, ChunkGrid, MAX_RANK};
+use super::{
+    chunk_grid::{Axes, ChunkGrid, MAX_RANK},
+    chunk_index::ChunkRecord,
+};
 use alloc::vec::Vec;
 use consus_core::{Error, HyperslabDim, PointSelection, Result, Selection};
 use core::ops::Range;
@@ -46,19 +49,48 @@ impl<'a> ChunkSelection<'a> {
         })
     }
 
-    /// Whether a chunk has selected elements.
-    pub(super) fn touches(&self, grid: &ChunkGrid, cell: usize) -> bool {
+    /// Those of `chunks`, which are in the order of their cells, that have selected
+    /// elements.
+    pub(super) fn records(&self, grid: &ChunkGrid, chunks: &[ChunkRecord]) -> Vec<ChunkRecord> {
+        let mut records = Vec::new();
+        let mut add = |cell: usize| {
+            let start = chunks.partition_point(|chunk| chunk.cell < cell);
+            let of_cell = chunks[start..]
+                .iter()
+                .take_while(|chunk| chunk.cell == cell);
+            records.extend(of_cell);
+        };
         match self {
             Self::Slab(dims) => {
-                let coordinate = grid.coordinate(cell);
-                (0..dims.len()).all(|axis| {
-                    let first = coordinate[axis] * grid.shape()[axis];
-                    let end = first.saturating_add(grid.shape()[axis]);
-                    dims[axis].elements_before(first) < dims[axis].elements_before(end)
-                })
+                let axes: Vec<Vec<usize>> = dims
+                    .iter()
+                    .zip(grid.shape())
+                    .zip(grid.counts())
+                    .map(|((dim, &extent), &count)| touched(dim, extent, count))
+                    .collect();
+                let cells = axes
+                    .iter()
+                    .fold(1, |cells: usize, axis| cells.saturating_mul(axis.len()));
+                // A search for each cell takes longer than a look at all chunks if the
+                // selection has most of them.
+                if cells >= chunks.len() / 8 {
+                    records.extend(chunks.iter().filter(|chunk| {
+                        let coordinate = grid.coordinate(chunk.cell);
+                        axes.iter()
+                            .zip(coordinate)
+                            .all(|(axis, at)| axis.binary_search(&at).is_ok())
+                    }));
+                } else {
+                    each_cell(&axes, grid.counts(), 0, &mut add);
+                }
             }
-            Self::Points(_, cells) => !points_in(cells, cell).is_empty(),
+            Self::Points(_, cells) => {
+                for same in cells.chunk_by(|a, b| a.0 == b.0) {
+                    add(same[0].0);
+                }
+            }
         }
+        records
     }
 
     /// Copy the selected elements of a decoded chunk into the output, which has all
@@ -88,6 +120,32 @@ impl<'a> ChunkSelection<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// The chunks along one axis that have selected indices.
+fn touched(dim: &HyperslabDim, extent: usize, count: usize) -> Vec<usize> {
+    let mut touched = Vec::new();
+    let mut position = 0;
+    while let Some(index) = dim.index_at(position) {
+        let chunk = index / extent;
+        if chunk >= count {
+            break;
+        }
+        touched.push(chunk);
+        position = dim.elements_before((chunk + 1).saturating_mul(extent));
+    }
+    touched
+}
+
+/// Call `add` with the cell of each combination of `axes`, below the cell `before` of
+/// the axes that come first.
+fn each_cell(axes: &[Vec<usize>], counts: &[usize], before: usize, add: &mut impl FnMut(usize)) {
+    let ([axis, axes @ ..], [count, counts @ ..]) = (axes, counts) else {
+        return add(before);
+    };
+    for &chunk in axis {
+        each_cell(axes, counts, before * count + chunk, add);
     }
 }
 

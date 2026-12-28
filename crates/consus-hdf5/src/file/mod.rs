@@ -40,6 +40,9 @@ pub struct Hdf5File<R: ReadAt> {
     superblock: Superblock,
     /// Parsing context derived from the superblock.
     ctx: ParseContext,
+    /// The chunks of the dataset that a selection was read from last.
+    #[cfg(feature = "std")]
+    chunks: std::sync::Mutex<Option<(u64, std::sync::Arc<chunk_index::ChunkList>)>>,
 }
 
 /// Calculate a dataset payload size without trusting a file-supplied shape.

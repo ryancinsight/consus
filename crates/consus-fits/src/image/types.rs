@@ -367,6 +367,9 @@ impl FitsImageDescriptor {
         selection: &Selection,
         buf: &mut [u8],
     ) -> Result<usize> {
+        if *selection == Selection::None {
+            return Ok(0);
+        }
         let shape = self.row_major_shape()?;
         self.stored(&shape, span)
             .read(reader, &reversed(selection), buf)
@@ -380,6 +383,9 @@ impl FitsImageDescriptor {
         selection: &Selection,
         data: &[u8],
     ) -> Result<()> {
+        if *selection == Selection::None {
+            return Ok(());
+        }
         let shape = self.row_major_shape()?;
         self.stored(&shape, span)
             .write(writer, &reversed(selection), data)
