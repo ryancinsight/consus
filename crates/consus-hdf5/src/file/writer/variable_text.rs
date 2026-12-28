@@ -111,12 +111,12 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::writer::Hdf5FileBuilder;
+    use crate::file::writer::{FileCreationProps, Hdf5FileBuilder};
     use consus_io::MemCursor;
 
     #[test]
     fn one_string_and_heap_boundary() -> Result<()> {
-        let mut builder = Hdf5FileBuilder::new(Default::default());
+        let mut builder = Hdf5FileBuilder::new(FileCreationProps::default());
         let mut group = builder.begin_group("strings");
         for invalid in ["", "a\0b", "π"] {
             assert!(group.add_variable_ascii("bad", invalid).is_err());
