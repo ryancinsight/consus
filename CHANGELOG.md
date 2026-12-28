@@ -17,11 +17,12 @@
 
 ### Fixed
 
-- [major] `NpzReader::by_name` and `NpzWriter::add_array` take the name of an array as NumPy
-  has it, and add `.npy` for the archive member in every case. A name that ended in `.npy`
+- [major] `NpzReader::by_name` and `NpzWriter::add_array` take the name of an array as
+  `numpy.savez` does, and add `.npy` for the archive member in every case. A name that ended in `.npy`
   was the member itself, so `by_name("x.npy")` read the array `x`. **Take the suffix off
   such a name: `by_name("x")`.** An archive that an earlier version wrote with the name
-  `x.npy` has the array `x`.
+  `x.npy` has the array `x`. `np.load` also
+  finds an array by the name of its member, which `by_name` does not.
 
 ## [consus-mat 0.6.1]
 
@@ -38,6 +39,14 @@
 - `Hdf5File::read_variable_text` and `SubGroupBuilder::add_variable_ascii` read
   and write the one-element variable-length string datasets used for ITK
   transform names ([#453](https://github.com/ryancinsight/consus/pull/453)).
+
+## [consus-io 0.5.3]
+
+### Added
+
+- [minor] `consus_io::staged::StagedWrite`, with the feature `staged`, writes a file beside
+  its path, and creates or replaces the path when it is complete
+  ([#452](https://github.com/ryancinsight/consus/pull/452)).
 
 ## [consus 0.7.1]
 

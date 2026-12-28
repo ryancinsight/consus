@@ -14,8 +14,8 @@ consus-npy = "0.6"
 
 Typed little-endian `f32`, `f64`, `i32`, and `i64` arrays, with validated
 shape and header parsing. `.npz` archives expose their named arrays
-individually. As in NumPy, the array `x` is the archive member `x.npy`, and an
-array named `x.npy` is `x.npy.npy`.
+individually. As `numpy.savez` stores them, the array `x` is the archive member
+`x.npy`, and an array named `x.npy` is `x.npy.npy`.
 
 Scalar headers accept either quote delimiter and arbitrary dictionary-key
 order. The reader requires complete dictionary and tuple boundaries, rejects
