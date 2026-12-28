@@ -4,7 +4,7 @@
 use super::{
     ChunkCodecs, ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, checked_chunk_bytes,
     chunk_key_for_array, chunk_order, read_array_sharded, read_chunk_with_budget,
-    selected_elements, strides, try_expand_fill_value, write_array_sharded,
+    selected_elements, strides, try_expand_fill_value, write_steps_sharded,
 };
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
@@ -177,7 +177,9 @@ pub fn write_array_selection<S: Store>(
 /// array have at most `budget.max_alloc_bytes` bytes each.
 ///
 /// A chunk of which the selection has every element in the array is written as
-/// [`write_array`] does. Any other is read, changed, and written again.
+/// [`write_array`] does. Any other is read, changed, and written again. In a sharded
+/// array this holds for the inner chunks, which have the limit of the budget, and the
+/// shard is written again with the ones that the selection does not touch.
 ///
 /// # Errors
 ///
@@ -200,6 +202,9 @@ pub fn write_array_selection_with_budget<S: Store>(
     let elements = usize::try_from(selected_elements(&steps)).unwrap_or(usize::MAX);
     if data.len() != checked_chunk_bytes(elements, element_size, budget)? {
         return Err(ChunkError::UnexpectedLength);
+    }
+    if let Some(shard_cfg) = crate::shard::extract_sharding_config(&meta.codecs) {
+        return write_steps_sharded(store, array_key, &steps, meta, &shard_cfg, data, budget);
     }
     let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     if elements > 0 {
@@ -234,18 +239,18 @@ pub fn write_array<S: Store>(
     meta: &ArrayMetadata,
     data: &[u8],
 ) -> Result<(), ChunkError> {
-    if let Some(shard_cfg) = crate::shard::extract_sharding_config(&meta.codecs) {
-        return write_array_sharded(store, array_key, meta, data, &shard_cfg);
-    }
     let steps = Selection::full(meta.shape.len()).normalized_steps(&meta.shape)?;
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
     if data.len() as u64 != selected_elements(&steps).saturating_mul(element_size as u64) {
         return Err(ChunkError::UnexpectedLength);
     }
-    let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     // The array replaces every chunk, so none is read under the budget, and the
     // writer's own chunk is no untrusted declaration.
     let budget = ParseBudget::DEFAULT;
+    if let Some(shard_cfg) = crate::shard::extract_sharding_config(&meta.codecs) {
+        return write_steps_sharded(store, array_key, &steps, meta, &shard_cfg, data, &budget);
+    }
+    let layout = ChunkLayout::new(&meta.chunks, chunk_order(meta), element_size)?;
     write_steps(store, array_key, &steps, meta, layout, data, &budget)
 }
 

@@ -29,4 +29,4 @@ pub(crate) use region::{
     ChunkLayout, ChunkWalk, PaddedChunk, RegionCopy, Span, check_extents, chunk_order,
     selected_elements, strides,
 };
-pub(crate) use sharded::{read_array_sharded, write_array_sharded};
+pub(crate) use sharded::{read_array_sharded, write_steps_sharded};

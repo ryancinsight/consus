@@ -8,7 +8,7 @@ use super::{
 #[cfg(feature = "alloc")]
 use crate::chunk::error::ChunkError;
 #[cfg(feature = "alloc")]
-use crate::chunk::selection::Selection;
+use crate::chunk::selection::{Selection, SelectionStep};
 #[cfg(feature = "alloc")]
 use crate::metadata::{ArrayMetadata, Codec};
 #[cfg(feature = "alloc")]
@@ -136,26 +136,30 @@ pub(crate) fn read_array_sharded<S: Store>(
     Ok(output.bytes)
 }
 
+/// Writes `data` to the elements that `steps` select, where its size is that of the
+/// selection.
+///
+/// A shard of which the selection has every element in the array is replaced. Any other
+/// is read, and the inner chunks that the selection does not touch are copied as they are
+/// stored.
 #[cfg(feature = "alloc")]
-pub(crate) fn write_array_sharded<S: Store>(
+pub(crate) fn write_steps_sharded<S: Store>(
     store: &mut S,
     array_key: &str,
+    steps: &[SelectionStep],
     meta: &ArrayMetadata,
-    data: &[u8],
     shard_cfg: &ShardingConfig,
+    data: &[u8],
+    budget: &ParseBudget,
 ) -> Result<(), ChunkError> {
-    let steps = Selection::full(meta.shape.len()).normalized_steps(&meta.shape)?;
     let element_size = crate::metadata::dtype_to_element_size(&meta.dtype).unwrap_or(8);
-    if data.len() as u64 != selected_elements(&steps).saturating_mul(element_size as u64) {
-        return Err(ChunkError::UnexpectedLength);
-    }
     let mut layout = ChunkLayout::new(&shard_cfg.inner_chunk_shape, 'C', element_size)?;
-    let mut shards = ChunkWalk::new(&steps, &meta.shape, &meta.chunks)?;
+    let mut shards = ChunkWalk::new(steps, &meta.shape, &meta.chunks)?;
     let grid = InnerGrid::new(&meta.chunks, shard_cfg, &meta.codecs)?;
-    if selected_elements(&steps) == 0 {
+    if selected_elements(steps) == 0 {
         return Ok(());
     }
-    let data_strides = strides(meta.shape.iter().copied(), 'C');
+    let data_strides = strides(steps.iter().map(|step| step.count as usize), 'C');
     let codecs = ChunkCodecs::new(&shard_cfg.inner_codecs, &meta.dtype);
     let mut padded = PaddedChunk::new(meta, &layout);
     let mut region = RegionCopy::new(element_size);
@@ -164,22 +168,52 @@ pub(crate) fn write_array_sharded<S: Store>(
     while let Some(spans) = shards.next() {
         coords.clear();
         coords.extend(spans.iter().map(|span| span.chunk as u64));
+        let key = chunk_key_for_array(array_key, &coords, &meta.chunk_key_encoding);
 
-        // An inner chunk that has no element in the array is not in the walk, and
-        // not in the shard.
-        let mut inner_chunks = BTreeMap::new();
+        let stored = if spans.iter().all(Span::has_all) {
+            None
+        } else {
+            match store.get(&key) {
+                Ok(shard) => Some(shard),
+                Err(consus_core::Error::NotFound { .. }) => None,
+                Err(error) => return Err(ChunkError::StoreError(error.to_string())),
+            }
+        };
+        let mut inner_chunks: BTreeMap<usize, Cow<'_, [u8]>> = BTreeMap::new();
+        if let Some(stored) = &stored {
+            let shard = grid.index.open(stored);
+            for chunk in shard.map_err(|_| ChunkError::DecompressFailed)?.chunks() {
+                let (number, chunk) = chunk.map_err(|_| ChunkError::DecompressFailed)?;
+                inner_chunks.insert(number, Cow::Borrowed(chunk));
+            }
+        }
+
+        // An inner chunk that has no element in the array is not in the walk, and is
+        // not added to the shard.
         let mut inner = shards.inside(&shard_cfg.inner_chunk_shape)?;
         while let Some(spans) = inner.next() {
-            let chunk = padded.for_region(spans)?;
+            let number = grid.number(spans);
+            let mut changed = match inner_chunks.get(&number) {
+                Some(stored) if !spans.iter().all(Span::has_all) => {
+                    let bytes = checked_chunk_bytes(layout.elements(), element_size, budget)?;
+                    let chunk = codecs.decode(Cow::Borrowed(stored.as_ref()), bytes)?;
+                    (!chunk.is_empty()).then(|| chunk.into_owned())
+                }
+                _ => None,
+            };
+            let chunk = match &mut changed {
+                Some(chunk) => chunk.as_mut_slice(),
+                None => padded.for_region(spans)?,
+            };
             let chunk_strides = layout.strides_in(chunk.len(), spans)?;
             region.scatter(spans, (data, &data_strides), (chunk, chunk_strides))?;
-            inner_chunks.insert(grid.number(spans), codecs.encode(chunk)?.into_owned());
+            let encoded = codecs.encode(chunk)?.into_owned();
+            inner_chunks.insert(number, Cow::Owned(encoded));
         }
         let shard = grid
             .index
             .write(&inner_chunks)
             .ok_or(ChunkError::AllocationFailed)?;
-        let key = chunk_key_for_array(array_key, &coords, &meta.chunk_key_encoding);
         store
             .set(&key, &shard)
             .map_err(|error| ChunkError::StoreError(error.to_string()))?;
