@@ -58,7 +58,7 @@ use super::codec::config_text;
 #[cfg(feature = "alloc")]
 use super::{
     ArrayMetadata, AttributeValue, ChunkKeyEncoding, Codec, DtypeKind, FillValue, GroupMetadata,
-    ZarrVersion, dtype_kind, fill_json::FillDocument,
+    ZarrVersion, dtype_kind, dtype_to_element_size, fill_json::FillDocument,
 };
 
 // ---------------------------------------------------------------------------
@@ -292,21 +292,94 @@ pub enum CompressorConfig {
 /// Named compressor with optional configuration.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "CompressorNamedDocument", into = "CompressorNamedDocument")]
 pub struct CompressorNamed {
     /// Codec identifier (e.g., `"zlib"`, `"gzip"`, `"blosc"`, `"lz4"`, `"zstd"`).
     pub id: String,
 
     /// Optional codec configuration object (level, blocksize, etc.).
+    ///
+    /// The members that the entry has beside `id`, such as `cname` and `shuffle` of
+    /// numcodecs, are read into it, unless it has one of that name. They are written
+    /// beside `id`, where numcodecs has all settings and takes no `configuration`.
     #[serde(default)]
     pub configuration: Option<CodecConfiguration>,
 
     /// Inline level used by zarr-python v2 metadata. When the
     /// `configuration` object also declares `level`, the two must agree or
-    /// a write is rejected. `null` is the form `ArrayMetadataV2::to_json`
-    /// writes for no level, so it reads as absent here; in a `configuration`
+    /// a write is rejected. `null`, which earlier versions of `ArrayMetadataV2::to_json`
+    /// wrote for no level, reads as absent here; in a `configuration`
     /// object or on a filter entry it is the text "".
     #[serde(default)]
     pub level: Option<i32>,
+}
+
+/// The JSON members of a [`CompressorNamed`].
+#[cfg(feature = "alloc")]
+#[derive(Serialize, Deserialize)]
+struct CompressorNamedDocument {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    configuration: Option<CodecConfiguration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<i32>,
+    #[serde(flatten)]
+    members: BTreeMap<String, serde_json::Value>,
+}
+
+#[cfg(feature = "alloc")]
+impl From<CompressorNamedDocument> for CompressorNamed {
+    fn from(document: CompressorNamedDocument) -> Self {
+        let mut configuration = document.configuration;
+        if !document.members.is_empty() {
+            let known = &mut configuration.get_or_insert_default().members;
+            for (name, value) in document.members {
+                known.entry(name).or_insert(value);
+            }
+        }
+        Self {
+            id: document.id,
+            configuration,
+            level: document.level,
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<CompressorNamed> for CompressorNamedDocument {
+    fn from(compressor: CompressorNamed) -> Self {
+        let CompressorNamed {
+            id,
+            mut configuration,
+            level,
+        } = compressor;
+        let mut members = BTreeMap::new();
+        // Beside `id`, a member cannot have the name of another one, and a level is an
+        // `i32`. The pairs of `elements` have no other form.
+        let has_place = |(name, value): (&String, &serde_json::Value)| match name.as_str() {
+            "id" | "configuration" => false,
+            "level" => {
+                level.is_none()
+                    && value
+                        .as_i64()
+                        .is_some_and(|value| i32::try_from(value).is_ok())
+            }
+            _ => true,
+        };
+        if let Some(settings) = &mut configuration
+            && settings.elements.is_empty()
+            && settings.members.iter().all(has_place)
+        {
+            members = core::mem::take(&mut settings.members);
+            configuration = None;
+        }
+        Self {
+            id,
+            configuration,
+            level,
+            members,
+        }
+    }
 }
 
 /// An HDF5 filter referenced by its numeric filter ID.
@@ -317,7 +390,7 @@ pub struct FilterIdConfig {
     pub id: u16,
 
     /// Optional filter parameters.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration: Option<CodecConfiguration>,
 
     /// Every other member of the entry (`level`, ...), keyed by name.
@@ -368,7 +441,7 @@ pub struct FilterConfig {
     pub id: FilterId,
 
     /// Optional filter parameters.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration: Option<CodecConfiguration>,
 
     /// Every other member of the entry (`level`, `elementsize`, ...), the
@@ -407,7 +480,16 @@ impl ArrayMetadataV2 {
             .compressor
             .as_ref()
             .and_then(CompressorConfig::to_codec);
-        let codecs = filters.chain(compressor).collect();
+        let mut codecs: Vec<Codec> = filters.chain(compressor).collect();
+        // Zarr v3 states the size of an element, and numcodecs takes that of the data.
+        for codec in codecs.iter_mut().filter(|codec| codec.name == "blosc") {
+            if let Some(size) = dtype_to_element_size(&self.dtype)
+                && codec.config_value("typesize").is_none()
+            {
+                let typesize = (String::from("typesize"), size.to_string());
+                codec.configuration.push(typesize);
+            }
+        }
 
         ArrayMetadata {
             version: ZarrVersion::V2,
@@ -905,13 +987,42 @@ mod tests {
     }
 
     #[test]
-    fn compressor_serialization_is_unchanged_without_inline_members() {
-        for json in [
-            r#"{"id":"zlib","configuration":null,"level":null}"#,
-            r#"{"id":32015,"configuration":null}"#,
+    fn compressors_are_written_in_the_form_of_numcodecs() {
+        for (json, written) in [
+            (r#"{"id":"zlib","level":1}"#, r#"{"id":"zlib","level":1}"#),
+            (
+                r#"{"id":"zlib","configuration":null,"level":null}"#,
+                r#"{"id":"zlib"}"#,
+            ),
+            (
+                r#"{"id":"zlib","configuration":{"level":1}}"#,
+                r#"{"id":"zlib","level":1}"#,
+            ),
+            (
+                r#"{"id":"blosc","cname":"lz4","shuffle":1}"#,
+                r#"{"id":"blosc","cname":"lz4","shuffle":1}"#,
+            ),
+            // Two levels, which no writer accepts, and pairs stay as they are.
+            (
+                r#"{"id":"zlib","configuration":{"level":1},"level":2}"#,
+                r#"{"id":"zlib","configuration":{"elements":[],"level":1},"level":2}"#,
+            ),
+            (
+                r#"{"id":"zlib","configuration":{"elements":[["level","1"]]}}"#,
+                r#"{"id":"zlib","configuration":{"elements":[["level","1"]]}}"#,
+            ),
+            (
+                r#"{"id":"zlib","configuration":{"level":"1"}}"#,
+                r#"{"id":"zlib","configuration":{"elements":[],"level":"1"}}"#,
+            ),
+            (
+                r#"{"id":"zlib","configuration":{"id":"x"}}"#,
+                r#"{"id":"zlib","configuration":{"elements":[],"id":"x"}}"#,
+            ),
+            (r#"{"id":32015,"configuration":null}"#, r#"{"id":32015}"#),
         ] {
             let entry: CompressorConfig = serde_json::from_str(json).expect("parses");
-            assert_eq!(serde_json::to_string(&entry).expect("serializes"), json);
+            assert_eq!(serde_json::to_string(&entry).expect("serializes"), written);
         }
     }
 

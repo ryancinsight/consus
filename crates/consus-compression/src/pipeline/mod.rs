@@ -10,6 +10,7 @@
 //! pipeline/
 //! ├── traits     # Filter, FilterDirection
 //! ├── shuffle    # Byte shuffle/unshuffle
+//! ├── bitshuffle # Bit shuffle/unshuffle of Blosc blocks
 //! ├── nbit       # N-bit packing/unpacking
 //! └── executor   # Pipeline execution engine
 //! ```
@@ -19,6 +20,8 @@
 //! All pipeline types require the `alloc` feature because filter operations
 //! produce variable-length output via [`alloc::vec::Vec`].
 
+#[cfg(feature = "blosc")]
+pub(crate) mod bitshuffle;
 pub mod executor;
 pub mod nbit;
 pub mod shuffle;

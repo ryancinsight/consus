@@ -89,7 +89,10 @@ pub mod fits {
     }
 }
 
-#[cfg(all(feature = "std", any(feature = "hdf5", feature = "fits", feature = "zarr")))]
+#[cfg(all(
+    feature = "std",
+    any(feature = "hdf5", feature = "fits", feature = "zarr")
+))]
 pub mod backends;
 #[cfg(feature = "alloc")]
 pub mod builders;
