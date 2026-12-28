@@ -792,18 +792,32 @@ mod zarr {
     fn a_write_that_fails_leaves_no_dataset() {
         let folder = Folder::new();
         let file = File::create(folder.path("a.zarr")).expect("create");
-        // A file is where the directory of the second chunk has to be.
-        std::fs::create_dir_all(folder.path("a.zarr/a/c")).unwrap();
-        std::fs::write(folder.path("a.zarr/a/c/1"), "").unwrap();
-        let new = || file.create_dataset("a").shape(&[2, 2]).chunks(&[1, 2]);
-        assert!(new().write(&[1_u8; 4]).is_err());
-        assert!(!file.exists("a").unwrap());
-        assert!(!std::fs::exists(folder.path("a.zarr/a")).unwrap());
-        assert_eq!(values(&new().write(&[1_u8; 4]).expect("again")), [1.0; 4]);
+        // A file is where the directory of the second chunk has to be. What the directory of
+        // the dataset had before stays, also if a link leads to it.
+        let before = |name: &str| {
+            std::fs::create_dir_all(folder.path(&format!("{name}/c"))).unwrap();
+            std::fs::write(folder.path(&format!("{name}/c/1")), "mine").unwrap();
+        };
+        before("a.zarr/a");
+        before("outside");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.path("outside"), folder.path("a.zarr/link")).unwrap();
+        for (name, directory) in [("a", "a.zarr/a"), ("link", "outside")] {
+            if !std::fs::exists(folder.path(&format!("a.zarr/{name}"))).unwrap() {
+                continue;
+            }
+            let new = || file.create_dataset(name).shape(&[2, 2]).chunks(&[1, 2]);
+            assert!(new().write(&[1_u8; 4]).is_err());
+            assert!(!file.exists(name).unwrap());
+            let mine = folder.path(&format!("{directory}/c/1"));
+            assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+            std::fs::remove_file(&mine).unwrap();
+            assert_eq!(values(&new().write(&[1_u8; 4]).expect("again")), [1.0; 4]);
+        }
         // A chunk of more than 1 GiB.
         let huge = file.create_dataset("b").shape(&[4]).chunks(&[1 << 31]);
         assert!(huge.write(&[1_u8; 4]).is_err());
-        assert!(!file.exists("b").unwrap());
+        assert!(!std::fs::exists(folder.path("a.zarr/b")).unwrap());
         let level = Compression::Zstd { level: 23 };
         let new = file.create_dataset("b").shape(&[4]).compression(level);
         assert!(is_unsupported(&new.write(&[1_u8; 4])));

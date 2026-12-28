@@ -153,13 +153,17 @@ fn other_than_chunks(array: &Path) -> Result<Option<PathBuf>> {
         for entry in fs::read_dir(&directory)? {
             let entry = entry?;
             let name = entry.file_name();
+            let file_type = entry.file_type()?;
             let known = name.to_str().is_some_and(|name| {
-                is_chunk(name) || is_temporary(name) || (directory == array && is_document(name))
+                is_chunk(name)
+                    || name == ".DS_Store"
+                    || is_temporary(name)
+                    || (directory == array && is_document(name))
             });
-            if !known {
+            if !known && !file_type.is_symlink() {
                 return Ok(Some(entry.path()));
             }
-            if entry.file_type()?.is_dir() {
+            if file_type.is_dir() {
                 directories.push(entry.path());
             }
         }
@@ -263,6 +267,8 @@ impl UnifiedBackend for OpenZarr {
 
     fn create_dataset_with_data(&self, spec: &DatasetCreateSpec, data: &[u8]) -> Result<()> {
         let mut zarr = self.0.change()?;
+        let directory = directory_of(&zarr, &spec.path);
+        let is_new = fs::symlink_metadata(&directory).is_err();
         zarr.create_array(&spec.path, &metadata(spec)?)?;
         let (width, order) = byte_order(&spec.datatype);
         let written = if width > 1 && order != NATIVE {
@@ -273,9 +279,13 @@ impl UnifiedBackend for OpenZarr {
             zarr.write(&spec.path, &Selection::All, data)
         };
         written.inspect_err(|_| {
-            // The caller gets the error of the write. Without the document there is no
-            // dataset, whether or not its chunks can be removed.
-            let _ = remove_new_array(zarr.store().root(), &spec.path);
+            // Without its document there is no dataset. The chunks go only with a directory
+            // that this call made, since another one can have files that are not of it. The
+            // caller gets the error of the write, also if one of these fails.
+            let _ = fs::remove_file(directory.join("zarr.json"));
+            if is_new {
+                let _ = fs::remove_dir_all(&directory);
+            }
         })
     }
 
@@ -322,19 +332,12 @@ impl UnifiedBackend for OpenZarr {
     }
 }
 
-/// Remove the array at `path`, which this process created with [`metadata`].
-fn remove_new_array(root: &Path, path: &str) -> std::io::Result<()> {
+/// The directory of the node at `path`.
+fn directory_of(zarr: &Hierarchy<FsStore>, path: &str) -> PathBuf {
     let names = path.split('/').filter(|name| !name.is_empty());
-    let array = names.fold(root.to_path_buf(), |array, name| array.join(name));
-    fs::remove_file(array.join("zarr.json"))?;
-    let chunks = array.join("c");
-    match fs::symlink_metadata(&chunks) {
-        Ok(found) if found.is_dir() => fs::remove_dir_all(&chunks)?,
-        Ok(_) => fs::remove_file(&chunks)?,
-        Err(_) => {}
-    }
-    // This fails if the directory had other files before, which stay.
-    fs::remove_dir(&array)
+    names.fold(zarr.store().root().to_path_buf(), |parent, name| {
+        parent.join(name)
+    })
 }
 
 /// The attributes of the root.
