@@ -111,6 +111,11 @@
   document of the root. On an `FsStore` they wrote to `/zarr.json`, outside of the store.
   The document of a group has no `codecs`, which `zarr-python` refuses.
   `FsStore::get` of a key below a chunk is `NotFound`, and not another I/O error.
+- [patch] `consus_zarr::store::FsStore::set` replaces a file when the new one is complete. A
+  full disk, or a program that ended, left a part of a chunk or of the metadata.
+- [patch] `consus-zarr`: a codec, or a setting of one, that the crate does not have is
+  `ChunkError::UnsupportedCodec` and `Error::UnsupportedFeature`, with its name. It was a
+  chunk that could not be decoded.
 
 ## [consus 0.7.0]
 

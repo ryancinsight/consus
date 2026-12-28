@@ -38,9 +38,15 @@ fn names(children: &[(&str, NodeType)]) -> Vec<(String, NodeType)> {
         .collect()
 }
 
+/// The children of a group of which each one can be read.
+fn children<S: Store>(zarr: &Hierarchy<S>, path: &str) -> Vec<(String, NodeType)> {
+    let children = zarr.children(path).unwrap().into_iter();
+    children.map(|(name, kind)| (name, kind.unwrap())).collect()
+}
+
 fn nodes_can_be_created_and_listed(store: impl Store) {
     let mut zarr = Hierarchy::create(store, ZarrVersion::V3).expect("create");
-    assert_eq!(zarr.children("/").unwrap(), []);
+    assert_eq!(children(&zarr, "/"), []);
     zarr.create_group("/a/b").expect("group");
     zarr.create_group("a").expect("it exists");
     zarr.create_group("/").expect("so does the root");
@@ -50,15 +56,12 @@ fn nodes_can_be_created_and_listed(store: impl Store) {
         .expect("array in a new group");
 
     let (group, dataset) = (NodeType::Group, NodeType::Dataset);
+    assert_eq!(children(&zarr, ""), names(&[("a", group), ("x", group)]));
     assert_eq!(
-        zarr.children("").unwrap(),
-        names(&[("a", group), ("x", group)])
-    );
-    assert_eq!(
-        zarr.children("/a/").unwrap(),
+        children(&zarr, "/a/"),
         names(&[("b", group), ("data", dataset)])
     );
-    assert_eq!(zarr.children("/a/b").unwrap(), []);
+    assert_eq!(children(&zarr, "/a/b"), []);
 
     // The chunks of an array are no nodes, and it has no children.
     zarr.write("a/data", &Selection::All, &[1, 2, 3])
@@ -137,10 +140,7 @@ fn a_v2_hierarchy_can_be_read_and_changed() {
     ]))
     .expect("open");
     assert_eq!(zarr.version(), ZarrVersion::V2);
-    assert_eq!(
-        zarr.children("g").unwrap(),
-        names(&[("a", NodeType::Dataset)])
-    );
+    assert_eq!(children(&zarr, "g"), names(&[("a", NodeType::Dataset)]));
     let array = zarr.array("g/a").unwrap();
     assert_eq!(
         array.datatype(),
@@ -174,6 +174,174 @@ fn a_v2_hierarchy_can_be_read_and_changed() {
     ));
 }
 
+#[test]
+fn a_damaged_child_does_not_hide_the_others() {
+    let mut store = v2_store(&[(".zgroup", "{}"), ("a/.zgroup", "{}")]);
+    store.set("b/.zarray", b"\xFF").unwrap();
+    let children = Hierarchy::open(store).unwrap().children("/").unwrap();
+    assert!(matches!(&children[0], (name, Ok(NodeType::Group)) if name == "a"));
+    assert!(matches!(&children[1], (name, Err(_)) if name == "b"));
+}
+
+#[test]
+fn an_array_without_a_chunk_for_each_element_is_not_created() {
+    let mut zarr = Hierarchy::create(InMemoryStore::new(), ZarrVersion::V3).unwrap();
+    for (shape, chunks) in [
+        (&[5][..], &[2, 2][..]),
+        (&[5], &[0]),
+        (&[5], &[]),
+        (&[], &[1]),
+    ] {
+        let created = zarr.create_array("a", &meta(shape, chunks, "int8"));
+        assert!(
+            matches!(created, Err(Error::InvalidFormat { .. })),
+            "{chunks:?}"
+        );
+    }
+    let created = zarr.create_array("a", &sharded(&[8], &[4], 3, "int8"));
+    assert!(matches!(created, Err(Error::InvalidFormat { .. })));
+    let mut named = meta(&[5], &[2], "int8");
+    named.dimension_names = Some(vec![]);
+    assert!(zarr.create_array("a", &named).is_err());
+    // The path is not taken.
+    zarr.create_array("a", &meta(&[5], &[2], "int8")).unwrap();
+}
+
+/// A store that is full.
+struct Full;
+
+impl Store for Full {
+    fn get(&self, key: &str) -> Result<Vec<u8>> {
+        if key == "zarr.json" {
+            return Ok(br#"{"node_type": "group", "zarr_format": 3}"#.to_vec());
+        }
+        Err(Error::NotFound { path: key.into() })
+    }
+    fn set(&mut self, _: &str, _: &[u8]) -> Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
+    }
+    fn delete(&mut self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn list(&self, _: &str) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+    fn contains(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_store_that_cannot_write_is_an_error_of_the_store() {
+    let mut zarr = Hierarchy::open(Full).unwrap();
+    let array = zarr.create_array("a", &meta(&[1], &[1], "int8"));
+    assert!(matches!(array, Err(Error::Io(_))), "{array:?}");
+    assert!(matches!(zarr.create_group("g"), Err(Error::Io(_))));
+}
+
+/// An array with shards of `chunks` and square inner chunks of `inner`, without a codec.
+fn sharded(shape: &[usize], chunks: &[usize], inner: usize, dtype: &str) -> ArrayMetadata {
+    let inner = vec![inner; chunks.len()];
+    let codec = |text: &str| {
+        let document = format!(
+            r#"{{"zarr_format": 3, "node_type": "array", "shape": {shape:?}, "data_type": "{dtype}",
+            "chunk_grid": {{"name": "regular", "configuration": {{"chunk_shape": {chunks:?}}}}},
+            "chunk_key_encoding": {{"name": "default"}}, "fill_value": 0, "codecs": [{text}]}}"#
+        );
+        ZarrJson::parse(&document)
+            .unwrap()
+            .to_array_canonical()
+            .unwrap()
+    };
+    codec(&format!(
+        r#"{{"name": "sharding_indexed", "configuration": {{"chunk_shape": {inner:?},
+        "codecs": [{{"name": "bytes"}}], "index_codecs": [{{"name": "bytes",
+        "configuration": {{"endian": "little"}}}}, {{"name": "crc32c"}}]}}}}"#
+    ))
+}
+
+fn points(coords: &[usize], rank: usize) -> Selection {
+    Selection::Points(PointSelection {
+        rank,
+        coords: coords.into(),
+    })
+}
+
+/// Points and blocks in a shard change the inner chunks that have them. The others are
+/// not added, and one that is damaged is not read.
+#[test]
+fn points_and_blocks_leave_the_other_inner_chunks() {
+    const INDEX: usize = 16 * 16 + 4;
+    let blocks = Selection::Hyperslab(Hyperslab::new(&[HyperslabDim {
+        start: 3,
+        stride: 32,
+        count: 2,
+        block: 2,
+    }]));
+    for (selection, inner_chunks) in [
+        (points(&[5], 1), 1),
+        (points(&[5, 40, 6], 1), 2),
+        (blocks, 4),
+    ] {
+        let mut zarr = Hierarchy::create(InMemoryStore::new(), ZarrVersion::V3).unwrap();
+        zarr.create_array("a", &sharded(&[64], &[64], 4, "uint8"))
+            .unwrap();
+        let count = selection.num_elements(&Shape::fixed(&[64]));
+        let data: Vec<u8> = (1..=count as u8).collect();
+        zarr.write("a", &selection, &data).unwrap();
+        assert_eq!(
+            zarr.store.get("a/c/0").unwrap().len(),
+            4 * inner_chunks + INDEX
+        );
+        assert_eq!(zarr.read("a", &selection).unwrap(), data);
+    }
+}
+
+/// A shard is taken from the store once, whatever number of its inner chunks a selection
+/// has.
+#[test]
+fn a_shard_is_read_once() {
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    struct Counted(InMemoryStore, AtomicUsize);
+    impl Store for Counted {
+        fn get(&self, key: &str) -> Result<Vec<u8>> {
+            self.1.fetch_add(usize::from(key.contains("/c/")), Relaxed);
+            self.0.get(key)
+        }
+        fn set(&mut self, key: &str, value: &[u8]) -> Result<()> {
+            self.0.set(key, value)
+        }
+        fn delete(&mut self, key: &str) -> Result<()> {
+            self.0.delete(key)
+        }
+        fn list(&self, prefix: &str) -> Result<Vec<String>> {
+            self.0.list(prefix)
+        }
+        fn contains(&self, key: &str) -> Result<bool> {
+            self.0.contains(key)
+        }
+    }
+
+    let store = Counted(InMemoryStore::new(), AtomicUsize::new(0));
+    let mut zarr = Hierarchy::create(store, ZarrVersion::V3).unwrap();
+    zarr.create_array("a", &sharded(&[8, 16], &[8, 8], 2, "uint8"))
+        .unwrap();
+    let data: Vec<u8> = (0..128).collect();
+    zarr.write("a", &Selection::All, &data).unwrap();
+    let every: Vec<usize> = (0..8)
+        .flat_map(|i| (0..16).flat_map(move |j| [i, 15 - j]))
+        .collect();
+    zarr.store.1.store(0, Relaxed);
+    let read = zarr.read("a", &points(&every, 2)).unwrap();
+    let expected: Vec<u8> = every.chunks(2).map(|at| data[at[0] * 16 + at[1]]).collect();
+    assert_eq!(read, expected);
+    assert_eq!(zarr.store.1.load(Relaxed), 2);
+    zarr.write("a", &points(&every, 2), &expected).unwrap();
+    assert_eq!(zarr.store.1.load(Relaxed), 4);
+    assert_eq!(zarr.read("a", &Selection::All).unwrap(), data);
+}
+
 /// `zarr-python` refuses members that the specification does not have.
 #[test]
 fn the_document_of_a_new_group_has_what_zarr_defines() {
@@ -188,7 +356,7 @@ fn an_unknown_codec_is_named_in_the_error() {
     let text = V2_ARRAY_TEXT.replace(r#""compressor": null"#, r#""compressor": {"id": "lzma"}"#);
     let store = v2_store(&[(".zarray", text.as_str()), ("0.0", "chunk")]);
     let read = Hierarchy::open(store).unwrap().read("/", &Selection::All);
-    assert!(read.unwrap_err().to_string().contains("lzma"));
+    assert!(matches!(read, Err(Error::UnsupportedFeature { feature }) if feature.contains("lzma")));
 }
 
 #[test]
@@ -325,12 +493,12 @@ fn a_chunk_of_any_stated_size_is_not_allocated() {
 /// Of one dimension: its extent, its chunk, and a selection of it.
 fn dimension() -> impl Strategy<Value = (usize, usize, HyperslabDim)> {
     (
-        1usize..=9,
-        1usize..=4,
-        0usize..9,
+        1usize..=14,
+        1usize..=7,
+        0usize..14,
         1usize..=3,
         0usize..3,
-        0usize..=3,
+        0usize..=5,
     )
         .prop_map(|(extent, chunk, start, block, gap, count)| {
             let start = start % extent;

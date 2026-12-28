@@ -17,9 +17,10 @@ use consus_core::{Attribute, AttributeValue, Error, NodeType, Result, Selection}
 use serde_json::value::RawValue;
 
 use crate::metadata::{
-    ArrayMetadata, ArrayMetadataV2, GroupMetadata, ZarrJson, ZarrVersion, write_group_json,
-    write_zarr_json,
+    ArrayMetadata, ArrayMetadataV2, GroupMetadata, WriteZarrJsonError, ZarrJson, ZarrVersion,
+    write_group_json, write_zarr_json,
 };
+use crate::shard::extract_sharding_config;
 use crate::store::Store;
 
 /// The members of a JSON object. A value that does not change is written as it was read.
@@ -38,6 +39,9 @@ const V3_CONSOLIDATED: &str = "consolidated_metadata";
 /// The root is `/`, and can be an array. Each call reads the metadata that it needs, so
 /// changes of other programs are seen.
 ///
+/// A name can be a symbolic link in a directory, and lead to a group above it. A program
+/// that visits all nodes needs a limit for the depth.
+///
 /// Consolidated metadata is not read. It is a copy of the metadata below a group, which a
 /// change here would make wrong, so a change removes it from the groups on the path.
 ///
@@ -48,7 +52,8 @@ const V3_CONSOLIDATED: &str = "consolidated_metadata";
 /// let mut zarr = Hierarchy::create(InMemoryStore::new(), ZarrVersion::V3)?;
 /// zarr.create_group("run")?;
 /// zarr.set_attribute("run", "duration", &1.5.into())?;
-/// assert_eq!(zarr.children("/")?, [("run".to_string(), NodeType::Group)]);
+/// assert_eq!(zarr.children("/")?[0].0, "run");
+/// assert_eq!(zarr.node_type("run")?, Some(NodeType::Group));
 /// assert_eq!(zarr.attributes("run")?[0].1.as_ref().unwrap().value, 1.5.into());
 /// # Ok::<(), consus_core::Error>(())
 /// ```
@@ -120,6 +125,11 @@ impl<S: Store> Hierarchy<S> {
         &self.store
     }
 
+    /// The store, after the last change.
+    pub fn into_store(self) -> S {
+        self.store
+    }
+
     /// The type of the node at `path`, which is a group or a dataset, or `None` if there
     /// is none.
     ///
@@ -136,11 +146,14 @@ impl<S: Store> Hierarchy<S> {
 
     /// The names and types of the nodes in the group at `path`, sorted by name.
     ///
+    /// The type is an error where [`Self::node_type`] is one, such as for a damaged
+    /// document, so that the other nodes can be found.
+    ///
     /// # Errors
     ///
     /// [`Error::NotFound`], [`Error::InvalidFormat`] if an array is there, and the errors
-    /// of [`Self::node_type`].
-    pub fn children(&self, path: &str) -> Result<Vec<(String, NodeType)>> {
+    /// of the store for the list of names.
+    pub fn children(&self, path: &str) -> Result<Vec<(String, Result<NodeType>)>> {
         let (key, node) = self.existing(path)?;
         if node.kind != NodeType::Group {
             return Err(Error::InvalidFormat {
@@ -149,10 +162,13 @@ impl<S: Store> Hierarchy<S> {
         }
         let mut children = Vec::new();
         for name in self.store.list_dir(&key)? {
-            if is_name(&name)
-                && let Some(node) = self.node(&join(&key, &name))?
-            {
-                children.push((name, node.kind));
+            if !is_name(&name) {
+                continue;
+            }
+            match self.node(&join(&key, &name)) {
+                Ok(Some(node)) => children.push((name, Ok(node.kind))),
+                Ok(None) => {}
+                Err(error) => children.push((name, Err(error))),
             }
         }
         Ok(children)
@@ -263,7 +279,8 @@ impl<S: Store> Hierarchy<S> {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidFormat`] if a node is at `path`, or an array on the way.
+    /// - [`Error::InvalidFormat`] if a node is at `path`, or an array on the way, and for
+    ///   a chunk shape, or names of dimensions, that do not fit the shape of the array.
     /// - [`Error::UnsupportedFeature`] for a name that [`Self::create_group`] refuses,
     ///   for metadata that v3 cannot have, and in a hierarchy of version 2.
     pub fn create_array(&mut self, path: &str, meta: &ArrayMetadata) -> Result<()> {
@@ -276,13 +293,17 @@ impl<S: Store> Hierarchy<S> {
         let Some(group) = parent(&key) else {
             return Err(exists("/"));
         };
+        check_grid(meta)?;
         if self.node(&key)?.is_some() {
             return Err(exists(path));
         }
         self.create_group(group)?;
         self.remove_consolidated(&key)?;
-        write_zarr_json(&mut self.store, &key, meta).map_err(|error| Error::UnsupportedFeature {
-            feature: error.to_string(),
+        write_zarr_json(&mut self.store, &key, meta).map_err(|error| match error {
+            WriteZarrJsonError::Serialize(error) => Error::UnsupportedFeature {
+                feature: error.to_string(),
+            },
+            WriteZarrJsonError::Store(message) => Error::Io(std::io::Error::other(message)),
         })
     }
 
@@ -290,7 +311,8 @@ impl<S: Store> Hierarchy<S> {
     ///
     /// An attribute is an error if [`AttributeValue`] cannot have its value, such as
     /// `null`, an object, and an array of different or nested values. Numbers and
-    /// booleans in an array are widened.
+    /// booleans in an array are widened to one type. An integer that neither `i64` nor
+    /// `u64` has is the nearest `f64`, and so are all numbers of an array that needs it.
     ///
     /// # Errors
     ///
@@ -396,9 +418,8 @@ impl<S: Store> Hierarchy<S> {
                 .set(&join(key, V2_GROUP), b"{\n  \"zarr_format\": 2\n}");
         }
         let group = GroupMetadata::default();
-        write_group_json(&mut self.store, key, &group).map_err(|error| Error::InvalidFormat {
-            message: error.to_string(),
-        })
+        write_group_json(&mut self.store, key, &group)
+            .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))
     }
 
     /// Remove the consolidated metadata of the node at `key` and of the groups above it.
@@ -430,6 +451,29 @@ impl<S: Store> Hierarchy<S> {
         })?;
         self.store.set(key, json.as_bytes())
     }
+}
+
+/// Check that an array has a chunk for each element, and a shard whole inner chunks.
+fn check_grid(meta: &ArrayMetadata) -> Result<()> {
+    let rank = meta.shape.len();
+    let fits = |chunks: &[usize]| chunks.len() == rank && !chunks.contains(&0);
+    let shards = extract_sharding_config(&meta.codecs);
+    let whole = shards.is_none_or(|shards| {
+        let inner = &shards.inner_chunk_shape;
+        let mut dims = meta.chunks.iter().zip(inner);
+        fits(inner) && dims.all(|(shard, inner)| shard.is_multiple_of(*inner))
+    });
+    let names = meta.dimension_names.as_ref();
+    if fits(&meta.chunks) && whole && names.is_none_or(|names| names.len() == rank) {
+        return Ok(());
+    }
+    Err(Error::InvalidFormat {
+        message: format!(
+            "chunks of {:?}, or their inner chunks, or the names of the dimensions, do not fit \
+             an array of {:?}",
+            meta.chunks, meta.shape
+        ),
+    })
 }
 
 fn members(json: &str, key: &str) -> Result<Members> {
