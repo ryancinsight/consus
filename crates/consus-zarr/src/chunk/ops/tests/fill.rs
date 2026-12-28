@@ -71,6 +71,8 @@ fn an_unwritten_element_is_that_of_zarr_python() {
         ("<u8", "18446744073709551615", "ffffffffffffffff"),
         ("<f8", "\"0x3ff0000000000000\"", "000000000000f03f"),
         (">i2", "null", "0000"),
+        (">M8[ns]", "null", "8000000000000000"),
+        ("|b1", "-0.0", "00"),
     ] {
         let document = format!(
             r#"{{"zarr_format": 2, "shape": [3], "chunks": [2], "dtype": "{dtype}",
@@ -140,4 +142,20 @@ fn a_number_is_converted_to_the_type_of_the_element() {
     }
     // Zero is known in every dtype.
     assert_eq!(element(&FillValue::Int(0), "<f16"), Ok(vec![0; 16]));
+}
+
+/// A document can state such a dtype, whose elements have no bytes to swap.
+#[test]
+fn a_dtype_without_bytes_does_not_panic() {
+    for dtype in [">c0", ">c1", ">f0", "|i0", ">i0", "<u0", "|S0", "<U0"] {
+        for value in [
+            FillValue::Float("0.0".into()),
+            FillValue::Int(5),
+            FillValue::String("[0,0]".into()),
+        ] {
+            let size = dtype_to_element_size(dtype).unwrap();
+            let element = element(&value, dtype);
+            assert!(element.map_or(true, |bytes| bytes.len() == size), "{dtype}");
+        }
+    }
 }

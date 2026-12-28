@@ -1328,3 +1328,53 @@ fn a_v2_array_is_read_by_the_document() {
         );
     }
 }
+
+/// Text that looks like the pair of a complex number is text for every other data type.
+#[test]
+fn only_a_complex_array_has_a_pair_as_its_fill_value() {
+    let v3 = |data_type: &str, fill_value: Value| {
+        json!({
+            "node_type": "array",
+            "zarr_format": 3,
+            "shape": [1],
+            "data_type": data_type,
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "codecs": [{"name": "vlen-utf8", "configuration": {}}],
+            "fill_value": fill_value,
+        })
+    };
+    let v2 = |dtype: &str, fill_value: Value| {
+        json!({
+            "zarr_format": 2, "shape": [1], "chunks": [1], "dtype": dtype,
+            "fill_value": fill_value, "order": "C", "compressor": null, "filters": null,
+        })
+    };
+    let through_v3 = |document: Value| {
+        let parsed = ZarrJson::parse(&document.to_string()).ok()?;
+        let again: Value = serde_json::from_str(&parsed.to_json().unwrap()).unwrap();
+        let meta = parsed.to_array_canonical().unwrap();
+        let mut store = InMemoryStore::new();
+        write_zarr_json(&mut store, "a", &meta).unwrap();
+        let written: Value = serde_json::from_slice(&store.get("a/zarr.json").unwrap()).unwrap();
+        assert_eq!(written["fill_value"], again["fill_value"]);
+        Some(again["fill_value"].clone())
+    };
+    let through_v2 = |document: Value| {
+        let parsed = ArrayMetadataV2::parse(&document.to_string()).ok()?;
+        let again: Value = serde_json::from_str(&parsed.to_json().unwrap()).unwrap();
+        Some(again["fill_value"].clone())
+    };
+    for text in ["[1,2]", "[1, 2]", "[\"NaN\",\"0x1\"]"] {
+        assert_eq!(through_v3(v3("string", json!(text))), Some(json!(text)));
+        assert_eq!(through_v2(v2("<U5", json!(text))), Some(json!(text)));
+    }
+    let pair = json!([1.0, "NaN"]);
+    assert_eq!(through_v3(v3("string", pair.clone())), None);
+    assert_eq!(through_v2(v2("<U5", pair.clone())), None);
+    assert_eq!(
+        through_v3(v3("complex64", pair.clone())),
+        Some(pair.clone())
+    );
+    assert_eq!(through_v2(v2(">c16", pair.clone())), Some(pair));
+}

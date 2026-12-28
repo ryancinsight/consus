@@ -22,7 +22,8 @@ pub(crate) fn fill_element_bytes(
     dtype: &str,
     element_size: usize,
 ) -> Result<Vec<u8>, ChunkError> {
-    if is_zero(fill_value) {
+    // A dtype can state that its elements have no bytes.
+    if element_size == 0 || is_zero(fill_value) {
         return Ok(vec![0; element_size]);
     }
     if let FillValue::Bytes(bytes) = fill_value {
@@ -43,7 +44,7 @@ pub(crate) fn fill_element_bytes(
         _ => cfg!(target_endian = "big"),
     };
     if big {
-        for part in element.chunks_exact_mut(dtype_to_order_width(dtype)) {
+        for part in element.chunks_exact_mut(dtype_to_order_width(dtype).max(1)) {
             part.reverse();
         }
     }
@@ -63,7 +64,10 @@ fn is_zero(fill_value: &FillValue) -> bool {
 /// The element of `size` bytes with each part in little-endian order.
 fn little_endian(value: &FillValue, kind: DtypeKind, size: usize) -> Option<Vec<u8>> {
     match kind {
-        DtypeKind::Boolean => (size == 1 && whole(value)? == 1).then(|| vec![1]),
+        DtypeKind::Boolean => u8::try_from(whole(value)?)
+            .ok()
+            .filter(|&bit| size == 1 && bit <= 1)
+            .map(|bit| vec![bit]),
         DtypeKind::Signed => integer(whole(value)?, size, true),
         DtypeKind::Unsigned => integer(whole(value)?, size, false),
         DtypeKind::Time => match value {
@@ -83,7 +87,11 @@ fn little_endian(value: &FillValue, kind: DtypeKind, size: usize) -> Option<Vec<
             };
             let mut element = float(&real, size / 2)?;
             element.extend(float(&imaginary, size / 2)?);
-            Some(element)
+            // An odd size has no two parts, so only zero is known.
+            (size.is_multiple_of(2) || element.iter().all(|&byte| byte == 0)).then(|| {
+                element.resize(size, 0);
+                element
+            })
         }
         DtypeKind::Bytes => match value {
             FillValue::String(text) => padded(base64(text)?, size),
