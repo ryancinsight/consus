@@ -341,6 +341,8 @@ impl File {
     /// [default registry](crate::default_backend_registry). The extension of the name
     /// selects the format.
     ///
+    /// A Zarr hierarchy is a directory, which is replaced only if it has nothing else.
+    ///
     /// The file is complete after [`Self::flush`], and after the last handle of it, its
     /// groups and its datasets is dropped. Only `flush` returns an error.
     ///

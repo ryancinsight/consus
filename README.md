@@ -121,7 +121,8 @@ is read only. An existing FITS file can be changed, with
 With the feature `zarr`, it also opens a directory that is a Zarr hierarchy, v2 or v3, and
 creates one of v3 for the extension `zarr`. Each change is on the disk at once, and an
 existing hierarchy can be changed in the same way as a FITS file. `File::create` replaces
-an existing hierarchy, and no directory with other files.
+an existing hierarchy. If the directory has any other file, at any depth, that is an error
+and nothing is removed.
 
 The attributes of a FITS dataset are the keywords of its header, which are read only.
 

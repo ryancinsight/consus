@@ -58,8 +58,8 @@ use crate::store::Store;
 /// [`set`](Store::set) writes a new file and gives it the name of the key when it is
 /// complete. If that fails, or the program ends before, the key has the value that it had.
 /// Another hard link of the old file keeps the old value, and a symbolic link that leads
-/// nowhere is replaced. Other symbolic links are followed, also out of the root, and one to a directory above it
-/// makes a tree without end.
+/// nowhere is replaced. Other symbolic links are followed, also out of the root, and one to
+/// a directory above it makes a tree without end.
 #[cfg(feature = "std")]
 #[derive(Debug)]
 pub struct FsStore {

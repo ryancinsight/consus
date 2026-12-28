@@ -21,7 +21,7 @@ use consus_zarr::{
 };
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
@@ -37,8 +37,9 @@ use std::{
 /// The elements are read in the byte order of this processor in v3, and of the dtype in v2;
 /// a big-endian datatype of a new dataset is the order of the stored bytes.
 ///
-/// [`FileOptions::truncate`] removes all that a directory has, if it is Zarr. Another
-/// directory that is not empty is an error.
+/// [`FileOptions::truncate`] removes the hierarchy that a directory has. If the directory
+/// has anything else, at any depth, or metadata that cannot be read, that is an error and
+/// nothing is removed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ZarrBackend;
 
@@ -73,12 +74,18 @@ impl BackendFactory for ZarrBackend {
     fn create(&self, path: &str, options: &FileOptions) -> Result<Arc<dyn UnifiedBackend>> {
         let store = FsStore::create(path)?;
         if fs::read_dir(path)?.next().is_some() {
-            if !options.is_truncate() || !self.can_open(path) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!("{path} has files"),
-                )
-                .into());
+            let exists =
+                |message: String| std::io::Error::new(std::io::ErrorKind::AlreadyExists, message);
+            if !options.is_truncate() {
+                return Err(exists(format!("{path} has files")).into());
+            }
+            if let Some(other) = other_than_zarr(path)? {
+                let message = format!(
+                    "{path} is not replaced, since {} is not part of a Zarr hierarchy that can \
+                     be read",
+                    other.display()
+                );
+                return Err(exists(message).into());
             }
             clear(Path::new(path))?;
         }
@@ -93,6 +100,84 @@ fn shared(path: &str, writable: bool, zarr: Hierarchy<FsStore>) -> Arc<dyn Unifi
         writable,
         zarr: RwLock::new(zarr),
     })))
+}
+
+/// Something in the directory that is not part of a Zarr hierarchy, if there is any.
+///
+/// The document of a node that cannot be read is one, since this cannot know then what the
+/// node has. A symbolic link counts as a part, because only the link would be removed.
+fn other_than_zarr(root: &str) -> Result<Option<PathBuf>> {
+    let mut directories = vec![(PathBuf::from(root), String::new())];
+    let Ok(zarr) = Hierarchy::open(FsStore::open(root)?) else {
+        return Ok(Some(root.into()));
+    };
+    while let Some((directory, path)) = directories.pop() {
+        let Ok(kind) = zarr.node_type(&path) else {
+            return Ok(Some(directory));
+        };
+        // An array has directories of chunks, which are no nodes, and nothing else.
+        if kind == Some(NodeType::Dataset) {
+            if let Some(other) = other_than_chunks(&directory)? {
+                return Ok(Some(other));
+            }
+            continue;
+        }
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return Ok(Some(entry.path()));
+            };
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                directories.push((entry.path(), format!("{path}/{name}")));
+                continue;
+            }
+            let part_of_node = kind.is_some() && is_document(name);
+            if !part_of_node && !file_type.is_symlink() {
+                return Ok(Some(entry.path()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn other_than_chunks(array: &Path) -> Result<Option<PathBuf>> {
+    // `0.1`, `0/1`, `c/0/1` and `c.0.1`.
+    let is_chunk = |name: &str| {
+        let numbers = name.strip_prefix('c').unwrap_or(name);
+        numbers.chars().all(|c| c.is_ascii_digit() || c == '.')
+    };
+    let mut directories = vec![array.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let known = name.to_str().is_some_and(|name| {
+                is_chunk(name) || is_temporary(name) || (directory == array && is_document(name))
+            });
+            if !known {
+                return Ok(Some(entry.path()));
+            }
+            if entry.file_type()?.is_dir() {
+                directories.push(entry.path());
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a node can have a file with the name, which is not a chunk. macOS adds
+/// `.DS_Store` to a directory that is looked at.
+fn is_document(name: &str) -> bool {
+    DOCUMENTS.contains(&name)
+        || matches!(name, ".zattrs" | ".zmetadata" | ".DS_Store")
+        || is_temporary(name)
+}
+
+/// Whether [`FsStore`] left the file, in a program that ended.
+fn is_temporary(name: &str) -> bool {
+    name.starts_with(".consus-") && name.ends_with(".tmp")
 }
 
 /// Remove what the directory has. A symbolic link in it is removed, and not where it leads.
@@ -180,12 +265,18 @@ impl UnifiedBackend for OpenZarr {
         let mut zarr = self.0.change()?;
         zarr.create_array(&spec.path, &metadata(spec)?)?;
         let (width, order) = byte_order(&spec.datatype);
-        if width > 1 && order != NATIVE {
+        let written = if width > 1 && order != NATIVE {
             let mut data = data.to_vec();
             data.chunks_exact_mut(width).for_each(<[u8]>::reverse);
-            return zarr.write(&spec.path, &Selection::All, &data);
-        }
-        zarr.write(&spec.path, &Selection::All, data)
+            zarr.write(&spec.path, &Selection::All, &data)
+        } else {
+            zarr.write(&spec.path, &Selection::All, data)
+        };
+        written.inspect_err(|_| {
+            // The caller gets the error of the write. Without the document there is no
+            // dataset, whether or not its chunks can be removed.
+            let _ = remove_new_array(zarr.store().root(), &spec.path);
+        })
     }
 
     fn read_dataset_zero_copy(&self, _path: &str, _selection: &Selection) -> Result<ZeroCopyBytes> {
@@ -229,6 +320,21 @@ impl UnifiedBackend for OpenZarr {
     fn write_dataset_raw(&self, path: &str, selection: &Selection, data: &[u8]) -> Result<()> {
         self.0.change()?.write(path, selection, data)
     }
+}
+
+/// Remove the array at `path`, which this process created with [`metadata`].
+fn remove_new_array(root: &Path, path: &str) -> std::io::Result<()> {
+    let names = path.split('/').filter(|name| !name.is_empty());
+    let array = names.fold(root.to_path_buf(), |array, name| array.join(name));
+    fs::remove_file(array.join("zarr.json"))?;
+    let chunks = array.join("c");
+    match fs::symlink_metadata(&chunks) {
+        Ok(found) if found.is_dir() => fs::remove_dir_all(&chunks)?,
+        Ok(_) => fs::remove_file(&chunks)?,
+        Err(_) => {}
+    }
+    // This fails if the directory had other files before, which stay.
+    fs::remove_dir(&array)
 }
 
 /// The attributes of the root.
@@ -476,7 +582,8 @@ fn metadata(spec: &DatasetCreateSpec) -> Result<ArrayMetadata> {
         Compression::Gzip { level } | Compression::Deflate { level } if level <= 9 => {
             Some(codec("gzip", &[("level", &level.to_string())]))
         }
-        Compression::Zstd { level } => Some(codec(
+        // The levels that zarr-python takes.
+        Compression::Zstd { level } if (-131_072..=22).contains(&level) => Some(codec(
             "zstd",
             &[("level", &level.to_string()), ("checksum", "false")],
         )),
