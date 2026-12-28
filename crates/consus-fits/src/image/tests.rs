@@ -336,3 +336,24 @@ fn naxis_outside_the_standard_range_is_rejected_before_allocating() {
         "invalid format: missing required FITS keyword: NAXIS1",
     );
 }
+
+#[test]
+fn an_encoded_header_is_that_of_the_image() {
+    for (primary, name) in [(true, "SIMPLE"), (false, "XTENSION")] {
+        // 40 axes take more than one record.
+        for axes in [&[][..], &[3, 2], &[1; 40]] {
+            let bytes = encode_image_header(Bitpix::F32, axes, primary).expect("header");
+            assert_eq!(bytes.len(), if axes.len() == 40 { 5760 } else { 2880 });
+            assert!(bytes.starts_with(name.as_bytes()));
+            let header = crate::header::parser::parse_header_bytes(&bytes).expect("parse");
+            let image = FitsImageDescriptor::from_header(&header).expect("image");
+            assert_eq!(image.bitpix(), Bitpix::F32);
+            let expected = if axes.is_empty() { &[0][..] } else { axes };
+            assert_eq!(image.shape().current_dims().as_slice(), expected);
+        }
+    }
+    assert!(matches!(
+        encode_image_header(Bitpix::U8, &[1; 1000], true),
+        Err(consus_core::Error::UnsupportedFeature { .. })
+    ));
+}
