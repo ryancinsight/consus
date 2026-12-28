@@ -53,6 +53,8 @@ mod tests;
 mod tree;
 #[cfg(feature = "alloc")]
 mod typed;
+#[cfg(feature = "alloc")]
+mod variable_text;
 
 #[cfg(feature = "alloc")]
 use attributes::check_message_sizes;
