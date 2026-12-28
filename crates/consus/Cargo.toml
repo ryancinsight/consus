@@ -50,6 +50,7 @@ fits = ["dep:consus-fits"]
 deflate = ["consus-compression/deflate"]
 zstd = ["consus-compression/zstd"]
 lz4 = ["consus-compression/lz4"]
+blosc = ["consus-compression/blosc"]
 
 # Native async I/O is owned by Moirai.
 async = ["consus-hdf5?/async"]

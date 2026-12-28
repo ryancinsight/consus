@@ -58,7 +58,7 @@ use super::codec::config_text;
 #[cfg(feature = "alloc")]
 use super::{
     ArrayMetadata, AttributeValue, ChunkKeyEncoding, Codec, DtypeKind, FillValue, GroupMetadata,
-    ZarrVersion, dtype_kind, fill_json::FillDocument,
+    ZarrVersion, dtype_kind, dtype_to_element_size, fill_json::FillDocument,
 };
 
 // ---------------------------------------------------------------------------
@@ -292,11 +292,15 @@ pub enum CompressorConfig {
 /// Named compressor with optional configuration.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "CompressorNamedDocument")]
 pub struct CompressorNamed {
     /// Codec identifier (e.g., `"zlib"`, `"gzip"`, `"blosc"`, `"lz4"`, `"zstd"`).
     pub id: String,
 
     /// Optional codec configuration object (level, blocksize, etc.).
+    ///
+    /// The members that the entry has beside `id`, such as `cname` and `shuffle` of
+    /// numcodecs, are read into it, unless it has one of that name.
     #[serde(default)]
     pub configuration: Option<CodecConfiguration>,
 
@@ -307,6 +311,37 @@ pub struct CompressorNamed {
     /// object or on a filter entry it is the text "".
     #[serde(default)]
     pub level: Option<i32>,
+}
+
+/// The JSON members of a [`CompressorNamed`].
+#[cfg(feature = "alloc")]
+#[derive(Deserialize)]
+struct CompressorNamedDocument {
+    id: String,
+    #[serde(default)]
+    configuration: Option<CodecConfiguration>,
+    #[serde(default)]
+    level: Option<i32>,
+    #[serde(flatten)]
+    members: BTreeMap<String, serde_json::Value>,
+}
+
+#[cfg(feature = "alloc")]
+impl From<CompressorNamedDocument> for CompressorNamed {
+    fn from(document: CompressorNamedDocument) -> Self {
+        let mut configuration = document.configuration;
+        if !document.members.is_empty() {
+            let known = &mut configuration.get_or_insert_default().members;
+            for (name, value) in document.members {
+                known.entry(name).or_insert(value);
+            }
+        }
+        Self {
+            id: document.id,
+            configuration,
+            level: document.level,
+        }
+    }
 }
 
 /// An HDF5 filter referenced by its numeric filter ID.
@@ -407,7 +442,16 @@ impl ArrayMetadataV2 {
             .compressor
             .as_ref()
             .and_then(CompressorConfig::to_codec);
-        let codecs = filters.chain(compressor).collect();
+        let mut codecs: Vec<Codec> = filters.chain(compressor).collect();
+        // Zarr v3 states the size of an element, and numcodecs takes that of the data.
+        for codec in codecs.iter_mut().filter(|codec| codec.name == "blosc") {
+            if let Some(size) = dtype_to_element_size(&self.dtype)
+                && codec.config_value("typesize").is_none()
+            {
+                let typesize = (String::from("typesize"), size.to_string());
+                codec.configuration.push(typesize);
+            }
+        }
 
         ArrayMetadata {
             version: ZarrVersion::V2,

@@ -50,7 +50,7 @@ during chunked I/O:
 |-------|---------|
 | DEFLATE (zlib/gzip) | `deflate` (default) |
 | Zstandard | `zstd` |
-| Blosc | `blosc` |
+| Blosc, with `blosclz` (read only), LZ4, zlib or Zstandard inside | `blosc` |
 | LZ4 | `lz4` |
 | BZip2 | `bzip2` |
 | SZIP | `szip` |
