@@ -158,6 +158,11 @@ fn other_selections() {
     assert_eq!(elements(&Selection::All, &Shape::scalar()), [0]);
     assert!(elements(&Selection::All, &Shape::null()).is_empty());
     assert!(elements(&Selection::All, &Shape::fixed(&[3, 0])).is_empty());
+    let no_dimensions = Selection::Hyperslab(Hyperslab::new(&[]));
+    assert_eq!(elements(&no_dimensions, &Shape::scalar()), [0]);
+    assert_eq!(no_dimensions.num_elements(&Shape::scalar()), 1);
+    assert!(elements(&no_dimensions, &Shape::null()).is_empty());
+    assert_eq!(no_dimensions.num_elements(&Shape::null()), 0);
     let points = |coords: &[usize]| {
         Selection::Points(PointSelection {
             rank: 2,

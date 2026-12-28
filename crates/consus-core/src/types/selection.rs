@@ -335,12 +335,14 @@ impl Selection {
     ///
     /// - `All` → `shape.num_elements()`
     /// - `None` → `0`
-    /// - `Hyperslab(h)` → `h.num_elements()`
+    /// - `Hyperslab(h)` → `h.num_elements()`, or that of `All` without dimensions
     /// - `Points(p)` → `p.num_points()`
     pub fn num_elements(&self, shape: &Shape) -> usize {
         match self {
             Self::All => shape.num_elements(),
             Self::None => 0,
+            // Without dimensions there is nothing to leave out.
+            Self::Hyperslab(h) if h.dims.is_empty() => shape.num_elements(),
             Self::Hyperslab(h) => h.num_elements(),
             Self::Points(p) => p.num_points(),
         }
@@ -378,6 +380,7 @@ impl Selection {
             Self::None => Ok(()),
             Self::All if elements == 0 => Ok(()),
             Self::All => visit(0, elements),
+            Self::Hyperslab(hyperslab) if hyperslab.dims.is_empty() => visit(0, elements),
             Self::Hyperslab(hyperslab) => hyperslab.try_for_each_run(&dims, visit),
             Self::Points(points) if points.rank == 0 => Ok(()),
             Self::Points(points) => points

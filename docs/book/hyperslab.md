@@ -31,14 +31,18 @@ use consus::core::HyperslabDim;
 // Contiguous range: indices 10..10+50
 let dim = HyperslabDim::range(10, 50);   // stride=1, block=1
 
-// Every other row, 4-element blocks: rows 0, 2, 4, …
-let dim = HyperslabDim { start: 0, stride: 2, count: 100, block: 4 };
+// 100 blocks of 4 rows, one in every 6: rows 0..4, 6..10, 12..16, …
+let dim = HyperslabDim { start: 0, stride: 6, count: 100, block: 4 };
 ```
 
 ### Validity
 
-`HyperslabDim::is_valid_for_extent(extent)` returns `true` when
-`max_index() < extent` or `count == 0`.
+`HyperslabDim::is_valid_for_extent(extent)` returns `true` when `count == 0`, or when
+all of these hold, as in libhdf5:
+
+- `max_index() < extent`
+- `block >= 1`
+- `stride >= block` if `count > 1`, so that the blocks do not overlap
 
 `max_index()` is `start + (count − 1) × stride + block − 1` (returns `None`
 when `count == 0`).
