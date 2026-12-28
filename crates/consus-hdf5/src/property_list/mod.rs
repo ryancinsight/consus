@@ -60,9 +60,9 @@ pub enum DatasetLayout {
 ///
 /// | Variant | HDF5 Value | Behavior |
 /// |---------|-----------|----------|
-/// | IfSet | 1 | Write only if a fill value is defined |
+/// | IfSet | 2 | Write only if a fill value is defined |
 /// | Always | 0 | Write fill value unconditionally |
-/// | Never | 2 | Never write fill values |
+/// | Never | 1 | Never write fill values |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FillTime {
     /// Write fill value at allocation time only if a fill value is defined.
@@ -81,9 +81,9 @@ pub enum FillTime {
 ///
 /// | Variant | HDF5 Value | Behavior |
 /// |---------|-----------|----------|
-/// | Early | 0 | Allocate at dataset creation |
-/// | Late | 1 | Allocate at first write |
-/// | Incremental | 2 | Allocate per-chunk on demand |
+/// | Early | 1 | Allocate at dataset creation |
+/// | Late | 2 | Allocate at first write |
+/// | Incremental | 3 | Allocate per-chunk on demand |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AllocationTime {
     /// Allocate all space at dataset creation time.

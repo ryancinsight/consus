@@ -102,7 +102,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
     ) -> Result<()> {
         #[cfg(feature = "parallel-io")]
         if plan.is_filtered() {
-            return self.read_chunks_in_parallel(plan, &chunks.records, out);
+            return self.read_chunks_in_parallel(plan, &chunks.records, |chunk, data| {
+                plan.copy(chunk, data, out)
+            });
         }
         // Only one chunk is in memory at a time.
         let mut buffers = ChunkBuffers::default();
@@ -130,9 +132,9 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         plan.decode(chunk, buffers)
     }
 
-    /// Decode chunks on the Moirai thread pool, and then copy them in order.
+    /// Decode chunks on the Moirai thread pool, and then visit them in order.
     ///
-    /// The decoded chunks wait in memory for the copy. They are taken in batches
+    /// The decoded chunks wait in memory for `visit`. They are taken in batches
     /// of the byte budget, which is one batch for a dataset of whole chunks. A
     /// chunk may be far larger than its part in the dataset.
     ///
@@ -143,7 +145,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
         &self,
         plan: &ChunkedRead<'_>,
         chunks: &[ChunkRecord],
-        out: &mut [u8],
+        mut visit: impl FnMut(&ChunkRecord, &[u8]) -> Result<()>,
     ) -> Result<()> {
         use moirai::ParallelSlice;
 
@@ -154,8 +156,28 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
                 Ok(buffers.data)
             });
             for (chunk, data) in batch.iter().zip(decoded) {
-                plan.copy(chunk, &data?, out)?;
+                visit(chunk, &data?)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Call `visit` with each of `chunks` and its decoded bytes, in order.
+    #[cfg(feature = "alloc")]
+    pub(super) fn visit_chunks(
+        &self,
+        plan: &ChunkedRead<'_>,
+        chunks: &[ChunkRecord],
+        mut visit: impl FnMut(&ChunkRecord, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        #[cfg(feature = "parallel-io")]
+        if plan.is_filtered() {
+            return self.read_chunks_in_parallel(plan, chunks, visit);
+        }
+        let mut buffers = ChunkBuffers::default();
+        for chunk in chunks {
+            self.read_chunk(plan, chunk, &mut buffers)?;
+            visit(chunk, &buffers.data)?;
         }
         Ok(())
     }
@@ -233,7 +255,11 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
 
     /// The bytes of a compact dataset, which are in its layout message.
     #[cfg(feature = "alloc")]
-    fn read_compact(&self, dataset: &Hdf5Dataset, element_size: usize) -> Result<Vec<u8>> {
+    pub(super) fn read_compact(
+        &self,
+        dataset: &Hdf5Dataset,
+        element_size: usize,
+    ) -> Result<Vec<u8>> {
         let bytes = checked_dataset_byte_count(&self.ctx, &dataset.shape, element_size)?;
         let header = self.dataset_header(dataset.object_header_address)?;
         let message = reader::find_message(&header, message_types::DATA_LAYOUT)
@@ -284,7 +310,7 @@ impl<R: ReadAt + Sync> Hdf5File<R> {
 
     /// Write the value of a contiguous dataset without storage over zeros.
     #[cfg(feature = "alloc")]
-    fn fill_unallocated(
+    pub(super) fn fill_unallocated(
         &self,
         object_header_address: u64,
         element_size: usize,

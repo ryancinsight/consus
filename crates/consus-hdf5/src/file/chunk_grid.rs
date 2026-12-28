@@ -17,7 +17,7 @@ use core::ops::Range;
 pub(super) const MAX_RANK: usize = 32;
 
 /// One value for each axis. The values past the rank are unused.
-type Axes = [usize; MAX_RANK];
+pub(super) type Axes = [usize; MAX_RANK];
 
 pub(crate) struct ChunkGrid {
     rank: usize,
@@ -154,7 +154,7 @@ impl ChunkGrid {
     }
 
     /// Grid coordinate of a cell.
-    fn coordinate(&self, mut cell: usize) -> Axes {
+    pub(super) fn coordinate(&self, mut cell: usize) -> Axes {
         let mut coordinate = [0; MAX_RANK];
         for axis in (0..self.rank).rev() {
             coordinate[axis] = cell % self.counts[axis];
@@ -195,16 +195,7 @@ impl ChunkGrid {
     pub(super) fn place(&self, cell: usize, length: usize) -> Result<Placement> {
         let coordinate = self.coordinate(cell);
         let valid = self.valid(&coordinate);
-        let clipped = valid[..self.rank].iter().product::<usize>() * self.width;
-        let stored = if length == self.bytes {
-            &self.shape
-        } else if length == clipped {
-            &valid
-        } else {
-            return Err(Error::InvalidFormat {
-                message: "decoded length does not match chunk storage".into(),
-            });
-        };
+        let stored = self.stored(&valid, length)?;
 
         let mut place = Placement {
             valid,
@@ -229,6 +220,38 @@ impl ChunkGrid {
             }
         }
         Ok(place)
+    }
+
+    /// Extents that a chunk of `length` bytes is stored with, as [`Self::place`] says.
+    fn stored(&self, valid: &Axes, length: usize) -> Result<Axes> {
+        let clipped = valid[..self.rank].iter().product::<usize>() * self.width;
+        if length == self.bytes {
+            Ok(self.shape)
+        } else if length == clipped {
+            Ok(*valid)
+        } else {
+            Err(Error::InvalidFormat {
+                message: "decoded length does not match chunk storage".into(),
+            })
+        }
+    }
+
+    /// The first element of a chunk in the dataset, the extents of its part that lies
+    /// in the dataset, and those that it is stored with if it has `length` bytes.
+    pub(super) fn extents(&self, cell: usize, length: usize) -> Result<[Axes; 3]> {
+        let coordinate = self.coordinate(cell);
+        let valid = self.valid(&coordinate);
+        let mut first = [0; MAX_RANK];
+        for axis in 0..self.rank {
+            first[axis] = coordinate[axis] * self.shape[axis];
+        }
+        let stored = self.stored(&valid, length)?;
+        Ok([first, valid, stored])
+    }
+
+    /// Bytes of an element.
+    pub(super) fn width(&self) -> usize {
+        self.width
     }
 
     /// Copy a decoded chunk to the dataset.

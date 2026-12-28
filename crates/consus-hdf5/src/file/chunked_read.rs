@@ -23,7 +23,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use consus_compression::CompressionRegistry;
-use consus_core::{Error, Result};
+use consus_core::{Error, Result, Shape};
 
 /// Bytes that a read may allocate before it knows that the file has them.
 pub(crate) const UNCONFIRMED_BYTES: usize = 64 * 1024;
@@ -52,6 +52,34 @@ impl<'a> ChunkedRead<'a> {
         variable_element_size: Option<usize>,
         registry: &'a dyn CompressionRegistry,
     ) -> Result<Self> {
+        let bytes = |shape: &Shape, size| super::checked_dataset_byte_count(ctx, shape, size);
+        Self::resolve(header, ctx, variable_element_size, registry, bytes)
+    }
+
+    /// [`Self::new`] for a dataset of any size, of which the caller reads a part or
+    /// has the memory for all.
+    pub(super) fn for_selection(
+        header: &ObjectHeader,
+        ctx: &'a ParseContext,
+        registry: &'a dyn CompressionRegistry,
+    ) -> Result<Self> {
+        Self::resolve(header, ctx, None, registry, |shape, size| {
+            shape
+                .current_dims()
+                .iter()
+                .try_fold(size, |bytes, &extent| bytes.checked_mul(extent))
+                .ok_or(Error::Overflow)
+        })
+    }
+
+    /// `byte_count` has the bytes of the dataset from its shape and element size.
+    fn resolve(
+        header: &ObjectHeader,
+        ctx: &'a ParseContext,
+        variable_element_size: Option<usize>,
+        registry: &'a dyn CompressionRegistry,
+        byte_count: impl FnOnce(&Shape, usize) -> Result<usize>,
+    ) -> Result<Self> {
         let dataset = reader::read_dataset_metadata(header, ctx)?;
         if dataset.layout != crate::dataset::StorageLayout::Chunked || dataset.shape.is_null() {
             return Err(Error::InvalidFormat {
@@ -72,7 +100,7 @@ impl<'a> ChunkedRead<'a> {
             .ok_or_else(|| Error::UnsupportedFeature {
                 feature: "chunked full read requires fixed-size element datatype".into(),
             })?;
-        let bytes = super::checked_dataset_byte_count(ctx, &dataset.shape, element_size)?;
+        let bytes = byte_count(&dataset.shape, element_size)?;
 
         // The dimension after those of the dataset is the size of an element.
         let dims = dataset.shape.current_dims();
@@ -136,7 +164,11 @@ impl<'a> ChunkedRead<'a> {
         IndexWalk::new(&self.layout, &self.grid, &self.limits, self.ctx)
     }
 
-    /// Bytes of the dataset, which are within the budget.
+    pub(super) fn grid(&self) -> &ChunkGrid {
+        &self.grid
+    }
+
+    /// Bytes of the dataset, which are within the budget after [`Self::new`].
     pub(super) fn byte_count(&self) -> usize {
         self.bytes
     }

@@ -32,6 +32,7 @@
 //! | `fixed_string_charsets` | attributes  | string  | scalar    | ASCII and UTF-8    |
 //! | `chunked_in_groups`     | chunked v4  | float32 | (4,6)     | in two groups      |
 //! | `typed_writes`          | both        | several | several   | from Rust values   |
+//! | `tree`                  | both        | several | several   | `Hdf5TreeWriter`   |
 
 use core::num::NonZeroUsize;
 use std::io::Write;
@@ -974,4 +975,62 @@ fn deflate_levels_match_stored_chunks() {
             .unwrap();
     }
     verify_with_h5py(builder.finish().unwrap(), "deflate_levels");
+}
+
+/// Objects added by path in two commits, with and without data.
+#[test]
+fn consus_tree_readable_by_h5py() {
+    use consus_hdf5::file::writer::Hdf5TreeWriter;
+
+    let chunked = |chunk_dims: &[usize], compression, layout_version| DatasetCreationProps {
+        layout: consus_hdf5::property_list::DatasetLayout::Chunked,
+        chunk_dims: Some(chunk_dims.to_vec()),
+        compression,
+        layout_version,
+        ..DatasetCreationProps::default()
+    };
+    let contiguous = DatasetCreationProps::default();
+    let sink = consus_io::MemCursor::new();
+    let mut tree = Hdf5TreeWriter::create(FileCreationProps::default(), sink).unwrap();
+    let sparse = chunked(&[2, 3], Compression::Deflate { level: 4 }, None);
+    tree.add_dataset(
+        "/sparse",
+        &f64::DATATYPE,
+        &Shape::fixed(&[4, 6]),
+        None,
+        &sparse,
+    )
+    .unwrap();
+    let raw = encode_elements(&[1.5_f64, 2.5, 3.5, 4.5]);
+    let square = Shape::fixed(&[2, 2]);
+    tree.add_dataset("values", &f64::DATATYPE, &square, Some(&raw), &contiguous)
+        .unwrap();
+    let filled = DatasetCreationProps {
+        fill_value: Some(vec![9]),
+        ..DatasetCreationProps::default()
+    };
+    tree.add_dataset("filled", &u8::DATATYPE, &Shape::fixed(&[2]), None, &filled)
+        .unwrap();
+    tree.create_group("a/b").unwrap();
+    tree.commit().unwrap();
+
+    let three = Shape::fixed(&[3]);
+    let raw = encode_elements(&[7_i32, 8, 9]);
+    tree.add_dataset("a/b/late", &i32::DATATYPE, &three, Some(&raw), &contiguous)
+        .unwrap();
+    tree.add_dataset("a/empty", &i32::DATATYPE, &three, None, &contiguous)
+        .unwrap();
+    let numbers: Vec<i32> = (0..100).collect();
+    let raw = encode_elements(&numbers);
+    let many = chunked(&[1], Compression::None, Some(4));
+    tree.add_dataset(
+        "chunks",
+        &i32::DATATYPE,
+        &Shape::fixed(&[100]),
+        Some(&raw),
+        &many,
+    )
+    .unwrap();
+    tree.commit().unwrap();
+    verify_with_h5py(tree.sink().as_bytes().to_vec(), "tree");
 }

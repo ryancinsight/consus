@@ -126,6 +126,8 @@ pub(crate) mod chunk_grid;
 #[cfg(feature = "alloc")]
 pub(crate) mod chunk_index;
 #[cfg(feature = "alloc")]
+mod chunk_selection;
+#[cfg(feature = "alloc")]
 mod chunked_read;
 #[cfg(feature = "std")]
 mod contiguous_reader;
@@ -137,7 +139,11 @@ pub use array::Hdf5Array;
 #[cfg(feature = "std")]
 pub use contiguous_reader::ContiguousDatasetReader;
 mod dataset_io;
+#[cfg(feature = "alloc")]
+mod file_read;
 mod navigation;
+#[cfg(feature = "alloc")]
+mod selected_read;
 
 #[cfg(test)]
 mod tests;

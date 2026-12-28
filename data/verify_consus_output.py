@@ -313,6 +313,23 @@ def _verify_compact(f: h5py.File) -> None:
 # Case registry
 # ---------------------------------------------------------------------------
 
+def _verify_tree(f: h5py.File) -> None:
+    """Objects that a tree writer took by path, in two commits."""
+    names = []
+    f.visit(names.append)
+    assert names == ["a", "a/b", "a/b/late", "a/empty", "chunks", "filled", "sparse", "values"], names
+    assert f["values"][...].tolist() == [[1.5, 2.5], [3.5, 4.5]]
+    assert f["a/b/late"][...].tolist() == [7, 8, 9]
+    # Datasets without storage.
+    assert f["a/empty"].dtype == "<i4" and f["a/empty"][...].tolist() == [0, 0, 0]
+    assert f["sparse"].chunks == (2, 3) and f["sparse"].compression == "gzip"
+    assert not f["sparse"][...].any() and f["sparse"].id.get_storage_size() == 0
+    assert f["filled"].fillvalue == 9 and f["filled"][...].tolist() == [9, 9]
+    # More chunks than the index of layout version 3 has.
+    assert f["chunks"].chunks == (1,)
+    assert f["chunks"][...].tolist() == list(range(100))
+
+
 CASES = {
     "scalar_i32":              _verify_scalar_i32,
     "contiguous_1d_f64":       _verify_contiguous_1d_f64,
@@ -339,6 +356,7 @@ CASES = {
     "chunked_in_groups":       _verify_chunked_in_groups,
     "typed_writes":            _verify_typed_writes,
     "compact":                 _verify_compact,
+    "tree":                    _verify_tree,
 }
 
 
