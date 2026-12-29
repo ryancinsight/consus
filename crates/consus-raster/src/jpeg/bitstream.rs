@@ -137,12 +137,19 @@ impl<'input> BitReader<'input> {
             }
             self.remaining = 0;
         }
-        // Hardware JPEG encoders may flush a trailing byte-stuffed all-ones
-        // pad byte (`0xFF 0x00`) immediately before a terminating marker.
-        if self.bytes.get(self.cursor..self.cursor.saturating_add(2)) == Some(&[0xff, 0x00]) {
+        Ok(())
+    }
+
+    // Kodak Z612 can emit one surplus stuffed byte after a complete byte.
+    // This is a camera quirk, distinct from T.81 F.1.2.3 partial-byte padding.
+    pub(super) fn finish_dct(&mut self, allow_camera_tail: bool) -> Result<(), DecodeError> {
+        if allow_camera_tail
+            && self.remaining == 0
+            && self.bytes.get(self.cursor..) == Some(&[0xff, 0x00, 0xff, 0xd9])
+        {
             self.cursor = self.cursor.checked_add(2).ok_or_else(too_large)?;
         }
-        Ok(())
+        self.finish_byte()
     }
 
     pub(super) fn marker(&self) -> Result<(usize, u8, usize), DecodeError> {

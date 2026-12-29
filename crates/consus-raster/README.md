@@ -46,3 +46,17 @@ has them.
 
 JPEG encoding uses `jpeg-encoder`. This software is based in part on the work
 of the Independent JPEG Group.
+
+## Camera imports
+
+Use `jpeg::decode_camera` for photographic feature extraction when opaque
+APP2 through APP13 and APP15 data may be discarded. The same segment lengths,
+resource limits, primary EXIF orientation, density and Adobe rules apply.
+ICC and MPF APP2 remain unsupported. No profile conversion or thumbnail
+decode is performed. FlashPix APP2 is accepted by all JPEG paths.
+
+Only the camera path accepts one surplus stuffed FF at the exact end of a
+byte-aligned, complete baseline scan immediately before EOI (Kodak Z612).
+This tolerance is separate from standard partial-byte padding and marker
+fill (ITU-T T.81 F.1.2.3 and B.1.1.2). It never applies at restarts.
+For the standard entropy checks use `jpeg::decode` or `jpeg::decode_with_optics`.

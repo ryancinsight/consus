@@ -19,7 +19,7 @@ const SOI: [u8; 2] = [0xff, 0xd8];
 /// Returns a classified [`DecodeError`] for malformed or unsupported input,
 /// exceeded limits, or a refused bounded allocation.
 pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, DecodeError> {
-    Ok(decode_inner::<false>(bytes, limits)?.0)
+    Ok(decode_inner::<false, false>(bytes, limits)?.0)
 }
 
 /// Decodes the image and extracts camera metadata during the same APP1 walk.
@@ -32,10 +32,28 @@ pub fn decode_with_optics(
     bytes: &[u8],
     limits: DecodeLimits,
 ) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
-    decode_inner::<true>(bytes, limits)
+    decode_inner::<true, false>(bytes, limits)
 }
 
-fn decode_inner<const OPTICS: bool>(
+/// Decodes a camera photograph and borrows optical tags from the original input.
+///
+/// In addition to [`decode_with_optics`], skips length-checked opaque APP2–13
+/// and APP15 data. Recognized ICC and multi-picture APP2 remain unsupported.
+/// For a single complete baseline scan ending on a byte boundary only, accepts
+/// one surplus stuffed FF immediately before the final EOI (Kodak Z612).
+/// Use this only for camera imports where ancillary application data may be lost.
+///
+/// # Errors
+///
+/// Applies the same bounds, orientation, density and Adobe checks as [`decode`].
+pub fn decode_camera(
+    bytes: &[u8],
+    limits: DecodeLimits,
+) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
+    decode_inner::<true, true>(bytes, limits)
+}
+
+fn decode_inner<const OPTICS: bool, const CAMERA: bool>(
     bytes: &[u8],
     limits: DecodeLimits,
 ) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
@@ -119,7 +137,7 @@ fn decode_inner<const OPTICS: bool>(
                 let scan = frame::parse_scan(payload, current, &tables)?;
                 frame::capture_quantization(current, &scan, &quantization)?;
                 cursor = match (current.entropy_coding, current.coding) {
-                    (EntropyCoding::Huffman, _) => entropy::decode_scan(
+                    (EntropyCoding::Huffman, _) => entropy::decode_scan::<CAMERA>(
                         bytes,
                         cursor,
                         current,
@@ -193,11 +211,17 @@ fn decode_inner<const OPTICS: bool>(
             0xe2 => {
                 let payload = segment(bytes, &mut cursor)?;
                 // EXIF 2.2/2.3 FlashPix extension segments (`FPXR\0`) carry
-                // non-presentation camera metadata; ICC profiles and other
-                // APP2 payloads remain rejected rather than silently ignored.
-                if !payload.starts_with(b"FPXR\0") {
+                // ancillary camera metadata. Keep profile and MPF semantics explicit.
+                if !payload.starts_with(b"FPXR\0")
+                    && (!CAMERA
+                        || payload.starts_with(b"ICC_PROFILE")
+                        || payload.starts_with(b"MPF"))
+                {
                     return Err(unsupported());
                 }
+            }
+            0xe3..=0xed | 0xef if CAMERA => {
+                let _ = segment(bytes, &mut cursor)?;
             }
             0xc8 | 0xdc | 0xde | 0xdf | 0xe3..=0xed | 0xef => {
                 let _ = segment(bytes, &mut cursor)?;

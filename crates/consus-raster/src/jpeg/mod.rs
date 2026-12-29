@@ -13,7 +13,7 @@ mod encoder;
 mod storage;
 mod transform;
 
-pub use decoder::{decode, decode_with_optics};
+pub use decoder::{decode, decode_camera, decode_with_optics};
 pub use encoder::encode_gray;
 pub use storage::working_storage_bound;
 

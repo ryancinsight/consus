@@ -43,6 +43,7 @@ impl PixelDensity {
 pub(super) struct PresentationMetadata {
     pub(super) primary_density: PixelDensity,
     pub(super) thumbnail_density: PixelDensity,
+    pub(super) jpeg_compression: bool,
     pub(super) thumbnail_offset: Option<usize>,
     pub(super) thumbnail_length: Option<usize>,
 }
@@ -250,7 +251,9 @@ fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
     }
     let directory = tiff.get(offset..).ok_or_else(malformed)?;
     let entries = usize::from(order.read_short(directory)?);
-    if entries == 0 && kind == DirectoryKind::Root {
+    // Some camera software emits a terminal empty ExifIFD (OpenCV aloe).
+    // Do not extend this exception to IFD0, IFD1, GPS or linked chains.
+    if entries == 0 && (kind != DirectoryKind::Exif || directory.get(2..6) != Some(&[0; 4])) {
         return Err(malformed());
     }
     let entries_bytes = entries.checked_mul(12).ok_or_else(too_large)?;
@@ -314,6 +317,14 @@ fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
         usize::try_from(order.read_long(directory.get(entries_end..).ok_or_else(malformed)?)?)
             .map_err(|_| too_large())?;
     if !STRICT && next != 0 {
+        // A JPEG thumbnail belongs to one IFD1. Never pair tags across directories.
+        if kind == DirectoryKind::Thumbnail
+            && (metadata.jpeg_compression
+                || metadata.thumbnail_offset.is_some()
+                || metadata.thumbnail_length.is_some())
+        {
+            return Err(malformed());
+        }
         let next_kind = if kind == DirectoryKind::Root {
             DirectoryKind::Thumbnail
         } else {
@@ -363,6 +374,22 @@ fn parse_entry(context: EntryContext<'_>) -> Result<(), DecodeError> {
             metadata,
         })?,
         0x0128 => parse_resolution_unit(entry, order, field_type, count, kind, metadata)?,
+        0x0103 if kind == DirectoryKind::Thumbnail => {
+            if count != 1 || metadata.jpeg_compression {
+                return Err(malformed());
+            }
+            let value = entry.get(8..).ok_or_else(malformed)?;
+            // Exif specifies SHORT. Accept the scalar LONG used by aloeL/R.
+            let compression = match field_type {
+                3 => u32::from(order.read_short(value)?),
+                4 => order.read_long(value)?,
+                _ => return Err(malformed()),
+            };
+            if compression != 6 {
+                return Err(unsupported());
+            }
+            metadata.jpeg_compression = true;
+        }
         0x0201 | 0x0202 if kind == DirectoryKind::Thumbnail => {
             parse_thumbnail(entry, order, field_type, count, tag, metadata)?;
         }
