@@ -44,15 +44,27 @@ fn main() {
     use vectors::{BE, LE, ROOT_BE, ROOT_LE};
     eprintln!("optics bytes {}", size_of::<exif::OpticalView<'static>>());
     println!("case,round,plain_ns,optics_ns,ratio");
-    for (label, t) in [("le", LE), ("be", BE), ("root_le", ROOT_LE), ("root_be", ROOT_BE)] {
-        let plain = || { black_box(exif::parse(black_box(t)).unwrap()); };
-        let optics = || { black_box(exif::parse_optics(black_box(t)).unwrap()); };
+    for (label, t) in [
+        ("le", LE),
+        ("be", BE),
+        ("root_le", ROOT_LE),
+        ("root_be", ROOT_BE),
+    ] {
+        let plain = || {
+            black_box(exif::parse(black_box(t)).unwrap());
+        };
+        let optics = || {
+            black_box(exif::parse_optics(black_box(t)).unwrap());
+        };
         assert_eq!(cost(optics), Stats::default());
         compare(label, 100_000, plain, optics);
         for end in 0..t.len() {
-            assert_eq!(cost(|| {
-                assert!(exif::parse_optics(black_box(&t[..end])).is_err());
-            }), Stats::default());
+            assert_eq!(
+                cost(|| {
+                    assert!(exif::parse_optics(black_box(&t[..end])).is_err());
+                }),
+                Stats::default()
+            );
         }
     }
     for w in [256_u32, 2048] {
@@ -72,9 +84,13 @@ fn main() {
                 j.extend_from_slice(t);
             }
             j.extend_from_slice(&base[2..]);
-            let plain = || { drop(black_box(jpeg::decode(black_box(&j), limits).unwrap())); };
+            let plain = || {
+                drop(black_box(jpeg::decode(black_box(&j), limits).unwrap()));
+            };
             let optics = || {
-                drop(black_box(jpeg::decode_with_optics(black_box(&j), limits).unwrap()));
+                drop(black_box(
+                    jpeg::decode_with_optics(black_box(&j), limits).unwrap(),
+                ));
             };
             let a = cost(plain);
             let b = cost(optics);

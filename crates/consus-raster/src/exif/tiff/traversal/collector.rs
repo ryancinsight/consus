@@ -31,7 +31,11 @@ fn assign<const STRICT: bool, T>(
         *slot = None;
     } else {
         *seen |= bit;
-        *slot = if STRICT { field? } else { field.unwrap_or(None) };
+        *slot = if STRICT {
+            field?
+        } else {
+            field.unwrap_or(None)
+        };
     }
     Ok(())
 }
@@ -83,8 +87,13 @@ impl<'a> OpticalCollector<'a> {
         OpticalView {
             make: self.make,
             model: self.model,
-            focal_length: self.focal.filter(positive).map(|r| Length::from_unit::<Millimeter>(r.as_f64())),
-            equivalent_35mm: self.equivalent.map(|v| Length::from_unit::<Millimeter>(f64::from(v))),
+            focal_length: self
+                .focal
+                .filter(positive)
+                .map(|r| Length::from_unit::<Millimeter>(r.as_f64())),
+            equivalent_35mm: self
+                .equivalent
+                .map(|v| Length::from_unit::<Millimeter>(f64::from(v))),
             focal_plane_x: self.x.filter(positive),
             focal_plane_y: self.y.filter(positive),
             focal_plane_unit: self.unit.filter(|u| u.is_physical()),

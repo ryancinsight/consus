@@ -99,7 +99,10 @@ fn names_are_bounded_and_counts_are_checked() {
     assert!(parse_optics(&t).is_err());
     t[116] = 1;
     t[108] = 2;
-    assert_eq!(parse_optics(&t).unwrap().focal_plane_unit, Some(DensityUnit::PerInch));
+    assert_eq!(
+        parse_optics(&t).unwrap().focal_plane_unit,
+        Some(DensityUnit::PerInch)
+    );
 }
 
 #[test]
@@ -127,7 +130,10 @@ fn jpeg_paths_agree() {
         max_pixels: 4096,
         max_working_bytes: 1 << 20,
     };
-    assert_eq!(jpeg::decode_with_optics(&base, limits).unwrap().1, consus_raster::exif::OpticalView::default());
+    assert_eq!(
+        jpeg::decode_with_optics(&base, limits).unwrap().1,
+        consus_raster::exif::OpticalView::default()
+    );
     for t in [LE, BE, ROOT_LE, ROOT_BE] {
         let mut j = vec![255, 216, 255, 225];
         j.extend_from_slice(&u16::try_from(t.len() + 8).unwrap().to_be_bytes());
@@ -139,7 +145,10 @@ fn jpeg_paths_agree() {
         assert_eq!(optics, parse_optics(t).unwrap());
         assert_eq!(image.orientation(), plain.orientation());
         assert!(image.display_samples().eq(plain.display_samples()));
-        let small = DecodeLimits { max_encoded_bytes: j.len() - 1, ..limits };
+        let small = DecodeLimits {
+            max_encoded_bytes: j.len() - 1,
+            ..limits
+        };
         assert!(jpeg::decode_with_optics(&j, small).is_err());
         let mut duplicate = j[..12 + t.len()].to_vec();
         duplicate.extend_from_slice(&j[2..]);
