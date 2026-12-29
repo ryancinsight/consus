@@ -44,6 +44,10 @@ pub struct Rational {
 }
 
 impl Rational {
+    pub(super) fn as_f64(self) -> f64 {
+        f64::from(self.numerator) / f64::from(self.denominator)
+    }
+
     /// A rational `numerator/denominator`.
     ///
     /// # Errors

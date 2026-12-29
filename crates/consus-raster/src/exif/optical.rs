@@ -2,6 +2,8 @@
 
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use aequitas::systems::si::quantities::Length;
+
 use super::geometry::{DensityUnit, Rational};
 
 /// Maximum byte count (including any trailing NUL terminator) accepted for
@@ -33,4 +35,25 @@ pub struct OpticalExif {
     /// Unit for focal-plane resolutions from ExifIFD tag `0xA210`
     /// (`FocalPlaneResolutionUnit`).
     pub focal_plane_resolution_unit: Option<DensityUnit>,
+}
+
+/// Camera metadata from IFD0 and its direct ExifIFD. Each tag is optional.
+/// Names borrow at most 127 printable ASCII bytes each. Duplicate fields
+/// are suppressed. Focal-plane counts describe the sensor, not print density.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OpticalView<'a> {
+    /// IFD0 manufacturer.
+    pub make: Option<&'a str>,
+    /// IFD0 camera model.
+    pub model: Option<&'a str>,
+    /// Physical lens focal length.
+    pub focal_length: Option<Length>,
+    /// Equivalent focal length on a 35 mm camera. Zero means unknown.
+    pub equivalent_35mm: Option<Length>,
+    /// Samples along the sensor X axis per focal-plane unit.
+    pub focal_plane_x: Option<Rational>,
+    /// Samples along the sensor Y axis per focal-plane unit.
+    pub focal_plane_y: Option<Rational>,
+    /// Only inch and centimetre codes convey supported physical spacing.
+    pub focal_plane_unit: Option<DensityUnit>,
 }

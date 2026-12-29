@@ -11,7 +11,7 @@ mod output;
 mod scan;
 mod syntax;
 
-pub use container::decode;
+pub use container::{decode, decode_with_optics};
 
 use failure::{allocation, malformed, too_large, unsupported};
 use model::{Coding, ColorModel, Component, EntropyCoding, Frame, Scan, ScanComponent, UNSEEN};

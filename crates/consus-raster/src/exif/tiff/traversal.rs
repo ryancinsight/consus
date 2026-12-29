@@ -2,7 +2,7 @@ use crate::{DecodeError, DecodeErrorKind};
 
 use super::super::Orientation;
 use super::super::geometry::{DensityUnit, Rational};
-use super::super::optical::{MAX_ASCII_BYTES, OpticalExif};
+use super::super::optical::{MAX_ASCII_BYTES, OpticalExif, OpticalView};
 use super::{field, metadata};
 
 const MAX_DIRECTORIES: usize = 16;
@@ -47,23 +47,16 @@ pub(super) struct PresentationMetadata {
     pub(super) thumbnail_length: Option<usize>,
 }
 
-#[derive(Default)]
-struct OpticalCollector {
-    seen_make: bool,
-    seen_model: bool,
-    seen_exif_ifd: bool,
-    seen_focal_length_35mm: bool,
-    value: OpticalExif,
-}
+mod collector;
+use collector::OpticalCollector;
 
-struct DirectoryContext<'a> {
-    tiff: &'a [u8],
+struct DirectoryContext<'a, 'data> {
+    tiff: &'data [u8],
     order: ByteOrder,
     offset: usize,
     kind: DirectoryKind,
     orientation: &'a mut Option<Orientation>,
     metadata: &'a mut PresentationMetadata,
-    optical: Option<&'a mut OpticalCollector>,
     pending: &'a mut [usize; MAX_DIRECTORIES],
     pending_kinds: &'a mut [DirectoryKind; MAX_DIRECTORIES],
     pending_len: &'a mut usize,
@@ -79,7 +72,6 @@ struct EntryContext<'a> {
     count: usize,
     orientation: &'a mut Option<Orientation>,
     metadata: &'a mut PresentationMetadata,
-    optical: Option<&'a mut OpticalCollector>,
     pending: &'a mut [usize; MAX_DIRECTORIES],
     pending_kinds: &'a mut [DirectoryKind; MAX_DIRECTORIES],
     pending_len: &'a mut usize,
@@ -148,20 +140,27 @@ fn push_directory(
     Ok(())
 }
 
-pub(in super::super) fn parse(tiff: &[u8]) -> Result<ParsedTiff, DecodeError> {
-    parse_with(tiff, None)
+pub(in super::super) fn parse<const OPTICS: bool>(
+    tiff: &[u8],
+) -> Result<ParsedTiff<'_>, DecodeError> {
+    let mut collector = OpticalCollector::default();
+    let mut parsed = parse_with::<false, OPTICS>(tiff, &mut collector)?;
+    if OPTICS {
+        parsed.optics = collector.view();
+    }
+    Ok(parsed)
 }
 
 pub(in super::super) fn parse_optical(tiff: &[u8]) -> Result<OpticalExif, DecodeError> {
     let mut collector = OpticalCollector::default();
-    parse_with(tiff, Some(&mut collector))?;
-    Ok(collector.value)
+    parse_with::<true, true>(tiff, &mut collector)?;
+    Ok(collector.owned())
 }
 
-fn parse_with(
-    tiff: &[u8],
-    mut optical: Option<&mut OpticalCollector>,
-) -> Result<ParsedTiff, DecodeError> {
+fn parse_with<'data, const STRICT: bool, const OPTICS: bool>(
+    tiff: &'data [u8],
+    collector: &mut OpticalCollector<'data>,
+) -> Result<ParsedTiff<'data>, DecodeError> {
     let order = match tiff.get(..2) {
         Some(b"II") => ByteOrder::Little,
         Some(b"MM") => ByteOrder::Big,
@@ -201,35 +200,40 @@ fn parse_with(
         }
         *visited.get_mut(visited_len).ok_or_else(too_large)? = offset;
         visited_len = visited_len.checked_add(1).ok_or_else(too_large)?;
-        parse_directory(DirectoryContext {
+        let directory = DirectoryContext {
             tiff,
             order,
             offset,
             kind,
             orientation: &mut orientation,
             metadata: &mut presentation,
-            optical: optical.as_deref_mut(),
             pending: &mut pending,
             pending_kinds: &mut pending_kinds,
             pending_len: &mut pending_len,
-        })?;
+        };
+        parse_directory::<STRICT, OPTICS>(directory, collector)?;
     }
 
-    if optical.is_none() {
+    if !STRICT {
         metadata::validate(tiff, &presentation)?;
     }
     Ok(ParsedTiff {
+        optics: OpticalView::default(),
         orientation: orientation.unwrap_or_default(),
         primary_density: presentation.primary_density.physical(),
     })
 }
 
-pub(crate) struct ParsedTiff {
+pub(crate) struct ParsedTiff<'a> {
+    pub(crate) optics: OpticalView<'a>,
     pub(crate) orientation: Orientation,
     pub(crate) primary_density: Option<super::super::PixelDensity>,
 }
 
-fn parse_directory(context: DirectoryContext<'_>) -> Result<(), DecodeError> {
+fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
+    context: DirectoryContext<'_, 'data>,
+    collector: &mut OpticalCollector<'data>,
+) -> Result<(), DecodeError> {
     let DirectoryContext {
         tiff,
         order,
@@ -237,7 +241,6 @@ fn parse_directory(context: DirectoryContext<'_>) -> Result<(), DecodeError> {
         kind,
         orientation,
         metadata,
-        mut optical,
         pending,
         pending_kinds,
         pending_len,
@@ -268,17 +271,28 @@ fn parse_directory(context: DirectoryContext<'_>) -> Result<(), DecodeError> {
             return Err(malformed());
         }
         let size = count.checked_mul(unit).ok_or_else(too_large)?;
-        if size > 4 {
+        let value = if size > 4 {
             let value_offset =
                 usize::try_from(order.read_long(entry.get(8..).ok_or_else(malformed)?)?)
                     .map_err(|_| too_large())?;
             let end = value_offset.checked_add(size).ok_or_else(too_large)?;
-            if value_offset < 8
-                || !value_offset.is_multiple_of(2)
-                || tiff.get(value_offset..end).is_none()
-            {
+            if value_offset < 8 || !value_offset.is_multiple_of(2) {
                 return Err(malformed());
             }
+            tiff.get(value_offset..end).ok_or_else(malformed)?
+        } else {
+            entry
+                .get(8..)
+                .and_then(|bytes| bytes.get(..size))
+                .ok_or_else(malformed)?
+        };
+        if OPTICS {
+            collector.record::<STRICT>(kind, offset, order, tag, field_type, value)?;
+        }
+        // The strict optical-only API follows exactly one root ExifIFD.
+        // In combined mode presentation parsing already follows this pointer.
+        if STRICT && !(kind == DirectoryKind::Root && tag == 0x8769) {
+            continue;
         }
         parse_entry(EntryContext {
             tiff,
@@ -290,7 +304,6 @@ fn parse_directory(context: DirectoryContext<'_>) -> Result<(), DecodeError> {
             count,
             orientation,
             metadata,
-            optical: optical.as_deref_mut(),
             pending,
             pending_kinds,
             pending_len,
@@ -300,7 +313,7 @@ fn parse_directory(context: DirectoryContext<'_>) -> Result<(), DecodeError> {
     let next =
         usize::try_from(order.read_long(directory.get(entries_end..).ok_or_else(malformed)?)?)
             .map_err(|_| too_large())?;
-    if optical.is_none() && next != 0 {
+    if !STRICT && next != 0 {
         let next_kind = if kind == DirectoryKind::Root {
             DirectoryKind::Thumbnail
         } else {
@@ -322,26 +335,10 @@ fn parse_entry(context: EntryContext<'_>) -> Result<(), DecodeError> {
         count,
         orientation,
         metadata,
-        optical,
         pending,
         pending_kinds,
         pending_len,
     } = context;
-    if let Some(collector) = optical {
-        return parse_optical_entry(OpticalEntryContext {
-            tiff,
-            order,
-            kind,
-            entry,
-            tag,
-            field_type,
-            count,
-            collector,
-            pending,
-            pending_kinds,
-            pending_len,
-        });
-    }
     match tag {
         0x0112 => parse_orientation(entry, order, field_type, count, kind, orientation)?,
         0x8769 | 0x8825 | 0xa005 => parse_pointer(PointerContext {
@@ -522,191 +519,15 @@ fn parse_interoperability(entry: &[u8], field_type: u16, count: usize) -> Result
     Ok(())
 }
 
-struct OpticalEntryContext<'a> {
-    tiff: &'a [u8],
-    order: ByteOrder,
-    kind: DirectoryKind,
-    entry: &'a [u8],
-    tag: u16,
-    field_type: u16,
-    count: usize,
-    collector: &'a mut OpticalCollector,
-    pending: &'a mut [usize; MAX_DIRECTORIES],
-    pending_kinds: &'a mut [DirectoryKind; MAX_DIRECTORIES],
-    pending_len: &'a mut usize,
-}
-
-fn parse_optical_entry(context: OpticalEntryContext<'_>) -> Result<(), DecodeError> {
-    let OpticalEntryContext {
-        tiff,
-        order,
-        kind,
-        entry,
-        tag,
-        field_type,
-        count,
-        collector,
-        pending,
-        pending_kinds,
-        pending_len,
-    } = context;
-    match tag {
-        0x010f | 0x0110 if kind == DirectoryKind::Root => {
-            parse_optical_ascii(tiff, order, entry, field_type, count, tag, collector)?;
-        }
-        0x8769 if kind == DirectoryKind::Root => {
-            if collector.seen_exif_ifd {
-                return Err(malformed());
-            }
-            collector.seen_exif_ifd = true;
-            parse_pointer(PointerContext {
-                entry,
-                order,
-                field_type,
-                count,
-                tag,
-                pending,
-                pending_kinds,
-                pending_len,
-            })?;
-        }
-        0x920a | 0xa20e | 0xa20f if kind == DirectoryKind::Exif => {
-            parse_optical_rational(tiff, order, entry, field_type, count, tag, collector)?;
-        }
-        0xa405 if kind == DirectoryKind::Exif => {
-            parse_focal_length_35mm(entry, order, field_type, count, collector)?;
-        }
-        0xa210 if kind == DirectoryKind::Exif => {
-            parse_focal_plane_resolution_unit(entry, order, field_type, count, collector)?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn parse_optical_ascii(
-    tiff: &[u8],
-    order: ByteOrder,
-    entry: &[u8],
-    field_type: u16,
-    count: usize,
-    tag: u16,
-    collector: &mut OpticalCollector,
-) -> Result<(), DecodeError> {
-    if field_type != 2 || count == 0 {
-        return Err(malformed());
-    }
-    let (seen, target) = match tag {
-        0x010f => (&mut collector.seen_make, &mut collector.value.make),
-        0x0110 => (&mut collector.seen_model, &mut collector.value.model),
-        _ => return Err(malformed()),
-    };
-    if *seen {
-        return Err(malformed());
-    }
-    *seen = true;
-    *target = read_ascii(tiff, order, entry, count)?;
-    Ok(())
-}
-
-fn parse_optical_rational(
-    tiff: &[u8],
-    order: ByteOrder,
-    entry: &[u8],
-    field_type: u16,
-    count: usize,
-    tag: u16,
-    collector: &mut OpticalCollector,
-) -> Result<(), DecodeError> {
-    if field_type != 5 || count != 1 {
-        return Err(malformed());
-    }
-    let target = match tag {
-        0x920a => &mut collector.value.focal_length,
-        0xa20e => &mut collector.value.focal_plane_x_resolution,
-        0xa20f => &mut collector.value.focal_plane_y_resolution,
-        _ => return Err(malformed()),
-    };
-    let value = read_rational(tiff, order, entry)?;
-    if target.replace(value).is_some() {
-        return Err(malformed());
-    }
-    Ok(())
-}
-
-fn parse_focal_length_35mm(
-    entry: &[u8],
-    order: ByteOrder,
-    field_type: u16,
-    count: usize,
-    collector: &mut OpticalCollector,
-) -> Result<(), DecodeError> {
-    if field_type != 3 || count != 1 || collector.seen_focal_length_35mm {
-        return Err(malformed());
-    }
-    collector.seen_focal_length_35mm = true;
-    let value = order.read_short(entry.get(8..).ok_or_else(malformed)?)?;
-    collector.value.focal_length_35mm = (value != 0).then_some(value);
-    Ok(())
-}
-
-fn parse_focal_plane_resolution_unit(
-    entry: &[u8],
-    order: ByteOrder,
-    field_type: u16,
-    count: usize,
-    collector: &mut OpticalCollector,
-) -> Result<(), DecodeError> {
-    if field_type != 3 || count != 1 || collector.value.focal_plane_resolution_unit.is_some() {
-        return Err(malformed());
-    }
-    let code = order.read_short(entry.get(8..).ok_or_else(malformed)?)?;
-    let unit = DensityUnit::from_exif(code).ok_or_else(malformed)?;
-    collector.value.focal_plane_resolution_unit = Some(unit);
-    Ok(())
-}
-
-fn read_ascii(
-    tiff: &[u8],
-    order: ByteOrder,
-    entry: &[u8],
-    count: usize,
-) -> Result<Option<String>, DecodeError> {
-    if count > MAX_ASCII_BYTES {
-        return Err(too_large());
-    }
-    let raw = if count <= 4 {
-        let end = 8_usize.checked_add(count).ok_or_else(too_large)?;
-        entry.get(8..end).ok_or_else(malformed)?
-    } else {
-        let offset = usize::try_from(order.read_long(entry.get(8..).ok_or_else(malformed)?)?)
-            .map_err(|_| too_large())?;
-        let end = offset.checked_add(count).ok_or_else(too_large)?;
-        if offset < 8 || !offset.is_multiple_of(2) {
-            return Err(malformed());
-        }
-        tiff.get(offset..end).ok_or_else(malformed)?
-    };
-    let without_nul = match raw.iter().position(|&byte| byte == 0) {
-        Some(pos) => raw.get(..pos).ok_or_else(malformed)?,
-        None => raw,
-    };
-    if !without_nul.is_ascii() {
-        return Err(malformed());
-    }
-    let trimmed = without_nul.trim_ascii();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let text = str::from_utf8(trimmed).map_err(|_| malformed())?;
-    Ok(Some(text.to_owned()))
-}
-
 fn read_rational(tiff: &[u8], order: ByteOrder, entry: &[u8]) -> Result<Rational, DecodeError> {
     let offset = usize::try_from(order.read_long(entry.get(8..).ok_or_else(malformed)?)?)
         .map_err(|_| too_large())?;
     let end = offset.checked_add(8).ok_or_else(too_large)?;
     let bytes = tiff.get(offset..end).ok_or_else(malformed)?;
+    rational_value(order, bytes)
+}
+
+fn rational_value(order: ByteOrder, bytes: &[u8]) -> Result<Rational, DecodeError> {
     let numerator = order.read_long(bytes)?;
     let denominator = order.read_long(bytes.get(4..).ok_or_else(malformed)?)?;
     Rational::new(numerator, denominator)

@@ -1,0 +1,45 @@
+name: Optical metadata qualification
+on:
+  push:
+    branches: ['feat/optical-view-450']
+  pull_request:
+    paths:
+      - 'crates/consus-raster/**'
+      - 'tools/optical-check/**'
+      - '.github/workflows/optical.yml'
+permissions:
+  contents: read
+jobs:
+  optics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc
+        with:
+          workspaces: |
+            .
+            tools/optical-check
+      - name: Reference metadata
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libimage-exiftool-perl
+          python3 tools/optical-check/reference.py
+      - name: Bounded parser and JPEG tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p consus-raster
+      - name: Release measurements
+        if: ${{ !cancelled() }}
+        run: cargo run --release --manifest-path tools/optical-check/Cargo.toml
+      - name: Check formatting and lints
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fmt -p consus-raster
+          cargo fmt --manifest-path tools/optical-check/Cargo.toml
+          git diff
+          cargo clippy --locked -p consus-raster --all-targets -- -D warnings
+          git diff --exit-code --stat
