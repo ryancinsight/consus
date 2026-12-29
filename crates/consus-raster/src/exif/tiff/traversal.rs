@@ -250,7 +250,7 @@ fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
     }
     let directory = tiff.get(offset..).ok_or_else(malformed)?;
     let entries = usize::from(order.read_short(directory)?);
-    if entries == 0 {
+    if entries == 0 && kind == DirectoryKind::Root {
         return Err(malformed());
     }
     let entries_bytes = entries.checked_mul(12).ok_or_else(too_large)?;

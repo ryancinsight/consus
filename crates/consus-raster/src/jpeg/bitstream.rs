@@ -137,6 +137,11 @@ impl<'input> BitReader<'input> {
             }
             self.remaining = 0;
         }
+        // Hardware JPEG encoders may flush a trailing byte-stuffed all-ones
+        // pad byte (`0xFF 0x00`) immediately before a terminating marker.
+        if self.bytes.get(self.cursor..self.cursor.saturating_add(2)) == Some(&[0xff, 0x00]) {
+            self.cursor = self.cursor.checked_add(2).ok_or_else(too_large)?;
+        }
         Ok(())
     }
 
