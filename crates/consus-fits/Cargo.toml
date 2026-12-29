@@ -1,6 +1,6 @@
 [package]
 name = "consus-fits"
-version = "0.7.2"
+version = "0.8.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -35,9 +35,9 @@ alloc = [
 consus-core = { workspace = true }
 consus-io = { workspace = true }
 consus-compression = { workspace = true }
-aequitas = { version = "0.14.2", default-features = false, optional = true }
-aequitas-runtime = { version = "0.6.0", default-features = false, optional = true }
-eunomia = { version = "0.13.18", default-features = false, optional = true }
+aequitas = { version = "0.14.4", default-features = false, optional = true }
+aequitas-runtime = { version = "0.6.2", default-features = false, optional = true }
+eunomia = { version = "0.14.1", default-features = false, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

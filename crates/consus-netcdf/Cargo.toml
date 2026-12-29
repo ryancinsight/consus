@@ -1,6 +1,6 @@
 [package]
 name = "consus-netcdf"
-version = "0.6.0"
+version = "0.6.1"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -20,8 +20,8 @@ alloc = ["consus-core/alloc", "consus-hdf5/alloc", "consus-io/alloc"]
 deflate = ["std", "consus-hdf5/deflate"]
 
 [dependencies]
-aequitas = { version = "0.14.2", default-features = false }
-aequitas-runtime = { version = "0.6.0", default-features = false }
+aequitas = { version = "0.14.4", default-features = false }
+aequitas-runtime = { version = "0.6.2", default-features = false }
 consus-core = { workspace = true }
 consus-hdf5 = { workspace = true }
 consus-io = { workspace = true }

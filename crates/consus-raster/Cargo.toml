@@ -1,6 +1,6 @@
 [package]
 name = "consus-raster"
-version = "0.7.0"
+version = "0.8.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -13,7 +13,7 @@ categories = ["multimedia::images", "encoding"]
 readme = "README.md"
 
 [dependencies]
-aequitas = { version = "0.14.2", default-features = false }
+aequitas = { version = "0.14.4", default-features = false }
 apollo-dctdst-core.workspace = true
 consus-compression = { path = "../consus-compression", version = "0.6.1", default-features = false, features = ["std", "deflate"] }
 jpeg-encoder.workspace = true

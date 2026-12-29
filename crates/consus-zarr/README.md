@@ -5,7 +5,7 @@ Pure-Rust Zarr v2 and v3 implementation for the
 
 ```toml
 [dependencies]
-consus-zarr = "0.7"
+consus-zarr = "0.8"
 consus-core = "0.5"
 ```
 

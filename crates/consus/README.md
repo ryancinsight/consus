@@ -12,7 +12,7 @@ Applications that need only one format can depend on that format crate directly
 
 ```toml
 [dependencies]
-consus = "0.7"
+consus = "0.8"
 ```
 
 ```rust
