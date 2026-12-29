@@ -38,7 +38,9 @@ assert!(image.display_samples().eq([0; 64]));
 ```
 
 JPEG decoding returns the encoded pixel grid. EXIF orientation is metadata and
-is not applied to the returned pixels.
+is not applied to the returned pixels. `jpeg::decode_with_optics` also gives the
+camera, its focal length and the density of its focal plane, if the EXIF segment
+has them.
 
 ## Attribution
 

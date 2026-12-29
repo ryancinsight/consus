@@ -13,6 +13,19 @@
   a chunk may decode to, 64 MiB if it is not given
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
 
+## [consus-raster 0.6.3]
+
+### Added
+
+- [minor] `consus_raster::jpeg::decode_with_optics` decodes an image and gives the camera
+  metadata of its EXIF segment as an `exif::OpticalView`: maker and model, the focal length
+  and its 35 mm equivalent as lengths, and the density of the focal plane. A field that is
+  wrong is left out, and the checks are those of `decode`. `exif::parse_optics` does the
+  same for a TIFF payload ([#458](https://github.com/ryancinsight/consus/pull/458)).
+- [minor] `exif::parse_optical` gives these fields as an owned `OpticalExif`. It has an
+  error for a wrong field, and does not check the metadata for presentation
+  ([#456](https://github.com/ryancinsight/consus/pull/456)).
+
 ## [consus-npy 0.6.0]
 
 ### Fixed
