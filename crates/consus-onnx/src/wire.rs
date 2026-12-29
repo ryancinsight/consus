@@ -3,7 +3,9 @@
 use super::parse::ParseError;
 
 pub(crate) const VARINT: u8 = 0;
+pub(crate) const FIXED64: u8 = 1;
 pub(crate) const LENGTH_DELIMITED: u8 = 2;
+pub(crate) const FIXED32: u8 = 5;
 
 pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
@@ -93,16 +95,44 @@ impl<'a> Reader<'a> {
         Ok(Self::new(self.bytes()?, self.max_field_bytes))
     }
 
+    pub(crate) fn fixed32(&mut self) -> Result<u32, ParseError> {
+        let start = self.position;
+        let end = start
+            .checked_add(4)
+            .ok_or(ParseError::LengthOverflow { offset: start })?;
+        let slice = self
+            .bytes
+            .get(start..end)
+            .ok_or(ParseError::Truncated { offset: start })?;
+        self.position = end;
+        Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    }
+
+    pub(crate) fn fixed64(&mut self) -> Result<u64, ParseError> {
+        let start = self.position;
+        let end = start
+            .checked_add(8)
+            .ok_or(ParseError::LengthOverflow { offset: start })?;
+        let slice = self
+            .bytes
+            .get(start..end)
+            .ok_or(ParseError::Truncated { offset: start })?;
+        self.position = end;
+        Ok(u64::from_le_bytes([
+            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+        ]))
+    }
+
     pub(crate) fn skip(&mut self, wire: u8) -> Result<(), ParseError> {
         match wire {
             VARINT => {
                 self.varint()?;
             }
-            1 => self.advance(8)?,
+            FIXED64 => self.advance(8)?,
             LENGTH_DELIMITED => {
                 self.bytes()?;
             }
-            5 => self.advance(4)?,
+            FIXED32 => self.advance(4)?,
             _ => {
                 return Err(ParseError::UnsupportedWireType {
                     wire,
