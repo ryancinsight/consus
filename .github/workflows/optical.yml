@@ -32,6 +32,10 @@ jobs:
       - name: Bounded parser and JPEG tests
         if: ${{ !cancelled() }}
         run: cargo test --locked -p consus-raster
+      - name: Check optical documentation links
+        env:
+          RUSTDOCFLAGS: -Dwarnings
+        run: cargo doc --locked -p consus-raster --no-deps --document-private-items
       - name: Release measurements
         if: ${{ !cancelled() }}
         run: cargo run --release --manifest-path tools/optical-check/Cargo.toml
