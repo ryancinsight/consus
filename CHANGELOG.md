@@ -26,6 +26,8 @@
   error for a wrong field, and does not check the metadata for presentation
   ([#456](https://github.com/ryancinsight/consus/pull/456)).
 
+`OpticalView` and `OpticalExif` are `#[non_exhaustive]`, so they can get more tags.
+
 ## [consus-npy 0.6.0]
 
 ### Fixed
