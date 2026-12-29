@@ -7,7 +7,8 @@
 //! JPEG boundary markers, without decoding the nested image), and returns the
 //! primary image's orientation. `parse_optical` traverses only IFD0 and its
 //! single ExifIFD subdirectory to extract bounded optical metadata without
-//! rejecting unrelated presentation metadata.
+//! rejecting unrelated presentation metadata. [`parse_optics`] returns a
+//! borrowed view with the same presentation checks as [`parse`].
 
 mod geometry;
 mod optical;
@@ -16,10 +17,10 @@ mod parser;
 mod tiff;
 
 pub use geometry::{Coord, DensityUnit, Extent, PixelDensity, Rational};
-pub use optical::OpticalExif;
+pub use optical::{OpticalExif, OpticalView};
 pub use orientation::Orientation;
 pub(crate) use parser::parse_presentation;
-pub use parser::{parse, parse_optical};
+pub use parser::{parse, parse_optical, parse_optics};
 
 #[cfg(test)]
 mod tests;

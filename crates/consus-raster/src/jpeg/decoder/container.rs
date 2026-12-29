@@ -3,7 +3,7 @@ use super::{
     Coding, ColorModel, EntropyCoding, Frame, entropy, frame, malformed, output, read_word,
     too_large, unsupported,
 };
-use crate::exif::{Orientation, PixelDensity};
+use crate::exif::{OpticalView, Orientation, PixelDensity};
 use crate::{DecodeError, DecodeLimits, DecodedImage};
 
 const SOI: [u8; 2] = [0xff, 0xd8];
@@ -19,6 +19,27 @@ const SOI: [u8; 2] = [0xff, 0xd8];
 /// Returns a classified [`DecodeError`] for malformed or unsupported input,
 /// exceeded limits, or a refused bounded allocation.
 pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, DecodeError> {
+    Ok(decode_inner::<false>(bytes, limits)?.0)
+}
+
+/// Decodes the image and extracts camera metadata during the same APP1 walk.
+/// Text borrows the encoded input. An absent EXIF segment gives empty fields.
+///
+/// # Errors
+///
+/// Applies exactly the container, presentation and limit checks of [`decode`].
+pub fn decode_with_optics(
+    bytes: &[u8],
+    limits: DecodeLimits,
+) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
+    decode_inner::<true>(bytes, limits)
+}
+
+fn decode_inner<const OPTICS: bool>(
+    bytes: &[u8],
+    limits: DecodeLimits,
+) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
+    let mut optics = OpticalView::default();
     if limits.max_encoded_bytes == 0
         || limits.max_dimension == 0
         || limits.max_pixels == 0
@@ -66,7 +87,7 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
                     return Err(unsupported());
                 }
                 let color_model = select_color_model(&frame, saw_jfif, adobe_transform)?;
-                return output::finish(frame, color_model, orientation);
+                return Ok((output::finish(frame, color_model, orientation)?, optics));
             }
             0xc0..=0xc3 | 0xc9..=0xcb => {
                 if frame.is_some() || scans != 0 {
@@ -150,7 +171,8 @@ pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, Decode
                 }
                 let payload = segment(bytes, &mut cursor)?;
                 let tiff = payload.strip_prefix(b"Exif\0\0").ok_or_else(unsupported)?;
-                let parsed = crate::exif::parse_presentation(tiff)?;
+                let parsed = crate::exif::parse_presentation::<OPTICS>(tiff)?;
+                optics = parsed.optics;
                 orientation = parsed.orientation;
                 exif_density = parsed.primary_density;
                 saw_exif = true;

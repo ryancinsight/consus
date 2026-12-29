@@ -1,0 +1,15 @@
+[package]
+name = "optical-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+consus-raster = { path = "../../crates/consus-raster" }
+stats_alloc = "=0.1.10"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

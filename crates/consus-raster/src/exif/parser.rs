@@ -16,7 +16,7 @@ use super::{OpticalExif, Orientation, tiff};
 /// metadata outside this contract, and [`crate::DecodeErrorKind::TooLarge`]
 /// when the bounded directory graph or an extent calculation exceeds its limit.
 pub fn parse(tiff: &[u8]) -> Result<Orientation, DecodeError> {
-    Ok(parse_presentation(tiff)?.orientation)
+    Ok(parse_presentation::<false>(tiff)?.orientation)
 }
 
 /// Parses a bounded TIFF payload and returns optical and camera EXIF metadata.
@@ -43,6 +43,19 @@ pub fn parse_optical(tiff: &[u8]) -> Result<OpticalExif, DecodeError> {
     tiff::parse_optical(tiff)
 }
 
-pub(crate) fn parse_presentation(tiff: &[u8]) -> Result<tiff::ParsedTiff, DecodeError> {
-    tiff::parse(tiff)
+/// Reads typed camera metadata alongside the normal presentation checks.
+/// Wrongly typed, duplicate or invalid optional values are omitted independently.
+/// Use [`parse_optical`] for strict field validation without presentation checks.
+///
+/// # Errors
+///
+/// Returns the same structural and presentation errors as [`parse`].
+pub fn parse_optics(tiff: &[u8]) -> Result<super::OpticalView<'_>, DecodeError> {
+    Ok(parse_presentation::<true>(tiff)?.optics)
+}
+
+pub(crate) fn parse_presentation<const OPTICS: bool>(
+    tiff: &[u8],
+) -> Result<tiff::ParsedTiff<'_>, DecodeError> {
+    tiff::parse::<OPTICS>(tiff)
 }
