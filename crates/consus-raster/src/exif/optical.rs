@@ -15,6 +15,7 @@ pub(super) const MAX_ASCII_BYTES: usize = 256;
 /// Fields are independently optional because cameras and editors may emit any
 /// subset of the tags.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OpticalExif {
     /// Camera manufacturer from IFD0 tag `0x010F` (`Make`).
     pub make: Option<String>,
@@ -41,6 +42,7 @@ pub struct OpticalExif {
 /// Names borrow at most 127 printable ASCII bytes each. Duplicate fields
 /// are suppressed. Focal-plane counts describe the sensor, not print density.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct OpticalView<'a> {
     /// IFD0 manufacturer.
     pub make: Option<&'a str>,
@@ -55,5 +57,7 @@ pub struct OpticalView<'a> {
     /// Samples along the sensor Y axis per focal-plane unit.
     pub focal_plane_y: Option<Rational>,
     /// Only inch and centimetre codes convey supported physical spacing.
+    /// `None` also stands for an absent tag, which EXIF defines as inch, and for a
+    /// wrong one. [`parse_optical`](crate::exif::parse_optical) has an error for the latter.
     pub focal_plane_unit: Option<DensityUnit>,
 }
