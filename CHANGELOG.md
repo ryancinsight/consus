@@ -13,6 +13,14 @@
   a chunk may decode to, 64 MiB if it is not given
   ([#406](https://github.com/ryancinsight/consus/issues/406)).
 
+## [consus-raster 0.7.0]
+
+### Changed
+
+- [major] `exif::OpticalView` and `exif::OpticalExif` are `#[non_exhaustive]`, so a later
+  version can add tags without a breaking change. Code that reads their fields stays as it
+  is. A pattern needs `..`, and a value of one's own starts from `Default::default()`.
+
 ## [consus-raster 0.6.3]
 
 ### Added
@@ -25,8 +33,6 @@
 - [minor] `exif::parse_optical` gives these fields as an owned `OpticalExif`. It has an
   error for a wrong field, and does not check the metadata for presentation
   ([#456](https://github.com/ryancinsight/consus/pull/456)).
-
-`OpticalView` and `OpticalExif` are `#[non_exhaustive]`, so they can get more tags.
 
 ## [consus-npy 0.6.0]
 
