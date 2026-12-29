@@ -19,7 +19,8 @@ mod wire;
 
 #[cfg(feature = "alloc")]
 pub use document::{
-    ElementType, Initializer, ModelDocument, Node, OperatorSet, TensorInfo, ValueInfo,
+    Attribute, AttributeValue, ElementType, ExecutableModel, ExecutableNode, Initializer,
+    ModelDocument, Node, OperatorSet, TensorData, TensorInfo, ValueInfo,
 };
 #[cfg(feature = "alloc")]
-pub use parse::{ParseError, ParseLimits, parse_model};
+pub use parse::{ParseError, ParseLimits, parse_executable_model, parse_model};
