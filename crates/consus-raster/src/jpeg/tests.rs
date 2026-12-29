@@ -537,6 +537,113 @@ fn resource_limits_hold_at_boundaries() {
     }
 }
 
+#[test]
+fn app2_flashpix_empty_exif_subifd_and_stuffed_eoi_pad_decode_cleanly() {
+    let base = encode_gray(&[111; 64], 8, 8, 95).expect("valid grayscale image");
+    let expected = decode(&base, limits()).expect("base decode");
+
+    // 1. Multiple APP2 FlashPix (`FPXR\0`) segments are ignored; ICC_PROFILE remains Unsupported.
+    let mut with_fpxr = Vec::with_capacity(base.len() + 32);
+    with_fpxr.extend_from_slice(&base[..2]);
+    for idx in 0_u8..2 {
+        let payload = [b'F', b'P', b'X', b'R', 0, idx, 1, 2];
+        let len = u16::try_from(payload.len() + 2).expect("len fits");
+        with_fpxr.extend_from_slice(&[0xff, 0xe2]);
+        with_fpxr.extend_from_slice(&len.to_be_bytes());
+        with_fpxr.extend_from_slice(&payload);
+    }
+    with_fpxr.extend_from_slice(&base[2..]);
+    assert_eq!(decode(&with_fpxr, limits()).expect("FPXR APP2"), expected);
+
+    let mut with_icc = Vec::with_capacity(base.len() + 20);
+    with_icc.extend_from_slice(&base[..2]);
+    let icc_payload = b"ICC_PROFILE\0\x01\x01";
+    let icc_len = u16::try_from(icc_payload.len() + 2).expect("len fits");
+    with_icc.extend_from_slice(&[0xff, 0xe2]);
+    with_icc.extend_from_slice(&icc_len.to_be_bytes());
+    with_icc.extend_from_slice(icc_payload);
+    with_icc.extend_from_slice(&base[2..]);
+    assert_eq!(
+        decode(&with_icc, limits())
+            .expect_err("ICC APP2 remains unsupported")
+            .kind(),
+        DecodeErrorKind::Unsupported
+    );
+
+    // 2. Empty ExifIFD subdirectory (0 entries, next=0) with valid IFD0 + IFD1 thumbnail decodes;
+    //    empty root IFD0 remains Malformed.
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42_u16.to_le_bytes());
+    tiff.extend_from_slice(&8_u32.to_le_bytes()); // IFD0 at 8
+    tiff.extend_from_slice(&1_u16.to_le_bytes()); // 1 entry in IFD0
+    tiff.extend_from_slice(&0x8769_u16.to_le_bytes()); // ExifIFD pointer
+    tiff.extend_from_slice(&4_u16.to_le_bytes()); // LONG
+    tiff.extend_from_slice(&1_u32.to_le_bytes());
+    tiff.extend_from_slice(&26_u32.to_le_bytes()); // ExifIFD at 26
+    tiff.extend_from_slice(&32_u32.to_le_bytes()); // next IFD (IFD1) at 32
+    // Empty ExifIFD at 26: 0 entries + next=0 (6 bytes -> ends at 32)
+    tiff.extend_from_slice(&0_u16.to_le_bytes());
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
+    // IFD1 at 32: 2 entries (0x0201 offset=62, 0x0202 len=4) + next=0 -> 30 bytes (ends at 62)
+    tiff.extend_from_slice(&2_u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0201_u16.to_le_bytes());
+    tiff.extend_from_slice(&4_u16.to_le_bytes());
+    tiff.extend_from_slice(&1_u32.to_le_bytes());
+    tiff.extend_from_slice(&62_u32.to_le_bytes());
+    tiff.extend_from_slice(&0x0202_u16.to_le_bytes());
+    tiff.extend_from_slice(&4_u16.to_le_bytes());
+    tiff.extend_from_slice(&1_u32.to_le_bytes());
+    tiff.extend_from_slice(&4_u32.to_le_bytes());
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
+    tiff.extend_from_slice(&[0xff, 0xd8, 0xff, 0xd9]);
+
+    let mut with_empty_subifd = Vec::with_capacity(base.len() + tiff.len() + 10);
+    with_empty_subifd.extend_from_slice(&base[..2]);
+    let app1_len = u16::try_from(6 + tiff.len() + 2).expect("len fits");
+    with_empty_subifd.extend_from_slice(&[0xff, 0xe1]);
+    with_empty_subifd.extend_from_slice(&app1_len.to_be_bytes());
+    with_empty_subifd.extend_from_slice(b"Exif\0\0");
+    with_empty_subifd.extend_from_slice(&tiff);
+    with_empty_subifd.extend_from_slice(&base[2..]);
+    assert_eq!(
+        decode(&with_empty_subifd, limits()).expect("empty ExifIFD + IFD1"),
+        expected
+    );
+
+    // 3. Single trailing byte-stuffed pad byte (`0xFF 0x00`) immediately before EOI decodes,
+    //    whereas unstuffed fill-ff-zero (`0xFF 0xFF 0x00`) and double stuffed pad fail.
+    let eoi_pos = base.len() - 2;
+    assert_eq!(&base[eoi_pos..], &[0xff, 0xd9]);
+    let mut with_stuffed_pad = Vec::with_capacity(base.len() + 2);
+    with_stuffed_pad.extend_from_slice(&base[..eoi_pos]);
+    with_stuffed_pad.extend_from_slice(&[0xff, 0x00, 0xff, 0xd9]);
+    assert_eq!(
+        decode(&with_stuffed_pad, limits()).expect("trailing stuffed 0xFF 0x00 pad"),
+        expected
+    );
+
+    let mut with_fill_zero = Vec::with_capacity(base.len() + 3);
+    with_fill_zero.extend_from_slice(&base[..eoi_pos]);
+    with_fill_zero.extend_from_slice(&[0xff, 0xff, 0x00, 0xff, 0xd9]);
+    assert_eq!(
+        decode(&with_fill_zero, limits())
+            .expect_err("0xFF 0xFF 0x00 before EOI must remain malformed")
+            .kind(),
+        DecodeErrorKind::Malformed
+    );
+
+    let mut with_double_pad = Vec::with_capacity(base.len() + 4);
+    with_double_pad.extend_from_slice(&base[..eoi_pos]);
+    with_double_pad.extend_from_slice(&[0xff, 0x00, 0xff, 0x00, 0xff, 0xd9]);
+    assert_eq!(
+        decode(&with_double_pad, limits())
+            .expect_err("double trailing stuffed pad must remain malformed")
+            .kind(),
+        DecodeErrorKind::Malformed
+    );
+}
+
 fn assert_decoded_contract(image: &DecodedImage, policy: DecodeLimits) -> TestCaseResult {
     let pixels = usize::try_from(image.width())
         .expect("invariant: u32 width fits usize on supported targets")

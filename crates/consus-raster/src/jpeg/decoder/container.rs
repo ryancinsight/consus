@@ -190,7 +190,16 @@ fn decode_inner<const OPTICS: bool>(
                 let _ = segment(bytes, &mut cursor)?;
                 return Err(unsupported());
             }
-            0xc8 | 0xdc | 0xde | 0xdf | 0xe2..=0xed | 0xef => {
+            0xe2 => {
+                let payload = segment(bytes, &mut cursor)?;
+                // EXIF 2.2/2.3 FlashPix extension segments (`FPXR\0`) carry
+                // non-presentation camera metadata; ICC profiles and other
+                // APP2 payloads remain rejected rather than silently ignored.
+                if !payload.starts_with(b"FPXR\0") {
+                    return Err(unsupported());
+                }
+            }
+            0xc8 | 0xdc | 0xde | 0xdf | 0xe3..=0xed | 0xef => {
                 let _ = segment(bytes, &mut cursor)?;
                 return Err(unsupported());
             }
