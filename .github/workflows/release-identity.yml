@@ -1,0 +1,26 @@
+name: Release identity
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+concurrency:
+  group: release-identity-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: "1.97.0"
+      - name: Ensure system YAML support
+        run: /usr/bin/python3 -I -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
+      - uses: ryancinsight/atlas/.github/actions/crates-identity@9fb78274132f90559a2d9af1ea0fd1692766bdcd
+        with:
+          automatic: "true"
+          require-explicit: "false"
