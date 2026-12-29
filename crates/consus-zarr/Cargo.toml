@@ -1,6 +1,6 @@
 [package]
 name = "consus-zarr"
-version = "0.7.2"
+version = "0.7.3"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -22,7 +22,7 @@ alloc = ["consus-core/alloc", "consus-io/alloc", "consus-compression/alloc", "se
 consus-core = { workspace = true }
 consus-io = { workspace = true }
 consus-compression = { workspace = true }
-eunomia = { version = "0.13.0", default-features = false }
+eunomia = { version = "0.13.18", default-features = false }
 # JSON parsing/serialization for Zarr metadata.
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
