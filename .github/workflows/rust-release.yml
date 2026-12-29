@@ -38,7 +38,7 @@ jobs:
     uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@50802ef4c975bdb1e668b94a700d8310f0348e9c
     with:
       release-gate: true
-      package: consus,consus-arrow,consus-compression,consus-core,consus-fits,consus-hdf5,consus-hdmf,consus-io,consus-mat,consus-netcdf,consus-npy,consus-nwb,consus-onnx,consus-parquet,consus-zarr
+      package: consus,consus-arrow,consus-compression,consus-core,consus-fits,consus-hdf5,consus-hdmf,consus-io,consus-mat,consus-netcdf,consus-npy,consus-nwb,consus-onnx,consus-parquet,consus-raster,consus-zarr,consus-zip
       rust-toolchain: 1.97.0
     permissions:
       contents: read
@@ -74,7 +74,7 @@ jobs:
       cohort-json: >-
         {"consus-arrow":"0.5.0","consus-compression":"0.6.2",
         "consus-core":"0.5.2","consus-fits":"0.7.1","consus-hdmf":"0.6.0","consus-io":"0.5.3",
-        "consus-mat":"0.6.1","consus-netcdf":"0.6.0","consus-npy":"0.6.0",
+        "consus-mat":"0.6.1","consus-netcdf":"0.6.0","consus-npy":"0.6.1",
         "consus-nwb":"0.6.0",
         "consus-onnx":"0.5.0","consus-parquet":"0.5.1","consus-raster":"0.7.0",
-        "consus-zip":"0.5.0"}
+        "consus-zip":"0.6.0"}
