@@ -1,5 +1,6 @@
 //! Borrowed ONNX document vocabulary.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 /// ONNX tensor element type code.
@@ -278,6 +279,21 @@ impl<'a> TensorData<'a> {
         None
     }
 
+    /// Decode `Bool` tensor elements as `Vec<bool>` from `raw_data` or `int32_data`.
+    #[must_use]
+    pub fn to_bool_vec(&self) -> Option<Vec<bool>> {
+        if self.element_type != ElementType::Bool {
+            return None;
+        }
+        if !self.raw_data.is_empty() {
+            return Some(self.raw_data.iter().map(|&b| b != 0).collect());
+        }
+        if !self.int32_data.is_empty() || self.element_count() == Some(0) {
+            return Some(self.int32_data.iter().map(|&v| v != 0).collect());
+        }
+        None
+    }
+
     /// Convert into the lightweight metadata-only [`Initializer`] summary.
     #[must_use]
     pub fn to_initializer(&self) -> Initializer<'a> {
@@ -302,6 +318,8 @@ pub enum AttributeValue<'a> {
     Bytes(&'a [u8]),
     /// Embedded tensor payload (`t`, field 5).
     Tensor(TensorData<'a>),
+    /// Embedded subgraph (`g`, field 6) used by control-flow operators such as `If`.
+    Graph(Box<ExecutableModel<'a>>),
     /// Sequence of 32-bit floats (`floats`, field 7).
     Floats(Vec<f32>),
     /// Sequence of 64-bit signed integers (`ints`, field 8).
@@ -347,6 +365,15 @@ impl<'a> AttributeValue<'a> {
     pub const fn as_tensor(&self) -> Option<&TensorData<'a>> {
         match self {
             Self::Tensor(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Return the embedded subgraph if this attribute is [`AttributeValue::Graph`].
+    #[must_use]
+    pub fn as_graph(&self) -> Option<&ExecutableModel<'a>> {
+        match self {
+            Self::Graph(g) => Some(g.as_ref()),
             _ => None,
         }
     }
@@ -437,6 +464,12 @@ impl<'a> ExecutableNode<'a> {
     #[must_use]
     pub fn attr_tensor(&self, name: &str) -> Option<&TensorData<'a>> {
         self.attribute(name).and_then(|a| a.value.as_tensor())
+    }
+
+    /// Look up a `Graph` attribute by name.
+    #[must_use]
+    pub fn attr_graph(&self, name: &str) -> Option<&ExecutableModel<'a>> {
+        self.attribute(name).and_then(|a| a.value.as_graph())
     }
 }
 

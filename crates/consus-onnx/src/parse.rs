@@ -1,5 +1,6 @@
 //! ONNX ModelProto and GraphProto decoding.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -8,6 +9,9 @@ use crate::document::{
     ModelDocument, Node, OperatorSet, TensorData, TensorInfo, ValueInfo,
 };
 use crate::wire::{FIXED32, FIXED64, LENGTH_DELIMITED, Reader, VARINT};
+
+/// Maximum nesting depth allowed for embedded `GraphProto` attributes (`If`, etc.).
+const MAX_SUBGRAPH_DEPTH: usize = 16;
 
 /// Resource bounds enforced while parsing an untrusted ONNX document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +204,7 @@ pub fn parse_executable_model(
             (4, LENGTH_DELIMITED) => model.domain = reader.string()?,
             (5, VARINT) => model.model_version = reader.varint()? as i64,
             (7, LENGTH_DELIMITED) => {
-                parse_executable_graph(reader.message()?, limits, &mut model)?;
+                parse_executable_graph(reader.message()?, limits, &mut model, 0)?;
                 graph_seen = true;
             }
             (8, LENGTH_DELIMITED) => {
@@ -226,6 +230,7 @@ fn parse_executable_graph<'a>(
     mut reader: Reader<'a>,
     limits: ParseLimits,
     model: &mut ExecutableModel<'a>,
+    depth: usize,
 ) -> Result<(), ParseError> {
     while let Some((field, wire)) = reader.next()? {
         match (field, wire) {
@@ -233,7 +238,7 @@ fn parse_executable_graph<'a>(
                 ensure_push("nodes", limits.nodes, model.nodes.len())?;
                 model
                     .nodes
-                    .push(parse_executable_node(reader.message()?, limits)?);
+                    .push(parse_executable_node(reader.message()?, limits, depth)?);
             }
             (2, LENGTH_DELIMITED) => model.graph_name = reader.string()?,
             (5, LENGTH_DELIMITED) => {
@@ -271,6 +276,7 @@ fn parse_executable_graph<'a>(
 fn parse_executable_node<'a>(
     mut reader: Reader<'a>,
     limits: ParseLimits,
+    depth: usize,
 ) -> Result<ExecutableNode<'a>, ParseError> {
     let mut node = ExecutableNode {
         name: "",
@@ -303,7 +309,7 @@ fn parse_executable_node<'a>(
             (5, LENGTH_DELIMITED) => {
                 ensure_push("node names", limits.node_names, node.attributes.len())?;
                 node.attributes
-                    .push(parse_attribute(reader.message()?, limits)?);
+                    .push(parse_attribute(reader.message()?, limits, depth)?);
             }
             (7, LENGTH_DELIMITED) => node.domain = reader.string()?,
             _ => reader.skip(wire)?,
@@ -315,6 +321,7 @@ fn parse_executable_node<'a>(
 fn parse_attribute<'a>(
     mut reader: Reader<'a>,
     limits: ParseLimits,
+    depth: usize,
 ) -> Result<Attribute<'a>, ParseError> {
     let mut name = "";
     let mut attr_type: Option<i32> = None;
@@ -322,6 +329,7 @@ fn parse_attribute<'a>(
     let mut i_val: Option<i64> = None;
     let mut s_val: Option<&'a [u8]> = None;
     let mut t_val: Option<TensorData<'a>> = None;
+    let mut g_val: Option<Box<ExecutableModel<'a>>> = None;
     let mut floats_val: Vec<f32> = Vec::new();
     let mut ints_val: Vec<i64> = Vec::new();
     let mut strings_val: Vec<&'a [u8]> = Vec::new();
@@ -334,6 +342,30 @@ fn parse_attribute<'a>(
             (3, VARINT) => i_val = Some(reader.varint()? as i64),
             (4, LENGTH_DELIMITED) => s_val = Some(reader.bytes()?),
             (5, LENGTH_DELIMITED) => t_val = Some(parse_tensor_data(reader.message()?, limits)?),
+            (6, LENGTH_DELIMITED) => {
+                if depth >= MAX_SUBGRAPH_DEPTH {
+                    return Err(ParseError::LimitExceeded {
+                        resource: "subgraph depth",
+                        limit: MAX_SUBGRAPH_DEPTH,
+                        actual: depth + 1,
+                    });
+                }
+                let mut sub = Box::new(ExecutableModel {
+                    ir_version: 0,
+                    producer_name: "",
+                    producer_version: "",
+                    domain: "",
+                    model_version: 0,
+                    graph_name: "",
+                    inputs: Vec::new(),
+                    outputs: Vec::new(),
+                    nodes: Vec::new(),
+                    initializers: Vec::new(),
+                    operator_sets: Vec::new(),
+                });
+                parse_executable_graph(reader.message()?, limits, &mut sub, depth + 1)?;
+                g_val = Some(sub);
+            }
             (7, FIXED32) => {
                 ensure_push("attribute values", limits.node_names, floats_val.len())?;
                 floats_val.push(f32::from_bits(reader.fixed32()?));
@@ -377,6 +409,10 @@ fn parse_attribute<'a>(
             Some(t) => AttributeValue::Tensor(t),
             None => AttributeValue::Unknown(4),
         },
+        Some(5) => match g_val {
+            Some(g) => AttributeValue::Graph(g),
+            None => AttributeValue::Unknown(5),
+        },
         Some(6) => AttributeValue::Floats(floats_val),
         Some(7) => AttributeValue::Ints(ints_val),
         Some(8) => AttributeValue::ByteStrings(strings_val),
@@ -391,6 +427,8 @@ fn parse_attribute<'a>(
                 AttributeValue::Bytes(v)
             } else if let Some(t) = t_val {
                 AttributeValue::Tensor(t)
+            } else if let Some(g) = g_val {
+                AttributeValue::Graph(g)
             } else if !floats_val.is_empty() {
                 AttributeValue::Floats(floats_val)
             } else if !ints_val.is_empty() {
@@ -1014,5 +1052,77 @@ mod tests {
 
         assert_eq!(parsed.initializers[0].to_f32_vec(), Some(vec![1.5, -2.5]));
         assert_eq!(parsed.initializers[1].to_f64_vec(), Some(vec![3.25]));
+    }
+
+    #[test]
+    fn parses_nested_graph_attribute_and_bool_tensor() {
+        let mut bool_tensor = integer(1, 2);
+        bool_tensor.extend(integer(2, 9)); // BOOL
+        bool_tensor.extend(bytes(9, &[0, 1]));
+
+        let mut const_attr = bytes(1, b"value");
+        const_attr.extend(bytes(5, &bool_tensor));
+        const_attr.extend(integer(20, 4));
+
+        let mut inner_node = bytes(2, b"out");
+        inner_node.extend(bytes(4, b"Constant"));
+        inner_node.extend(bytes(5, &const_attr));
+
+        let mut sub_graph = bytes(1, &inner_node);
+        sub_graph.extend(bytes(2, b"then_g"));
+        sub_graph.extend(bytes(12, &value_info("out", &[2])));
+
+        let mut attr_then = bytes(1, b"then_branch");
+        attr_then.extend(bytes(6, &sub_graph));
+        attr_then.extend(integer(20, 5));
+
+        let mut if_node = bytes(1, b"cond");
+        if_node.extend(bytes(2, b"res"));
+        if_node.extend(bytes(4, b"If"));
+        if_node.extend(bytes(5, &attr_then));
+
+        let mut root_graph = bytes(1, &if_node);
+        root_graph.extend(bytes(2, b"root"));
+        root_graph.extend(bytes(11, &value_info("cond", &[1])));
+        root_graph.extend(bytes(12, &value_info("res", &[2])));
+
+        let mut model = integer(1, 8);
+        model.extend(bytes(7, &root_graph));
+
+        let parsed = parse_executable_model(&model, ParseLimits::default())
+            .expect("nested graph attribute parses");
+        let then_g = parsed.nodes[0]
+            .attr_graph("then_branch")
+            .expect("graph attr");
+        assert_eq!(then_g.graph_name, "then_g");
+        assert_eq!(then_g.nodes.len(), 1);
+        let t = then_g.nodes[0]
+            .attr_tensor("value")
+            .expect("bool tensor attr");
+        assert_eq!(t.to_bool_vec(), Some(vec![false, true]));
+    }
+
+    #[test]
+    fn rejects_excessive_subgraph_nesting_depth() {
+        let mut inner = bytes(2, b"leaf");
+        for _ in 0..=MAX_SUBGRAPH_DEPTH {
+            let mut attr = bytes(1, b"then_branch");
+            attr.extend(bytes(6, &inner));
+            attr.extend(integer(20, 5));
+            let mut node = bytes(4, b"If");
+            node.extend(bytes(5, &attr));
+            inner = bytes(1, &node);
+        }
+        let mut model = integer(1, 8);
+        model.extend(bytes(7, &inner));
+
+        assert!(matches!(
+            parse_executable_model(&model, ParseLimits::default()),
+            Err(ParseError::LimitExceeded {
+                resource: "subgraph depth",
+                limit: MAX_SUBGRAPH_DEPTH,
+                ..
+            })
+        ));
     }
 }

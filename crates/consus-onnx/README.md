@@ -8,7 +8,7 @@ protobuf code generator.
 
 ```toml
 [dependencies]
-consus-onnx = { version = "0.5", default-features = false }
+consus-onnx = { version = "0.6", default-features = false }
 ```
 
 ## Copy behavior
