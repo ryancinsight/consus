@@ -44,6 +44,7 @@ pub(super) struct PresentationMetadata {
     pub(super) primary_density: PixelDensity,
     pub(super) thumbnail_density: PixelDensity,
     pub(super) jpeg_compression: bool,
+    uncalibrated: bool,
     pub(super) thumbnail_offset: Option<usize>,
     pub(super) thumbnail_length: Option<usize>,
 }
@@ -141,11 +142,11 @@ fn push_directory(
     Ok(())
 }
 
-pub(in super::super) fn parse<const OPTICS: bool>(
+pub(in super::super) fn parse<const OPTICS: bool, const BASE: bool>(
     tiff: &[u8],
 ) -> Result<ParsedTiff<'_>, DecodeError> {
     let mut collector = OpticalCollector::default();
-    let mut parsed = parse_with::<false, OPTICS>(tiff, &mut collector)?;
+    let mut parsed = parse_with::<false, OPTICS, BASE>(tiff, &mut collector)?;
     if OPTICS {
         parsed.optics = collector.view();
     }
@@ -154,11 +155,11 @@ pub(in super::super) fn parse<const OPTICS: bool>(
 
 pub(in super::super) fn parse_optical(tiff: &[u8]) -> Result<OpticalExif, DecodeError> {
     let mut collector = OpticalCollector::default();
-    parse_with::<true, true>(tiff, &mut collector)?;
+    parse_with::<true, true, false>(tiff, &mut collector)?;
     Ok(collector.owned())
 }
 
-fn parse_with<'data, const STRICT: bool, const OPTICS: bool>(
+fn parse_with<'data, const STRICT: bool, const OPTICS: bool, const BASE: bool>(
     tiff: &'data [u8],
     collector: &mut OpticalCollector<'data>,
 ) -> Result<ParsedTiff<'data>, DecodeError> {
@@ -212,13 +213,22 @@ fn parse_with<'data, const STRICT: bool, const OPTICS: bool>(
             pending_kinds: &mut pending_kinds,
             pending_len: &mut pending_len,
         };
-        parse_directory::<STRICT, OPTICS>(directory, collector)?;
+        parse_directory::<STRICT, OPTICS, BASE>(directory, collector)?;
     }
 
     if !STRICT {
+        // Some mobile editors retain Compression and density after removing
+        // both JPEG extent tags. A single dangling tag still fails validation.
+        if BASE
+            && presentation.thumbnail_offset.is_none()
+            && presentation.thumbnail_length.is_none()
+        {
+            presentation.jpeg_compression = false;
+        }
         metadata::validate(tiff, &presentation)?;
     }
     Ok(ParsedTiff {
+        uncalibrated: presentation.uncalibrated,
         optics: OpticalView::default(),
         orientation: orientation.unwrap_or_default(),
         primary_density: presentation.primary_density.physical(),
@@ -226,12 +236,13 @@ fn parse_with<'data, const STRICT: bool, const OPTICS: bool>(
 }
 
 pub(crate) struct ParsedTiff<'a> {
+    pub(crate) uncalibrated: bool,
     pub(crate) optics: OpticalView<'a>,
     pub(crate) orientation: Orientation,
     pub(crate) primary_density: Option<super::super::PixelDensity>,
 }
 
-fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
+fn parse_directory<'data, const STRICT: bool, const OPTICS: bool, const BASE: bool>(
     context: DirectoryContext<'_, 'data>,
     collector: &mut OpticalCollector<'data>,
 ) -> Result<(), DecodeError> {
@@ -246,7 +257,7 @@ fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
         pending_kinds,
         pending_len,
     } = context;
-    if offset < 8 || !offset.is_multiple_of(2) {
+    if offset < 8 || (!BASE && !offset.is_multiple_of(2)) {
         return Err(malformed());
     }
     let directory = tiff.get(offset..).ok_or_else(malformed)?;
@@ -264,6 +275,7 @@ fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
     }
 
     let entries_table = directory.get(2..entries_end).ok_or_else(malformed)?;
+    let mut saw_color = false;
     for entry in entries_table.chunks_exact(12) {
         let tag = order.read_short(entry)?;
         let field_type = order.read_short(entry.get(2..).ok_or_else(malformed)?)?;
@@ -279,7 +291,7 @@ fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
                 usize::try_from(order.read_long(entry.get(8..).ok_or_else(malformed)?)?)
                     .map_err(|_| too_large())?;
             let end = value_offset.checked_add(size).ok_or_else(too_large)?;
-            if value_offset < 8 || !value_offset.is_multiple_of(2) {
+            if value_offset < 8 || (!BASE && !value_offset.is_multiple_of(2)) {
                 return Err(malformed());
             }
             tiff.get(value_offset..end).ok_or_else(malformed)?
@@ -295,6 +307,21 @@ fn parse_directory<'data, const STRICT: bool, const OPTICS: bool>(
         // The strict optical-only API follows exactly one root ExifIFD.
         // In combined mode presentation parsing already follows this pointer.
         if STRICT && !(kind == DirectoryKind::Root && tag == 0x8769) {
+            continue;
+        }
+        if BASE && tag == 0xa001 && core::mem::replace(&mut saw_color, true) {
+            return Err(malformed());
+        }
+        // A byte slice requires no aligned loads. All lengths, offsets and
+        // graph limits above still apply to packed camera metadata.
+        if BASE
+            && kind == DirectoryKind::Exif
+            && tag == 0xa001
+            && field_type == 3
+            && count == 1
+            && order.read_short(value)? == u16::MAX
+        {
+            metadata.uncalibrated = true;
             continue;
         }
         parse_entry(EntryContext {
