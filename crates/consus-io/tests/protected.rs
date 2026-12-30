@@ -212,21 +212,21 @@ fn acl(path: &Path, action: &str) -> String {
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $p = $env:SYNTHETIC_FILE
-$a = Get-Acl -LiteralPath $p
+$a = [IO.File]::GetAccessControl($p)
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow')
 if ($env:STEP -eq 'protect') {
   $a.SetAccessRuleProtection($true,$false)
   $a.SetAccessRule($rule)
-  Set-Acl -LiteralPath $p -AclObject $a
+  [IO.File]::SetAccessControl($p,$a)
 }
 if ($env:STEP -eq 'inherit') {
   $a.SetAccessRuleProtection($false,$true)
-  Set-Acl -LiteralPath $p -AclObject $a
+  [IO.File]::SetAccessControl($p,$a)
 }
-$a = Get-Acl -LiteralPath $p
+$a = [IO.File]::GetAccessControl($p)
 if ($env:STEP -ne 'inherit' -and (!$a.AreAccessRulesProtected -or $a.Access.Count -ne 1 -or $a.Access[0].IsInherited)) { throw 'ACL widened' }
-$a.Sddl
+$a.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group)
 "#;
     let out = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
