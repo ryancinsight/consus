@@ -9,8 +9,9 @@ use windows_sys::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
     Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
-        LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SE_DACL_PRESENT, SE_DACL_PROTECTED,
-        SECURITY_ATTRIBUTES,
+        LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SE_DACL_AUTO_INHERIT_REQ,
+        SE_DACL_AUTO_INHERITED, SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+        SetSecurityDescriptorControl,
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_ENCRYPTED,
@@ -82,6 +83,20 @@ fn descriptor(file: &File, info: u32) -> io::Result<Vec<u32>> {
 }
 
 impl Policy {
+    pub(super) fn mismatch(&self, actual: &Self) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "staged access mismatch (control {:04x} -> {:04x}, descriptor words {} -> {}, label match {})",
+                self.descriptor[0] >> 16,
+                actual.descriptor[0] >> 16,
+                self.descriptor.len(),
+                actual.descriptor.len(),
+                self.label == actual.label
+            ),
+        )
+    }
+
     pub(crate) fn read(file: &File) -> io::Result<Self> {
         let meta = file.metadata()?;
         check_leaf(&meta)?;
@@ -131,15 +146,28 @@ impl Policy {
         parent: &Path,
     ) -> io::Result<NamedTempFile> {
         let protected = (self.descriptor[0] >> 16) as u16 & SE_DACL_PROTECTED != 0;
+        // Request automatic-inheritance bookkeeping when the original
+        // has it. Keep SE_DACL_PROTECTED and every ACE intact, then
+        // compare the actual resulting descriptor before exposing a sink.
+        let mut requested;
+        let security = if protected {
+            requested = self.descriptor.clone();
+            let sd = requested.as_mut_ptr().cast();
+            if (requested[0] >> 16) as u16 & SE_DACL_AUTO_INHERITED != 0
+                // SAFETY: owned writable copy of the aligned kernel descriptor.
+                && unsafe { SetSecurityDescriptorControl(sd, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERIT_REQ) } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            sd
+        } else {
+            null_mut()
+        };
         let attributes = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             // An unprotected file must exactly match ordinary inheritance.
             // Reject any mismatch while the stage is still empty.
-            lpSecurityDescriptor: if protected {
-                self.descriptor.as_ptr().cast_mut().cast()
-            } else {
-                null_mut()
-            },
+            lpSecurityDescriptor: security,
             bInheritHandle: 0,
         };
         builder.make_in(parent, |path| {

@@ -31,6 +31,26 @@ jobs:
       - run: cargo test --locked -p consus-io --features staged staged::tests
       - run: cargo test --locked -p consus-io --features protected
       - run: cargo test --locked -p consus-hdf5 --test staged_save
+      - name: Guarded heap high-water marks
+        run: cargo test --locked --release -p consus-io --features protected --test guard_memory -- --nocapture
+      - name: Measure guarded replacement in rotating batches
+        run: cargo test --locked --release -p consus-io --features protected --test guard_cost -- --ignored --nocapture
+      - name: Check out the original protected implementation for the initial comparison
+        if: github.event.pull_request.number == 480
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 178491b5cfc93de82aeda4429b81ee44da0671a7
+          path: control
+          persist-credentials: false
+      - name: Repeat in reverse order against the original protected implementation
+        if: github.event.pull_request.number == 480
+        shell: bash
+        run: |
+          cp crates/consus-io/tests/guard_cost.rs control/crates/consus-io/tests/
+          for tree in control control .; do
+            echo "Measuring $tree"
+            (cd "$tree" && cargo test --locked --release -p consus-io --features protected --test guard_cost -- --ignored --nocapture)
+          done
 
   ritk:
     name: RITK subject recovery

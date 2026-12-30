@@ -51,7 +51,11 @@ pub(crate) fn open(path: &Path, write: bool) -> io::Result<File> {
 
 impl Policy {
     pub(crate) fn verify(&self, file: &File) -> io::Result<()> {
-        if Self::read(file)? != *self {
+        let actual = Self::read(file)?;
+        if actual != *self {
+            #[cfg(windows)]
+            return Err(self.mismatch(&actual));
+            #[cfg(unix)]
             return Err(io::Error::new(
                 ErrorKind::PermissionDenied,
                 "staged access mismatch",

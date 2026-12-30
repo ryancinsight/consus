@@ -350,3 +350,26 @@ fn kill_guarded_stream_before_and_after_visibility() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn protected_guard_rechecks_separate_source_and_same_size_bytes() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let target = dir.path().join("target");
+    fs::write(&target, b"original")?;
+    let other = dir.path().join("source");
+    fs::write(&other, b"original")?;
+    for source in [&other, &target] {
+        let time = source.metadata()?.modified()?;
+        let mut edit = StagedWrite::replace_preserving(&target)?.guard(Source::open(source)?);
+        edit.stream().write_all(b"discard")?;
+        fs::write(source, b"modified")?;
+        fs::File::options()
+            .write(true)
+            .open(source)?
+            .set_modified(time)?;
+        assert!(edit.commit_visible().is_err());
+        assert_eq!(fs::read(source)?, b"modified");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    }
+    Ok(())
+}

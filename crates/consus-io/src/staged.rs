@@ -98,7 +98,16 @@ fn stamp(file: &File) -> io::Result<Stamp> {
     let size = before.len();
     let modified = before.modified()?;
     let mut digest = Sha256::new();
-    let mut scratch = vec![0; 64 * 1024];
+    // Keep small amendments off the heap. Large files still stream in
+    // bounded blocks, including the second digest under the source lock.
+    let mut small = [0; 4096];
+    let mut large;
+    let scratch: &mut [u8] = if size <= small.len() as u64 {
+        &mut small
+    } else {
+        large = vec![0; size.min(64 * 1024) as usize];
+        &mut large
+    };
     let mut pos = 0;
     while pos < size {
         let n = usize::try_from(size - pos)
@@ -153,14 +162,32 @@ impl Source {
         StagedWrite::new(path, Mode::Replace).map(|stage| stage.guard(self))
     }
 
-    fn lock_and_check(&self) -> io::Result<()> {
+    fn lock_and_check(&self, checked_at_install: bool) -> io::Result<()> {
         let file = self.handle.as_file();
         file.try_lock()?;
-        if stamp(file)? != self.original || regular(&self.path)? != self.handle {
+        if stamp(file)? != self.original
+            || (!checked_at_install && regular(&self.path)? != self.handle)
+        {
             return Err(conflict());
         }
         Ok(())
     }
+}
+
+// Check a name against a live pinned file. On Unix an lstat and fstat
+// suffice, since the open descriptor prevents inode reuse. Never follow
+// a substituted final link or open a replacement device for this check.
+#[cfg(all(unix, feature = "protected"))]
+fn matches_name(path: &Path, pinned: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let entry = fs::symlink_metadata(path)?;
+    let expected = pinned.metadata()?;
+    Ok(entry.is_file() && entry.dev() == expected.dev() && entry.ino() == expected.ino())
+}
+
+#[cfg(all(windows, feature = "protected"))]
+fn matches_name(path: &Path, pinned: &File) -> io::Result<bool> {
+    Ok(Handle::from_file(open_regular(path)?)? == Handle::from_file(pinned.try_clone()?)?)
 }
 
 /// Owned positioned sink. Drop abandons the transaction. A failed write
@@ -261,7 +288,7 @@ impl StagedWrite {
         let original = Handle::from_file(file)?;
         let temp = Self::sibling(&target, |builder, parent| policy.create(builder, parent))?;
         policy.verify(temp.as_file())?;
-        if Handle::from_file(open_regular(&target)?)? != original {
+        if !matches_name(&target, original.as_file())? {
             return Err(conflict());
         }
         policy.verify(original.as_file())?;
@@ -325,12 +352,12 @@ impl StagedWrite {
         }
     }
 
-    fn reopen(&self, path: &Path) -> io::Result<Handle> {
+    fn matches_entry(&self, path: &Path, pinned: &File) -> io::Result<bool> {
         #[cfg(feature = "protected")]
         if self.protected.is_some() {
-            return Handle::from_file(open_regular(path)?);
+            return matches_name(path, pinned);
         }
-        regular(path)
+        Ok(Handle::from_file(pinned.try_clone()?)? == regular(path)?)
     }
 
     fn install(mut self, sync_file: fn(&File) -> io::Result<()>) -> io::Result<()> {
@@ -339,41 +366,54 @@ impl StagedWrite {
         }
         Write::flush(self.temp.as_file_mut())?;
         sync_file(self.temp.as_file())?;
-        let current = match self.mode {
+        let opened = match self.mode {
             Mode::Create => None,
-            Mode::Replace => match self.reopen(&self.target) {
+            #[cfg(feature = "protected")]
+            Mode::Replace if self.protected.is_some() => None,
+            Mode::Replace => match regular(&self.target) {
                 Ok(handle) => Some(handle),
                 Err(e) if e.kind() == ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
             },
         };
+        // Protected writes already pin the exact writable target. Lock that
+        // inode and revalidate its name immediately before the rename.
+        let current = opened.as_ref();
+        #[cfg(feature = "protected")]
+        let current = current.or_else(|| self.protected.as_ref().map(|(old, _)| old));
         // Try, never wait on a second file (crossed source/destination pairs).
         // Lock the old inode through rename. A stale waiter must recheck identity.
-        if let Some(old) = &current
+        if let Some(old) = current
             && self.source.as_ref().is_none_or(|s| s.handle != *old)
         {
             old.as_file().try_lock()?;
         }
         if let Some(source) = &self.source {
-            source.lock_and_check()?;
+            // Only a same-path, same-inode guard shares the final name
+            // check. A distinct source (even a hard link) needs its own.
+            let same = source.path == self.target && current == Some(&source.handle);
+            source.lock_and_check(same)?;
         }
-        let stage = Handle::from_file(self.temp.as_file().try_clone()?)?;
-        if stage != self.reopen(self.temp.path())? {
+        if !self.matches_entry(self.temp.path(), self.temp.as_file())? {
             // Never clean up a different entry on detected name substitution.
             self.temp.disable_cleanup(true);
             return Err(conflict());
         }
-        drop(stage);
         #[cfg(feature = "protected")]
         if let Some((original, policy)) = &self.protected {
-            if current.as_ref() != Some(original) {
-                return Err(conflict());
-            }
             policy.verify(original.as_file())?;
             policy.verify(self.temp.as_file())?;
         }
-        if let Some(old) = &current {
-            if self.reopen(&self.target)? != *old {
+        if let Some(old) = current {
+            #[cfg(feature = "protected")]
+            let same = if self.protected.is_some() {
+                matches_name(&self.target, old.as_file())?
+            } else {
+                regular(&self.target)? == *old
+            };
+            #[cfg(not(feature = "protected"))]
+            let same = regular(&self.target)? == *old;
+            if !same {
                 return Err(conflict());
             }
             #[cfg(unix)]
