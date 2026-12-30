@@ -3,6 +3,10 @@
 //! renames or writes in the last check-to-rename interval. See the README.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "protected")]
+use crate::access::Policy;
+#[cfg(all(windows, feature = "protected"))]
+use crate::access::matches_name;
 use crate::{ReadAt, WriteAt};
 use same_file::Handle;
 use sha2::{Digest, Sha256};
@@ -73,6 +77,13 @@ fn regular(path: &Path) -> io::Result<Handle> {
     Handle::from_file(File::open(path)?)
 }
 
+/// Open only a regular file without following the final link or reparse point.
+/// The parent directory must be trusted and stable. Missing files return NotFound.
+#[cfg(feature = "protected")]
+pub fn open_regular(path: impl AsRef<Path>) -> io::Result<File> {
+    crate::access::open(path.as_ref(), false)
+}
+
 fn conflict() -> io::Error {
     io::Error::other("staged write conflict: source or destination changed")
 }
@@ -89,7 +100,16 @@ fn stamp(file: &File) -> io::Result<Stamp> {
     let size = before.len();
     let modified = before.modified()?;
     let mut digest = Sha256::new();
-    let mut scratch = vec![0; 64 * 1024];
+    // Keep small amendments off the heap. Large files still stream in
+    // bounded blocks, including the second digest under the source lock.
+    let mut small = [0; 4096];
+    let mut large;
+    let scratch: &mut [u8] = if size <= small.len() as u64 {
+        &mut small
+    } else {
+        large = vec![0; size.min(64 * 1024) as usize];
+        &mut large
+    };
     let mut pos = 0;
     while pos < size {
         let n = usize::try_from(size - pos)
@@ -144,14 +164,27 @@ impl Source {
         StagedWrite::new(path, Mode::Replace).map(|stage| stage.guard(self))
     }
 
-    fn lock_and_check(&self) -> io::Result<()> {
+    fn lock_and_check(&self, checked_at_install: bool) -> io::Result<()> {
         let file = self.handle.as_file();
         file.try_lock()?;
-        if stamp(file)? != self.original || regular(&self.path)? != self.handle {
+        if stamp(file)? != self.original
+            || (!checked_at_install && regular(&self.path)? != self.handle)
+        {
             return Err(conflict());
         }
         Ok(())
     }
+}
+
+// Check a name against a live pinned file. On Unix an lstat and fstat
+// suffice, since the open descriptor prevents inode reuse. Never follow
+// a substituted final link or open a replacement device for this check.
+#[cfg(all(unix, feature = "protected"))]
+fn matches_name(path: &Path, pinned: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let entry = fs::symlink_metadata(path)?;
+    let expected = pinned.metadata()?;
+    Ok(entry.is_file() && entry.dev() == expected.dev() && entry.ino() == expected.ino())
 }
 
 /// Owned positioned sink. Drop abandons the transaction. A failed write
@@ -162,6 +195,8 @@ pub struct StagedWrite {
     mode: Mode,
     source: Option<Source>,
     failed: bool,
+    #[cfg(feature = "protected")]
+    protected: Option<(Handle, Policy)>,
 }
 
 impl WriteAt for StagedWrite {
@@ -178,25 +213,44 @@ impl WriteAt for StagedWrite {
     }
 }
 
+struct Stream<'a>(&'a mut StagedWrite);
+
+impl Write for Stream<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let result = self.0.temp.as_file_mut().write(bytes);
+        self.0.failed |= result
+            .as_ref()
+            .is_err_and(|e| e.kind() != ErrorKind::Interrupted)
+            || (!bytes.is_empty() && matches!(result, Ok(0)));
+        result
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let result = Write::flush(self.0.temp.as_file_mut());
+        self.0.failed |= result.is_err();
+        result
+    }
+}
+
 impl StagedWrite {
-    /// Allocate a private, dot-prefixed temporary beside the destination.
+    /// Allocate a dot-prefixed temporary in a trusted directory.
     pub fn new(path: impl AsRef<Path>, mode: Mode) -> io::Result<Self> {
         let target = absolute(path.as_ref())?;
-        let parent = target.parent().ok_or(ErrorKind::InvalidInput)?;
-        let mut builder = Builder::new();
-        builder.prefix(".consus-").rand_bytes(16);
-        #[cfg(unix)]
-        let temp = builder.tempfile_in(parent)?;
-        #[cfg(windows)]
-        let temp = builder.make_in(parent, |path| {
-            use std::os::windows::fs::OpenOptionsExt;
-            const HIDDEN: u32 = 2;
-            File::options()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .attributes(HIDDEN)
-                .open(path)
+        let temp = Self::sibling(&target, |builder, parent| {
+            #[cfg(unix)]
+            let temp = builder.tempfile_in(parent)?;
+            #[cfg(windows)]
+            let temp = builder.make_in(parent, |path| {
+                use std::os::windows::fs::OpenOptionsExt;
+                const HIDDEN: u32 = 2;
+                File::options()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .attributes(HIDDEN)
+                    .open(path)
+            })?;
+            Ok(temp)
         })?;
         Ok(Self {
             temp,
@@ -204,7 +258,52 @@ impl StagedWrite {
             mode,
             source: None,
             failed: false,
+            #[cfg(feature = "protected")]
+            protected: None,
         })
+    }
+
+    fn sibling(
+        target: &Path,
+        create: impl FnOnce(&Builder<'_, '_>, &Path) -> io::Result<NamedTempFile>,
+    ) -> io::Result<NamedTempFile> {
+        let parent = target.parent().ok_or(ErrorKind::InvalidInput)?;
+        let mut builder = Builder::new();
+        builder.prefix(".consus-").rand_bytes(16);
+        create(&builder, parent)
+    }
+
+    /// Require an existing writable regular file and preserve its supported access
+    /// policy. Failure never falls back to ordinary replacement or creation.
+    /// See the platform limits in the crate README. Attach a Source guard for
+    /// content-sensitive edits. Keep the directory and access policy stable.
+    #[cfg(feature = "protected")]
+    pub fn replace_preserving(path: impl AsRef<Path>) -> io::Result<Self> {
+        let target = absolute(path.as_ref())?;
+        let file = crate::access::open(&target, true)?;
+        let policy = Policy::read(&file)?;
+        let original = Handle::from_file(file)?;
+        let temp = Self::sibling(&target, |builder, parent| policy.create(builder, parent))?;
+        policy.verify(temp.as_file())?;
+        if !matches_name(&target, original.as_file())? {
+            return Err(conflict());
+        }
+        policy.verify(original.as_file())?;
+        Ok(Self {
+            temp,
+            target,
+            mode: Mode::Replace,
+            source: None,
+            failed: false,
+            protected: Some((original, policy)),
+        })
+    }
+
+    /// Sequential adapter at the current cursor. Use exclusively during encoding,
+    /// as positioned operations can move the cursor. Flush any outer buffer and
+    /// abandon the transaction on every producer error.
+    pub fn stream(&mut self) -> impl Write + '_ {
+        Stream(self)
     }
 
     /// Require the designated source to match its snapshot at commit.
@@ -250,35 +349,72 @@ impl StagedWrite {
         }
     }
 
+    fn matches_entry(&self, path: &Path, pinned: &File) -> io::Result<bool> {
+        #[cfg(feature = "protected")]
+        if self.protected.is_some() {
+            return matches_name(path, pinned);
+        }
+        Ok(Handle::from_file(pinned.try_clone()?)? == regular(path)?)
+    }
+
     fn install(mut self, sync_file: fn(&File) -> io::Result<()>) -> io::Result<()> {
         if self.failed {
             return Err(io::Error::other("staged sink had an earlier write failure"));
         }
         Write::flush(self.temp.as_file_mut())?;
         sync_file(self.temp.as_file())?;
-        let current = match self.mode {
+        let opened = match self.mode {
             Mode::Create => None,
+            #[cfg(feature = "protected")]
+            Mode::Replace if self.protected.is_some() => None,
             Mode::Replace => match regular(&self.target) {
                 Ok(handle) => Some(handle),
                 Err(e) if e.kind() == ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
             },
         };
+        // Protected writes already pin the exact writable target. Lock that
+        // inode and revalidate its name immediately before the rename.
+        let current = opened.as_ref();
+        #[cfg(feature = "protected")]
+        let current = current.or_else(|| self.protected.as_ref().map(|(old, _)| old));
         // Try, never wait on a second file (crossed source/destination pairs).
         // Lock the old inode through rename. A stale waiter must recheck identity.
-        if let Some(old) = &current
+        if let Some(old) = current
             && self.source.as_ref().is_none_or(|s| s.handle != *old)
         {
             old.as_file().try_lock()?;
         }
         if let Some(source) = &self.source {
-            source.lock_and_check()?;
+            // Only a same-path, same-inode guard shares the final name
+            // check. A distinct source (even a hard link) needs its own.
+            let same = source.path == self.target && current == Some(&source.handle);
+            source.lock_and_check(same)?;
         }
-        if Handle::from_file(self.temp.as_file().try_clone()?)? != regular(self.temp.path())? {
-            return Err(conflict());
+        match self.matches_entry(self.temp.path(), self.temp.as_file()) {
+            Ok(true) => {}
+            result => {
+                // An inaccessible entry could also be a substitution.
+                // Only unlink a sibling whose identity we could verify.
+                self.temp.disable_cleanup(true);
+                return Err(result.err().unwrap_or_else(conflict));
+            }
         }
-        if let Some(old) = &current {
-            if regular(&self.target)? != *old {
+        #[cfg(feature = "protected")]
+        if let Some((original, policy)) = &self.protected {
+            policy.verify(original.as_file())?;
+            policy.verify(self.temp.as_file())?;
+        }
+        if let Some(old) = current {
+            #[cfg(feature = "protected")]
+            let same = if self.protected.is_some() {
+                matches_name(&self.target, old.as_file())?
+            } else {
+                regular(&self.target)? == *old
+            };
+            #[cfg(not(feature = "protected"))]
+            let same = regular(&self.target)? == *old;
+            if !same {
                 return Err(conflict());
             }
             #[cfg(unix)]

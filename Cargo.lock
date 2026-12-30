@@ -404,14 +404,16 @@ dependencies = [
 
 [[package]]
 name = "consus-io"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "consus-core",
  "memmap2",
  "proptest",
+ "rustix",
  "same-file",
  "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
