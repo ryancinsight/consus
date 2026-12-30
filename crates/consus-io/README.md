@@ -29,8 +29,8 @@ integrations remain outside Consus.
 the mapping itself, so callers that want to avoid a copy can borrow from it
 directly.
 
-`MmapReader::from_file` contains one of the two `unsafe` blocks in the
-workspace: `memmap2::Mmap::map` is unsafe because the mapping is invalidated if
+`MmapReader::from_file` calls `memmap2::Mmap::map` in an `unsafe` block.
+The mapping is invalidated if
 the backing file is truncated while the reader is alive. The safety contract is
 documented at the call site and in the module docs.
 
@@ -45,7 +45,7 @@ pass a `staged::StagedWrite` by value to a positioned encoder. Finish the
 encoder, verify its returned sink through `view()`, then consume it with
 `commit()`. Propagate every encoder error. Drop removes the sibling on
 ordinary abandonment, subject to filesystem permissions. After abrupt
-termination a private `.consus-*` file may remain. It can contain sensitive
+termination a dot-prefixed `.consus-*` file may remain. It can contain sensitive
 data. Restrict directory access and remove orphans only after excluding
 active writers. No automatic replay or age-based deletion occurs.
 
@@ -78,3 +78,35 @@ active writers. No automatic replay or age-based deletion occurs.
   A successful commit returns `Published`, including a distinct outcome for
   parent sync failure after visibility. Windows reports `FileOnly`.
   Neither return value certifies storage hardware against power loss.
+
+
+### Opt-in access preservation
+
+Enable `protected` for `staged::open_regular` and
+`StagedWrite::replace_preserving`. Use the latter only for an existing,
+readable and writable regular file. This rejects missing files, final links,
+unsupported policies and mismatches. It never falls back to creation. For
+an absent destination use ordinary `Mode::Create` in a trusted directory.
+The directory must already provide appropriate protection for new files.
+
+* Access is inspected before exposing the empty exclusive sibling. Publication
+  checks the pinned target identity and rechecks both access policies under
+  the normal commit protocol. Use `guard(source)` for content changes.
+  Propagate every producer error and flush any buffer wrapping `stream()`
+  before consuming the stage.
+* Linux and macOS require matching owner and group, owner read/write,
+  a single link and no special mode bits. The initial 0600 sibling must
+  pass inspection before setting and checking the exact mode. Reject Linux
+  files with listed xattrs (including access ACLs) and Darwin extended ACLs,
+  including ACLs inherited on staging. Other Unix replacements fail closed.
+* Windows requires persistent ACL support. Refuse reparse points, alternate
+  stream names, multiple hard links, encrypted or read-only files and null
+  DACLs. Pass a protected descriptor at CREATE_NEW. Unprotected targets must
+  match ordinary inheritance. Compare owner, group, DACL, protection controls
+  and integrity label on the handles. Descriptor normalization may cause a
+  conservative refusal.
+* Use stable local directories, a single cooperating writer and stable
+  security policy throughout. Exclude hostile path changes, unrelated
+  metadata, alternate stream contents, custom mandatory or central policies,
+  audit SACLs, and arbitrary external writes. No repair after rename.
+  The same visibility, orphan and durability limitations above apply.

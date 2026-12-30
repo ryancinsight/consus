@@ -40,6 +40,8 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(all(feature = "protected", any(unix, windows)))]
+mod access;
 pub mod io;
 #[cfg(all(feature = "staged", any(unix, windows)))]
 pub mod staged;

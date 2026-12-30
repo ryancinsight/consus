@@ -48,7 +48,7 @@ consus-netcdf = { path = "crates/consus-netcdf", version = "0.6.1", default-feat
 consus-parquet = { path = "crates/consus-parquet", version = "0.5.1", default-features = false }
 consus-arrow = { path = "crates/consus-arrow", version = "0.5.0", default-features = false }
 consus-compression = { path = "crates/consus-compression", version = "0.6.2", default-features = false }
-consus-io = { path = "crates/consus-io", version = "0.5.3", default-features = false }
+consus-io = { path = "crates/consus-io", version = "0.5.4", default-features = false }
 consus-npy = { path = "crates/consus-npy", version = "0.6.1" }
 consus-zip = { path = "crates/consus-zip", version = "0.6.0" }
 pyo3 = { version = "0.30.1" }
@@ -81,6 +81,9 @@ lz4_flex = { version = "0.11", default-features = false }
 moirai = { package = "moirai-runtime", version = "0.12.0" }
 moirai-async = { version = "0.12.0", default-features = false }
 themis = { package = "themis-topology", version = "0.11.0", git = "https://github.com/ryancinsight/themis", default-features = false, features = ["std"] }
+
+rustix = { version = "1.1.7", features = ["fs"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
 
 # Testing
 proptest = { version = "1" }

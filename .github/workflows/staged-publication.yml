@@ -29,4 +29,5 @@ jobs:
           toolchain: 1.97.0
       - run: rustc -Vv
       - run: cargo test --locked -p consus-io --features staged staged::tests
+      - run: cargo test --locked -p consus-io --features protected
       - run: cargo test --locked -p consus-hdf5 --test staged_save

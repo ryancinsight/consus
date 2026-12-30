@@ -171,15 +171,13 @@ Current repository verification indicates:
 ## Strategic Advantages
 
 - **Portability**: Single `cargo add consus` — no system libraries, no CMake, no pkg-config
-- **Auditability**: Pure Rust source, no C FFI boundary to audit
+- **Auditability**: The optional protected publication policy isolates native access checks in `consus-io/src/access`
 - **Supply-chain security**: Minimal, auditable dependency tree
 - **Cross-compilation**: Targets WASM, ARM, RISC-V without toolchain pain
-- **Memory safety**: two `unsafe` blocks in the whole workspace — the `memmap2`
-  mapping call in `consus-io/src/io/sync/mmap.rs` and one slice reinterpretation
-  in `consus/src/builders/dataset.rs`, both carrying `// SAFETY:` comments. No
-  format parser or encoder contains `unsafe`. This is currently a property of
-  the code rather than a compiler-enforced one: only `consus-hdmf`,
-  `consus-npy` and `consus-zip` declare `#![forbid(unsafe_code)]`
+- **Memory safety** — Native access checks for Windows and macOS are isolated
+  from the safe staged writer. As with memory mapping and slice reinterpretation,
+  review the safety comments at each native call. Format parsers and encoders
+  do not need native access-policy code.
 - **Astronomy pipeline interoperability**: FITS support enables direct ingestion of telescope image products, calibration frames, and catalog tables into the same unified API used for other scientific formats
 - **Spectral and survey R&D continuity**: One storage facade now spans astronomy archive interchange and downstream analysis workflows, reducing format-specific glue code in spectral reduction, sky survey processing, and observatory data engineering
 

@@ -3,6 +3,8 @@
 //! renames or writes in the last check-to-rename interval. See the README.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "protected")]
+use crate::access::Policy;
 use crate::{ReadAt, WriteAt};
 use same_file::Handle;
 use sha2::{Digest, Sha256};
@@ -71,6 +73,13 @@ fn regular(path: &Path) -> io::Result<Handle> {
         return Err(ErrorKind::InvalidInput.into());
     }
     Handle::from_file(File::open(path)?)
+}
+
+/// Open only a regular file without following the final link or reparse point.
+/// The parent directory must be trusted and stable. Missing files return NotFound.
+#[cfg(feature = "protected")]
+pub fn open_regular(path: impl AsRef<Path>) -> io::Result<File> {
+    crate::access::open(path.as_ref(), false)
 }
 
 fn conflict() -> io::Error {
@@ -162,6 +171,8 @@ pub struct StagedWrite {
     mode: Mode,
     source: Option<Source>,
     failed: bool,
+    #[cfg(feature = "protected")]
+    protected: Option<(Handle, Policy)>,
 }
 
 impl WriteAt for StagedWrite {
@@ -178,25 +189,44 @@ impl WriteAt for StagedWrite {
     }
 }
 
+struct Stream<'a>(&'a mut StagedWrite);
+
+impl Write for Stream<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let result = self.0.temp.as_file_mut().write(bytes);
+        self.0.failed |= result
+            .as_ref()
+            .is_err_and(|e| e.kind() != ErrorKind::Interrupted)
+            || (!bytes.is_empty() && matches!(result, Ok(0)));
+        result
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let result = Write::flush(self.0.temp.as_file_mut());
+        self.0.failed |= result.is_err();
+        result
+    }
+}
+
 impl StagedWrite {
-    /// Allocate a private, dot-prefixed temporary beside the destination.
+    /// Allocate a dot-prefixed temporary in a trusted directory.
     pub fn new(path: impl AsRef<Path>, mode: Mode) -> io::Result<Self> {
         let target = absolute(path.as_ref())?;
-        let parent = target.parent().ok_or(ErrorKind::InvalidInput)?;
-        let mut builder = Builder::new();
-        builder.prefix(".consus-").rand_bytes(16);
-        #[cfg(unix)]
-        let temp = builder.tempfile_in(parent)?;
-        #[cfg(windows)]
-        let temp = builder.make_in(parent, |path| {
-            use std::os::windows::fs::OpenOptionsExt;
-            const HIDDEN: u32 = 2;
-            File::options()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .attributes(HIDDEN)
-                .open(path)
+        let temp = Self::sibling(&target, |builder, parent| {
+            #[cfg(unix)]
+            let temp = builder.tempfile_in(parent)?;
+            #[cfg(windows)]
+            let temp = builder.make_in(parent, |path| {
+                use std::os::windows::fs::OpenOptionsExt;
+                const HIDDEN: u32 = 2;
+                File::options()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .attributes(HIDDEN)
+                    .open(path)
+            })?;
+            Ok(temp)
         })?;
         Ok(Self {
             temp,
@@ -204,7 +234,52 @@ impl StagedWrite {
             mode,
             source: None,
             failed: false,
+            #[cfg(feature = "protected")]
+            protected: None,
         })
+    }
+
+    fn sibling(
+        target: &Path,
+        create: impl FnOnce(&Builder<'_, '_>, &Path) -> io::Result<NamedTempFile>,
+    ) -> io::Result<NamedTempFile> {
+        let parent = target.parent().ok_or(ErrorKind::InvalidInput)?;
+        let mut builder = Builder::new();
+        builder.prefix(".consus-").rand_bytes(16);
+        create(&builder, parent)
+    }
+
+    /// Require an existing writable regular file and preserve its supported access
+    /// policy. Failure never falls back to ordinary replacement or creation.
+    /// See the platform limits in the crate README. Attach a Source guard for
+    /// content-sensitive edits. Keep the directory and access policy stable.
+    #[cfg(feature = "protected")]
+    pub fn replace_preserving(path: impl AsRef<Path>) -> io::Result<Self> {
+        let target = absolute(path.as_ref())?;
+        let file = crate::access::open(&target, true)?;
+        let policy = Policy::read(&file)?;
+        let original = Handle::from_file(file)?;
+        let temp = Self::sibling(&target, |builder, parent| policy.create(builder, parent))?;
+        policy.verify(temp.as_file())?;
+        if Handle::from_file(open_regular(&target)?)? != original {
+            return Err(conflict());
+        }
+        policy.verify(original.as_file())?;
+        Ok(Self {
+            temp,
+            target,
+            mode: Mode::Replace,
+            source: None,
+            failed: false,
+            protected: Some((original, policy)),
+        })
+    }
+
+    /// Sequential adapter at the current cursor. Use exclusively during encoding,
+    /// as positioned operations can move the cursor. Flush any outer buffer and
+    /// abandon the transaction on every producer error.
+    pub fn stream(&mut self) -> impl Write + '_ {
+        Stream(self)
     }
 
     /// Require the designated source to match its snapshot at commit.
@@ -250,6 +325,14 @@ impl StagedWrite {
         }
     }
 
+    fn reopen(&self, path: &Path) -> io::Result<Handle> {
+        #[cfg(feature = "protected")]
+        if self.protected.is_some() {
+            return Handle::from_file(open_regular(path)?);
+        }
+        regular(path)
+    }
+
     fn install(mut self, sync_file: fn(&File) -> io::Result<()>) -> io::Result<()> {
         if self.failed {
             return Err(io::Error::other("staged sink had an earlier write failure"));
@@ -258,7 +341,7 @@ impl StagedWrite {
         sync_file(self.temp.as_file())?;
         let current = match self.mode {
             Mode::Create => None,
-            Mode::Replace => match regular(&self.target) {
+            Mode::Replace => match self.reopen(&self.target) {
                 Ok(handle) => Some(handle),
                 Err(e) if e.kind() == ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
@@ -274,11 +357,23 @@ impl StagedWrite {
         if let Some(source) = &self.source {
             source.lock_and_check()?;
         }
-        if Handle::from_file(self.temp.as_file().try_clone()?)? != regular(self.temp.path())? {
+        let stage = Handle::from_file(self.temp.as_file().try_clone()?)?;
+        if stage != self.reopen(self.temp.path())? {
+            // Never clean up a different entry on detected name substitution.
+            self.temp.disable_cleanup(true);
             return Err(conflict());
         }
+        drop(stage);
+        #[cfg(feature = "protected")]
+        if let Some((original, policy)) = &self.protected {
+            if current.as_ref() != Some(original) {
+                return Err(conflict());
+            }
+            policy.verify(original.as_file())?;
+            policy.verify(self.temp.as_file())?;
+        }
         if let Some(old) = &current {
-            if regular(&self.target)? != *old {
+            if self.reopen(&self.target)? != *old {
                 return Err(conflict());
             }
             #[cfg(unix)]
