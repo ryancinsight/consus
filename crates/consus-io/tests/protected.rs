@@ -373,3 +373,21 @@ fn protected_guard_rechecks_separate_source_and_same_size_bytes() -> io::Result<
     }
     Ok(())
 }
+
+#[test]
+fn refuse_substituted_stage_without_deleting_the_new_entry() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let target = dir.path().join("target");
+    fs::write(&target, b"original")?;
+    let mut stage = StagedWrite::replace_preserving(&target)?;
+    stage.stream().write_all(b"staged")?;
+    let name = sibling(&target);
+    let moved = dir.path().join("displaced");
+    fs::rename(&name, &moved)?;
+    fs::write(&name, b"unrelated")?;
+    assert!(stage.commit_visible().is_err());
+    assert_eq!(fs::read(name)?, b"unrelated");
+    assert_eq!(fs::read(moved)?, b"staged");
+    assert_eq!(fs::read(target)?, b"original");
+    Ok(())
+}

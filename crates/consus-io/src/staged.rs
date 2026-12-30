@@ -5,6 +5,8 @@
 
 #[cfg(feature = "protected")]
 use crate::access::Policy;
+#[cfg(all(windows, feature = "protected"))]
+use crate::access::matches_name;
 use crate::{ReadAt, WriteAt};
 use same_file::Handle;
 use sha2::{Digest, Sha256};
@@ -183,11 +185,6 @@ fn matches_name(path: &Path, pinned: &File) -> io::Result<bool> {
     let entry = fs::symlink_metadata(path)?;
     let expected = pinned.metadata()?;
     Ok(entry.is_file() && entry.dev() == expected.dev() && entry.ino() == expected.ino())
-}
-
-#[cfg(all(windows, feature = "protected"))]
-fn matches_name(path: &Path, pinned: &File) -> io::Result<bool> {
-    Ok(Handle::from_file(open_regular(path)?)? == Handle::from_file(pinned.try_clone()?)?)
 }
 
 /// Owned positioned sink. Drop abandons the transaction. A failed write
@@ -394,10 +391,14 @@ impl StagedWrite {
             let same = source.path == self.target && current == Some(&source.handle);
             source.lock_and_check(same)?;
         }
-        if !self.matches_entry(self.temp.path(), self.temp.as_file())? {
-            // Never clean up a different entry on detected name substitution.
-            self.temp.disable_cleanup(true);
-            return Err(conflict());
+        match self.matches_entry(self.temp.path(), self.temp.as_file()) {
+            Ok(true) => {}
+            result => {
+                // An inaccessible entry could also be a substitution.
+                // Only unlink a sibling whose identity we could verify.
+                self.temp.disable_cleanup(true);
+                return Err(result.err().unwrap_or_else(conflict));
+            }
         }
         #[cfg(feature = "protected")]
         if let Some((original, policy)) = &self.protected {

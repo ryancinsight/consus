@@ -7,7 +7,7 @@ use tempfile::{Builder, NamedTempFile};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::Policy;
+pub(crate) use windows::{Policy, matches_name};
 
 fn unsupported() -> io::Error {
     io::Error::new(
@@ -51,6 +51,9 @@ pub(crate) fn open(path: &Path, write: bool) -> io::Result<File> {
 
 impl Policy {
     pub(crate) fn verify(&self, file: &File) -> io::Result<()> {
+        #[cfg(windows)]
+        let actual = Self::snapshot(file)?;
+        #[cfg(unix)]
         let actual = Self::read(file)?;
         if actual != *self {
             #[cfg(windows)]

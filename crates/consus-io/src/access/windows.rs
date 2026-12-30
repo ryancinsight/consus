@@ -2,7 +2,7 @@
 //! already-openable stage would leave previously acquired handles usable.
 use super::{Builder, File, NamedTempFile, Path, fs, io, unsupported};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr::null_mut;
 use windows_sys::Win32::{
@@ -15,8 +15,9 @@ use windows_sys::Win32::{
         SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
     },
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_ENCRYPTED,
-        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
         GetVolumeInformationByHandleW, WRITE_DAC,
     },
@@ -100,6 +101,60 @@ fn descriptor(file: &File, info: u32) -> io::Result<Vec<u32>> {
     Ok(words)
 }
 
+fn information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut stat = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: borrowed live file handle and writable output.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut stat) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(stat)
+}
+
+// The pinned handle prevents ID reuse. An attributes-only reopen with
+// OPEN_REPARSE_POINT inspects the entry itself, never its referent.
+pub(crate) fn matches_name(path: &Path, pinned: &File) -> io::Result<bool> {
+    check_name(path)?;
+    let entry = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let actual = information(&entry)?;
+    let expected = information(pinned)?;
+    Ok(
+        actual.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0
+            && actual.dwVolumeSerialNumber == expected.dwVolumeSerialNumber
+            && actual.nFileIndexHigh == expected.nFileIndexHigh
+            && actual.nFileIndexLow == expected.nFileIndexLow,
+    )
+}
+
+// A pinned local file cannot move between volumes. Check the filesystem
+// capability once on each handle, but always reread mutable policy and
+// link count both before writing and at publication.
+fn require_persistent_acls(file: &File) -> io::Result<()> {
+    let mut flags = 0;
+    // SAFETY: live handle, writable flags and null optional buffers.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &raw mut flags,
+            null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & FILE_PERSISTENT_ACLS == 0 {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
 impl Policy {
     pub(super) fn mismatch(&self, actual: &Self) -> io::Error {
         io::Error::new(
@@ -116,27 +171,13 @@ impl Policy {
     }
 
     pub(crate) fn read(file: &File) -> io::Result<Self> {
-        let mut flags = 0;
-        let mut stat = BY_HANDLE_FILE_INFORMATION::default();
-        let handle = file.as_raw_handle();
-        // SAFETY: live handle, writable outputs and null optional buffers.
-        if unsafe {
-            GetVolumeInformationByHandleW(
-                handle,
-                null_mut(),
-                0,
-                null_mut(),
-                null_mut(),
-                &raw mut flags,
-                null_mut(),
-                0,
-            ) == 0
-                || GetFileInformationByHandle(handle, &raw mut stat) == 0
-        } {
-            return Err(io::Error::last_os_error());
-        }
-        if flags & FILE_PERSISTENT_ACLS == 0
-            || stat.nNumberOfLinks != 1
+        require_persistent_acls(file)?;
+        Self::snapshot(file)
+    }
+
+    pub(super) fn snapshot(file: &File) -> io::Result<Self> {
+        let stat = information(file)?;
+        if stat.nNumberOfLinks != 1
             || stat.dwFileAttributes
                 & (FILE_ATTRIBUTE_REPARSE_POINT
                     | FILE_ATTRIBUTE_ENCRYPTED
@@ -199,6 +240,7 @@ impl Policy {
             // SAFETY: transfer this fresh owned handle exactly once.
             Ok(unsafe { File::from_raw_handle(handle) })
         })?;
+        require_persistent_acls(temp.as_file())?;
         if auto {
             // CREATE_NEW installs the protected DACL but can clear its
             // auto-inheritance bookkeeping. Reapply that same protected

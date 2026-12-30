@@ -47,7 +47,7 @@ jobs:
         shell: bash
         run: |
           cp crates/consus-io/tests/guard_cost.rs control/crates/consus-io/tests/
-          for tree in control control .; do
+          for tree in control control . . control; do
             echo "Measuring $tree"
             (cd "$tree" && cargo test --locked --release -p consus-io --features protected --test guard_cost -- --ignored --nocapture)
           done
