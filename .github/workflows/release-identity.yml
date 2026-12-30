@@ -20,7 +20,7 @@ jobs:
           toolchain: "1.97.0"
       - name: Ensure system YAML support
         run: /usr/bin/python3 -I -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
-      - uses: ryancinsight/atlas/.github/actions/crates-identity@9fb78274132f90559a2d9af1ea0fd1692766bdcd
+      - uses: ryancinsight/atlas/.github/actions/crates-identity@8988f551488baa58640364731a9f7d11fcd334b4
         with:
           automatic: "true"
           require-explicit: "false"
