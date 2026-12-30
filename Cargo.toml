@@ -57,7 +57,7 @@ pyo3 = { version = "0.30.1" }
 # split would resolve a second copy and emit the link arguments of a different
 # PyO3 than the one being linked against.
 pyo3-build-config = { version = "0.30.1" }
-consus-onnx = { path = "crates/consus-onnx", version = "0.5.0", default-features = false }
+consus-onnx = { path = "crates/consus-onnx", version = "0.6.0", default-features = false }
 
 # External dependencies
 jpeg-encoder = "0.7.1"
