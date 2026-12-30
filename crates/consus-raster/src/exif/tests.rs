@@ -1225,3 +1225,78 @@ fn optical_exif_validates_focal_plane_and_boundary_values() {
         })
     );
 }
+
+#[test]
+fn thumbnail_compression_is_local_scalar_and_bounded() {
+    for order in [FixtureOrder::Little, FixtureOrder::Big] {
+        for ty in [3, 4] {
+            let mut t = tiff(6, order);
+            t[22..26].copy_from_slice(&order.long_bytes(26));
+            t.extend(order.short_bytes(3));
+            entry(
+                &mut t,
+                order,
+                0x103,
+                ty,
+                if ty == 3 {
+                    short(order, 6)
+                } else {
+                    order.long_bytes(6)
+                },
+            );
+            entry(&mut t, order, 0x201, 4, order.long_bytes(68));
+            entry(&mut t, order, 0x202, 4, order.long_bytes(4));
+            t.extend([0, 0, 0, 0, 255, 216, 255, 217]);
+            assert_eq!(parse(&t), Ok(Orientation::RotateClockwise));
+            for (offset, value) in [
+                (36, order.long_bytes(0)),
+                (32, order.long_bytes(2)),
+                (48, order.long_bytes(u32::MAX)),
+                (60, order.long_bytes(3)),
+                (64, order.long_bytes(26)),
+                (68, [255, 216, 255, 218]),
+            ] {
+                let mut bad = t.clone();
+                bad[offset..offset + 4].copy_from_slice(&value);
+                assert!(super::parse_optics(&bad).is_err());
+            }
+            let mut duplicate = t.clone();
+            duplicate[40..42].copy_from_slice(&order.short_bytes(0x103));
+            assert_eq!(
+                parse(&duplicate).unwrap_err().kind(),
+                DecodeErrorKind::Malformed
+            );
+            t[40..42].copy_from_slice(&order.short_bytes(0x105));
+            t[52..54].copy_from_slice(&order.short_bytes(0x106));
+            assert_eq!(parse(&t).unwrap_err().kind(), DecodeErrorKind::Malformed);
+        }
+    }
+}
+
+#[test]
+fn only_terminal_empty_exif_is_tolerated() {
+    let le = FixtureOrder::Little;
+    let mut t = tiff(1, le);
+    t[10..12].copy_from_slice(&le.short_bytes(0x8769));
+    t[12..14].copy_from_slice(&le.short_bytes(4));
+    t[18..22].copy_from_slice(&le.long_bytes(26));
+    t.extend([0; 6]);
+    assert_eq!(parse(&t), Ok(Orientation::Normal));
+    for end in 26..32 {
+        assert!(parse(&t[..end]).is_err());
+    }
+    for tag in [0x8825, 0xa005] {
+        let mut bad = t.clone();
+        bad[10..12].copy_from_slice(&le.short_bytes(tag));
+        assert!(parse(&bad).is_err());
+    }
+    t[28] = 8;
+    assert!(parse(&t).is_err());
+    assert!(parse_optical(&t).is_err());
+    let mut empty = tiff(1, le);
+    empty[22] = 26;
+    empty.extend([0; 6]);
+    assert!(parse(&empty).is_err());
+    empty[8] = 0;
+    assert!(parse(&empty).is_err());
+}

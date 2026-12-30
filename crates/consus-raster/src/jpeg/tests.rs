@@ -1,3 +1,4 @@
+mod camera;
 mod ljif;
 
 use super::*;
@@ -454,6 +455,14 @@ fn lossless_restart_intervals_reset_prediction_and_validate_sequence() {
         .windows(2)
         .position(|window| window == [0xff, 0xd0])
         .expect("RST0");
+    for at in [restart, encoded.len() - 2] {
+        let mut surplus = encoded.clone();
+        surplus.splice(at..at, [255, 0]);
+        assert_eq!(
+            decode_camera(&surplus, limits()).unwrap_err().kind(),
+            DecodeErrorKind::Malformed
+        );
+    }
     encoded[restart + 1] = 0xd1;
     assert_eq!(
         decode(&encoded, limits())
@@ -538,7 +547,7 @@ fn resource_limits_hold_at_boundaries() {
 }
 
 #[test]
-fn app2_flashpix_empty_exif_subifd_and_stuffed_eoi_pad_decode_cleanly() {
+fn flashpix_and_empty_exif_subifd_decode_cleanly() {
     let base = encode_gray(&[111; 64], 8, 8, 95).expect("valid grayscale image");
     let expected = decode(&base, limits()).expect("base decode");
 
@@ -611,16 +620,17 @@ fn app2_flashpix_empty_exif_subifd_and_stuffed_eoi_pad_decode_cleanly() {
         expected
     );
 
-    // 3. Single trailing byte-stuffed pad byte (`0xFF 0x00`) immediately before EOI decodes,
-    //    whereas unstuffed fill-ff-zero (`0xFF 0xFF 0x00`) and double stuffed pad fail.
+    // Surplus data is not ordinary Huffman padding.
     let eoi_pos = base.len() - 2;
     assert_eq!(&base[eoi_pos..], &[0xff, 0xd9]);
     let mut with_stuffed_pad = Vec::with_capacity(base.len() + 2);
     with_stuffed_pad.extend_from_slice(&base[..eoi_pos]);
     with_stuffed_pad.extend_from_slice(&[0xff, 0x00, 0xff, 0xd9]);
     assert_eq!(
-        decode(&with_stuffed_pad, limits()).expect("trailing stuffed 0xFF 0x00 pad"),
-        expected
+        decode(&with_stuffed_pad, limits())
+            .expect_err("surplus byte")
+            .kind(),
+        DecodeErrorKind::Malformed
     );
 
     let mut with_fill_zero = Vec::with_capacity(base.len() + 3);
@@ -689,6 +699,9 @@ proptest! {
             max_pixels: 4096,
             max_working_bytes: 1 << 20,
         };
+        if let Ok((image,_)) = decode_camera(&bytes, policy) {
+            assert_decoded_contract(&image, policy)?;
+        }
         if let Ok(image) = decode(&bytes, policy) {
             assert_decoded_contract(&image, policy)?;
         }
@@ -703,6 +716,9 @@ proptest! {
         let position = index % bytes.len();
         bytes[position] = value;
         let policy = limits();
+        if let Ok((image,_)) = decode_camera(&bytes, policy) {
+            assert_decoded_contract(&image, policy)?;
+        }
         if let Ok(image) = decode(&bytes, policy) {
             assert_decoded_contract(&image, policy)?;
         }

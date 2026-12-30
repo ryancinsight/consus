@@ -6,7 +6,7 @@ use crate::DecodeError;
 const DC_CATEGORY_PRECISION_OFFSET: u8 = 3;
 const AC_CATEGORY_PRECISION_OFFSET: u8 = 2;
 
-pub(super) fn decode_scan(
+pub(super) fn decode_scan<const CAMERA: bool>(
     bytes: &[u8],
     cursor: usize,
     frame: &mut Frame,
@@ -27,6 +27,9 @@ pub(super) fn decode_scan(
     let mut state = HuffmanScanState {
         reader: BitReader::new(bytes, cursor),
         tables,
+        allow_camera_tail: CAMERA
+            && frame.coding == Coding::Baseline
+            && scan.components.len() == frame.components.len(),
         eob_run: 0,
         dc_predictors: [0; 4],
     };
@@ -36,6 +39,7 @@ pub(super) fn decode_scan(
 struct HuffmanScanState<'bytes, 'tables> {
     reader: BitReader<'bytes>,
     tables: &'tables Tables,
+    allow_camera_tail: bool,
     eob_run: usize,
     dc_predictors: [i32; 4],
 }
@@ -78,7 +82,7 @@ impl DctScanState for HuffmanScanState<'_, '_> {
         if self.eob_run != 0 {
             return Err(malformed());
         }
-        self.reader.finish_byte()?;
+        self.reader.finish_dct(self.allow_camera_tail)?;
         let (marker_start, marker, _) = self.reader.marker()?;
         if matches!(marker, 0xd0..=0xd7) {
             return Err(malformed());

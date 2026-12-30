@@ -47,3 +47,5 @@ jobs:
           git diff
           cargo clippy --locked -p consus-raster --all-targets -- -D warnings
           git diff --exit-code --stat
+      - name: Verify public camera JPEGs and report release costs
+        run: python3 tools/optical-check/camera.py

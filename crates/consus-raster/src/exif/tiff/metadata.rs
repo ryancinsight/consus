@@ -30,8 +30,8 @@ pub(super) fn validate(tiff: &[u8], metadata: &PresentationMetadata) -> Result<(
                 return Err(DecodeError::new(DecodeErrorKind::Malformed));
             }
         }
-        (None, None) => {}
-        (Some(_), None) | (None, Some(_)) => {
+        (None, None) if !metadata.jpeg_compression => {}
+        _ => {
             return Err(DecodeError::new(DecodeErrorKind::Malformed));
         }
     }

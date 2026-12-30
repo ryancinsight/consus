@@ -19,7 +19,7 @@ const SOI: [u8; 2] = [0xff, 0xd8];
 /// Returns a classified [`DecodeError`] for malformed or unsupported input,
 /// exceeded limits, or a refused bounded allocation.
 pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, DecodeError> {
-    Ok(decode_inner::<false>(bytes, limits)?.0)
+    Ok(decode_inner::<false, false, false>(bytes, limits)?.0)
 }
 
 /// Decodes the image and extracts camera metadata during the same APP1 walk.
@@ -32,10 +32,46 @@ pub fn decode_with_optics(
     bytes: &[u8],
     limits: DecodeLimits,
 ) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
-    decode_inner::<true>(bytes, limits)
+    decode_inner::<true, false, false>(bytes, limits)
 }
 
-fn decode_inner<const OPTICS: bool>(
+/// Decodes a camera photograph and borrows optical tags from the original input.
+///
+/// In addition to [`decode_with_optics`], skips length-checked opaque APP2–13
+/// and APP15 data. Recognized ICC and multi-picture APP2 remain unsupported.
+/// For a single complete baseline scan ending on a byte boundary only, accepts
+/// one surplus stuffed FF immediately before the final EOI (Kodak Z612).
+/// Use this only for camera imports where ancillary application data may be lost.
+///
+/// # Errors
+///
+/// Applies the same bounds, orientation, density and Adobe checks as [`decode`].
+pub fn decode_camera(
+    bytes: &[u8],
+    limits: DecodeLimits,
+) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
+    decode_inner::<true, true, false>(bytes, limits)
+}
+
+/// Extract the SDR primary raster for camera feature measurement.
+///
+/// Returns encoded RGB samples without color management or gain application.
+/// In addition to [`decode_camera`], permits XMP, a single bounded RGB ICC
+/// profile and the indexed, adjacent two-image Ultra HDR layout. Secondary
+/// image bytes are range-checked but never decoded.
+///
+/// # Errors
+///
+/// Rejects inconsistent extents, unrecognized MPF layouts, and any violation
+/// of the image resource limits.
+pub fn decode_camera_base(
+    bytes: &[u8],
+    limits: DecodeLimits,
+) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
+    decode_inner::<true, true, true>(bytes, limits)
+}
+
+fn decode_inner<const OPTICS: bool, const CAMERA: bool, const BASE: bool>(
     bytes: &[u8],
     limits: DecodeLimits,
 ) -> Result<(DecodedImage, OpticalView<'_>), DecodeError> {
@@ -62,6 +98,10 @@ fn decode_inner<const OPTICS: bool>(
     let mut orientation = Orientation::Normal;
     let mut exif_density: Option<PixelDensity> = None;
     let mut saw_exif = false;
+    let mut xmp = None;
+    let mut has_profile = false;
+    let mut requires_profile = false;
+    let mut gain_map = None;
     let mut jfif_density: Option<PixelDensity> = None;
     let mut saw_jfif = false;
     let mut saw_ljif = false;
@@ -72,7 +112,19 @@ fn decode_inner<const OPTICS: bool>(
         cursor = after_marker;
         match marker {
             0xd9 => {
-                if cursor != bytes.len() || scans == 0 {
+                if let Some((start, len)) = gain_map {
+                    if cursor != start
+                        || !xmp.is_some_and(|x| super::camera::declares_gain_map(x, len))
+                    {
+                        return Err(malformed());
+                    }
+                } else if cursor != bytes.len() {
+                    return Err(malformed());
+                }
+                if requires_profile && !has_profile {
+                    return Err(unsupported());
+                }
+                if scans == 0 {
                     return Err(malformed());
                 }
                 let frame = frame.ok_or_else(malformed)?;
@@ -119,7 +171,7 @@ fn decode_inner<const OPTICS: bool>(
                 let scan = frame::parse_scan(payload, current, &tables)?;
                 frame::capture_quantization(current, &scan, &quantization)?;
                 cursor = match (current.entropy_coding, current.coding) {
-                    (EntropyCoding::Huffman, _) => entropy::decode_scan(
+                    (EntropyCoding::Huffman, _) => entropy::decode_scan::<CAMERA>(
                         bytes,
                         cursor,
                         current,
@@ -166,12 +218,23 @@ fn decode_inner<const OPTICS: bool>(
                 }
             }
             0xe1 => {
+                let payload = segment(bytes, &mut cursor)?;
+                if BASE && let Some(packet) = payload.strip_prefix(super::camera::XMP) {
+                    if packet.is_empty() || xmp.replace(packet).is_some() {
+                        return Err(malformed());
+                    }
+                    continue;
+                }
                 if saw_exif {
                     return Err(malformed());
                 }
-                let payload = segment(bytes, &mut cursor)?;
                 let tiff = payload.strip_prefix(b"Exif\0\0").ok_or_else(unsupported)?;
-                let parsed = crate::exif::parse_presentation::<OPTICS>(tiff)?;
+                let parsed = if BASE {
+                    crate::exif::parse_camera(tiff)?
+                } else {
+                    crate::exif::parse_presentation::<OPTICS>(tiff)?
+                };
+                requires_profile = parsed.uncalibrated;
                 optics = parsed.optics;
                 orientation = parsed.orientation;
                 exif_density = parsed.primary_density;
@@ -192,12 +255,33 @@ fn decode_inner<const OPTICS: bool>(
             }
             0xe2 => {
                 let payload = segment(bytes, &mut cursor)?;
+                if BASE && payload.starts_with(b"ICC_PROFILE") {
+                    if has_profile {
+                        return Err(malformed());
+                    }
+                    super::camera::rgb_profile(payload)?;
+                    has_profile = true;
+                    continue;
+                }
+                if BASE && payload.starts_with(b"MPF") {
+                    if gain_map.is_some() || scans != 0 {
+                        return Err(malformed());
+                    }
+                    gain_map = Some(super::camera::gain_map(bytes, cursor, payload)?);
+                    continue;
+                }
                 // EXIF 2.2/2.3 FlashPix extension segments (`FPXR\0`) carry
-                // non-presentation camera metadata; ICC profiles and other
-                // APP2 payloads remain rejected rather than silently ignored.
-                if !payload.starts_with(b"FPXR\0") {
+                // ancillary camera metadata. Keep profile and MPF semantics explicit.
+                if !payload.starts_with(b"FPXR\0")
+                    && (!CAMERA
+                        || payload.starts_with(b"ICC_PROFILE")
+                        || payload.starts_with(b"MPF"))
+                {
                     return Err(unsupported());
                 }
+            }
+            0xe3..=0xed | 0xef if CAMERA => {
+                let _ = segment(bytes, &mut cursor)?;
             }
             0xc8 | 0xdc | 0xde | 0xdf | 0xe3..=0xed | 0xef => {
                 let _ = segment(bytes, &mut cursor)?;
@@ -290,7 +374,7 @@ fn validate_adobe(payload: &[u8]) -> Result<u8, DecodeError> {
     Ok(transform)
 }
 
-fn read_marker(bytes: &[u8], mut cursor: usize) -> Result<(u8, usize), DecodeError> {
+pub(super) fn read_marker(bytes: &[u8], mut cursor: usize) -> Result<(u8, usize), DecodeError> {
     if bytes.get(cursor) != Some(&0xff) {
         return Err(malformed());
     }
@@ -304,7 +388,10 @@ fn read_marker(bytes: &[u8], mut cursor: usize) -> Result<(u8, usize), DecodeErr
     Ok((marker, cursor.checked_add(1).ok_or_else(too_large)?))
 }
 
-fn segment<'input>(bytes: &'input [u8], cursor: &mut usize) -> Result<&'input [u8], DecodeError> {
+pub(super) fn segment<'input>(
+    bytes: &'input [u8],
+    cursor: &mut usize,
+) -> Result<&'input [u8], DecodeError> {
     let length = usize::from(read_word(bytes.get(*cursor..).ok_or_else(malformed)?)?);
     if length < 2 {
         return Err(malformed());

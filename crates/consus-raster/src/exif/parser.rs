@@ -57,5 +57,5 @@ pub fn parse_optics(tiff: &[u8]) -> Result<super::OpticalView<'_>, DecodeError> 
 pub(crate) fn parse_presentation<const OPTICS: bool>(
     tiff: &[u8],
 ) -> Result<tiff::ParsedTiff<'_>, DecodeError> {
-    tiff::parse::<OPTICS>(tiff)
+    tiff::parse::<OPTICS, false>(tiff)
 }

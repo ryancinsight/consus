@@ -21,6 +21,10 @@ pub use geometry::{Coord, DensityUnit, Extent, PixelDensity, Rational};
 pub use optical::{OpticalExif, OpticalView};
 pub use orientation::Orientation;
 pub(crate) use parser::parse_presentation;
+
+pub(crate) fn parse_camera(tiff: &[u8]) -> Result<tiff::ParsedTiff<'_>, crate::DecodeError> {
+    tiff::parse::<true, true>(tiff)
+}
 pub use parser::{parse, parse_optical, parse_optics};
 
 #[cfg(test)]
