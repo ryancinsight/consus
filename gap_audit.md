@@ -1,5 +1,9 @@
 # Consus - Gap Audit
 
+## [patch] Workspace dependencies
+
+FITS keeps all three providers optional. Its direct dependency tree excludes them without features and includes them with `alloc`. Locked Cargo metadata matches the base byte for byte with default features, without defaults and with all features.
+
 ## HDF5 edge chunks
 
 [Issue #272](https://github.com/ryancinsight/consus/issues/272) reproduces on

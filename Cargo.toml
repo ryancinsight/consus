@@ -35,6 +35,10 @@ categories = ["science", "filesystem", "encoding", "no-std"]
 description = "Pure-Rust, no_std-compatible, memory-safe hierarchical and array-oriented storage formats"
 
 [workspace.dependencies]
+aequitas = { version = "0.14.4", default-features = false }
+aequitas-runtime = { version = "0.6.2", default-features = false }
+eunomia = { version = "0.14.1", default-features = false }
+
 apollo-dctdst-core = { version = "0.19.0", git = "https://github.com/ryancinsight/apollo" }
 # Internal crates
 consus-mat = { path = "crates/consus-mat", version = "0.6.1", default-features = false }

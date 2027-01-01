@@ -2,6 +2,8 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+- [patch] Six format crates share workspace requirements for Aequitas, its runtime and Eunomia where used. Track integration in [Atlas #1041](https://github.com/ryancinsight/atlas/issues/1041).
+
 <a id="consus-stable-qualification"></a>
 ## CONSUS-STABLE-QUALIFICATION — consus stable-release qualification [patch] — todo
 - priority: verification; milestone: M-interop-contracts; basis: `832899c5dbef`.

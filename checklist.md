@@ -3,6 +3,8 @@
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
 
+- [x] [patch] Compare normalized package manifests before and after workspace inheritance. FITS keeps all three providers optional. Its direct dependency tree excludes them without features and includes them with `alloc`.
+
 ## Active target — consus-hdf5 0.7.0 [minor]
 
 - [x] [patch] Read independent libhdf5 edge chunks, preserve explicitly sized legacy data, reject ambiguous storage and verify full padded writer chunks with h5py. [Scope and limits](gap_audit.md#hdf5-edge-chunks).

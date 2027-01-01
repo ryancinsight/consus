@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [patch] Six format crates share workspace requirements for Aequitas, its runtime and Eunomia where used.
+
 ### Fixed
 
 - [patch] Python binding: `attributes_at` returns the text of a variable-length
