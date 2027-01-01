@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "consus-fits"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aequitas",
  "aequitas-runtime",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "consus-hdmf"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "aequitas",
  "consus-core",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "consus-netcdf"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "aequitas",
  "aequitas-runtime",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "consus-nwb"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "aequitas",
  "consus-core",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "consus-raster"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "aequitas",
  "apollo-dctdst-core",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "consus-zarr"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "consus-compression",
  "consus-core",

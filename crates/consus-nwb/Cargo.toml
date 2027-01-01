@@ -1,6 +1,6 @@
 [package]
 name = "consus-nwb"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 rust-version.workspace = true
 description = "Neurodata Without Borders (NWB) read/write support for Consus"
@@ -19,7 +19,7 @@ alloc  = ["consus-core/alloc", "consus-io/alloc", "consus-hdf5/alloc"]
 deflate = ["std", "consus-hdf5/deflate"]
 
 [dependencies]
-aequitas = { version = "0.14.4", default-features = false }
+aequitas.workspace = true
 consus-core = { workspace = true }
 consus-hdf5 = { workspace = true }
 consus-io   = { workspace = true }

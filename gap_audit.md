@@ -1,5 +1,9 @@
 # Consus - Gap Audit
 
+## [patch] Workspace dependencies
+
+FITS keeps all three providers optional. Its direct dependency tree excludes them without features and includes them with `alloc`. Before versioning, locked metadata matched the base byte for byte across default, no-default and all features. The Atlas guard detected changes to the published original manifests.
+
 ## HDF5 edge chunks
 
 [Issue #272](https://github.com/ryancinsight/consus/issues/272) reproduces on
