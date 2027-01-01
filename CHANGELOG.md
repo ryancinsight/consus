@@ -1,8 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## `consus-fits 0.8.1`, `consus-hdmf 0.6.2`, `consus-netcdf 0.6.2`, `consus-nwb 0.6.2`, `consus-raster 0.8.2`, `consus-zarr 0.8.1` (unreleased)
 
-- [patch] Six format crates share workspace requirements for Aequitas, its runtime and Eunomia where used.
+- [patch] Six format crates share workspace requirements for Aequitas, its runtime and Eunomia where used. Package patch versions advance because Cargo archives include the original manifests.
+
+## [Unreleased]
 
 ### Fixed
 

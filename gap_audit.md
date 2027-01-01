@@ -2,7 +2,7 @@
 
 ## [patch] Workspace dependencies
 
-FITS keeps all three providers optional. Its direct dependency tree excludes them without features and includes them with `alloc`. Locked Cargo metadata matches the base byte for byte with default features, without defaults and with all features.
+FITS keeps all three providers optional. Its direct dependency tree excludes them without features and includes them with `alloc`. Before versioning, locked metadata matched the base byte for byte across default, no-default and all features. The Atlas guard detected changes to the published original manifests.
 
 ## HDF5 edge chunks
 
